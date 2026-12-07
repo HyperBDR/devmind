@@ -49,12 +49,14 @@ from quotation.services.storage import (
 LEGACY_DEFAULT_TEMPLATE_NAME = "DevMind standard quotation"
 DEFAULT_TEMPLATE_NAME = "DevMind managed standard quotation"
 DEFAULT_TEMPLATE_VERSION = 2
-CURRENT_RENDERER_VERSION = "quotation-preview-xlsx-v12"
+CURRENT_RENDERER_VERSION = "quotation-preview-xlsx-v13"
+PRE_VAT_LABEL_RENDERER_VERSION = "quotation-preview-xlsx-v12"
 PREVIOUS_RENDERER_VERSION = "quotation-preview-xlsx-v11"
 COMPACT_RENDERER_VERSION = "quotation-preview-xlsx-v10"
 LEGACY_RENDERER_VERSION = "quotation-preview-xlsx-v9"
 SUPPORTED_RENDERER_VERSIONS = {
     CURRENT_RENDERER_VERSION,
+    PRE_VAT_LABEL_RENDERER_VERSION,
     PREVIOUS_RENDERER_VERSION,
     COMPACT_RENDERER_VERSION,
     LEGACY_RENDERER_VERSION,
@@ -1417,14 +1419,25 @@ def render_quotation_xlsx(
     deduction_amount = Decimal(
         str(snapshot.get("deduction_amount") or 0)
     )
+    uses_current_layout = renderer_version in {
+        CURRENT_RENDERER_VERSION,
+        PRE_VAT_LABEL_RENDERER_VERSION,
+    }
     totals = []
     if (
-        renderer_version != CURRENT_RENDERER_VERSION
+        not uses_current_layout
         or not snapshot.get("hide_zero_vat_subtotal", False)
         or Decimal(str(snapshot.get("vat_rate") or 0))
     ):
+        tax_label = value("tax_label")
+        subtotal_label = f"Subtotal before {tax_label}:"
+        if (
+            renderer_version == CURRENT_RENDERER_VERSION
+            and str(tax_label).strip().upper() == "VAT"
+        ):
+            subtotal_label = "Subtotal (excl. VAT):"
         totals.append((
-            f"Subtotal before {value('tax_label')}:",
+            subtotal_label,
             snapshot.get("subtotal_before_vat"),
         ))
     if vat_amount:
@@ -1476,14 +1489,13 @@ def render_quotation_xlsx(
     sheet.row_dimensions[row].height = 9
     row += 1
     notes = str(value("remarks_disclaimer"))
-    is_current_renderer = renderer_version == CURRENT_RENDERER_VERSION
     notes_line_height = 12
     if renderer_version == PREVIOUS_RENDERER_VERSION:
         notes_line_height = 9
     page_width = 595 - (
         sheet.page_margins.left + sheet.page_margins.right
     ) * 72
-    column_unit_pixels = 8.5 if is_current_renderer else 7
+    column_unit_pixels = 8.5 if uses_current_layout else 7
     # LibreOffice renders one Excel column-width unit at about 8.5 pixels.
     sheet_width = sum(
         (width * column_unit_pixels + 5) * 0.75 for width in widths
@@ -1534,7 +1546,7 @@ def render_quotation_xlsx(
             bold=True,
             color="0F172A",
         )
-    if is_current_renderer:
+    if uses_current_layout:
         notes_rows = _current_disclaimer_rows(
             source_lines,
             text_width=sheet_width - 12,
@@ -1573,7 +1585,7 @@ def render_quotation_xlsx(
 
     page_start_row = 1
     title_height = 18
-    if is_current_renderer:
+    if uses_current_layout:
         remaining_height = remaining_page_height(page_start_row, row)
         first_chunk_height = notes_rows[0][1]
     else:
@@ -1708,7 +1720,7 @@ def render_quotation_xlsx(
         for row_index in range(acceptance_row, row + 1)
     )
     if (
-        is_current_renderer
+        uses_current_layout
         and remaining_page_height(page_start_row, acceptance_row)
         < signature_block_height
     ):

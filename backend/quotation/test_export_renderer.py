@@ -701,7 +701,7 @@ class QuotationTemplateRendererTests(TestCase):
             for cell in row
         ]
         self.assertNotIn("VAT Amount (0%):", values)
-        self.assertNotIn("Subtotal before VAT:", values)
+        self.assertNotIn("Subtotal (excl. VAT):", values)
         self.assertIn("Deduction Amount:", values)
         self.assertIn(25, values)
         workbook.close()
@@ -715,7 +715,7 @@ class QuotationTemplateRendererTests(TestCase):
         })
         workbook = load_workbook(io.BytesIO(content))
         values = [cell.value for row in workbook["Quotation"] for cell in row]
-        self.assertIn("Subtotal before VAT:", values)
+        self.assertIn("Subtotal (excl. VAT):", values)
         workbook.close()
 
     def test_legacy_zero_vat_snapshot_keeps_subtotal(self):
@@ -726,7 +726,7 @@ class QuotationTemplateRendererTests(TestCase):
         })
         workbook = load_workbook(io.BytesIO(content))
         values = [cell.value for row in workbook["Quotation"] for cell in row]
-        self.assertIn("Subtotal before VAT:", values)
+        self.assertIn("Subtotal (excl. VAT):", values)
         workbook.close()
 
     def test_new_quote_without_discount_gives_subtotal_label_more_space(self):

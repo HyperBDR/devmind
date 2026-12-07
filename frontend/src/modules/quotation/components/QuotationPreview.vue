@@ -53,11 +53,16 @@ const previewFrameWidth = computed(() =>
 const previewFrameMinHeight = computed(() =>
   props.scale === 'compact' ? '986px' : '1020px',
 )
+const subtotalLabel = computed(() =>
+  model.value.taxLabel.trim().toUpperCase() === 'VAT'
+    ? 'Subtotal (excl. VAT):'
+    : `Subtotal before ${model.value.taxLabel}:`,
+)
 const totalsLabelSpan = computed(() => {
   const labels = [
     'Software subscription subtotal:',
     'Others Subtotal:',
-    `Subtotal before ${model.value.taxLabel}:`,
+    subtotalLabel.value,
     `${model.value.taxLabel} Amount (${model.value.vatRate}%):`,
     t('quotation.pages.create.deductionAmount'),
     model.value.customTotalLabel
@@ -436,7 +441,7 @@ const moneyTotalCellClass =
             :colspan="totalsLabelSpan"
             class="whitespace-normal break-words border border-slate-300 px-1.5 py-1 text-right font-semibold leading-tight align-middle"
           >
-            Subtotal before {{ model.taxLabel }}:
+            {{ subtotalLabel }}
           </td>
           <td :class="moneyTotalCellClass">
             {{ money(model.subtotalBeforeVat) }}
