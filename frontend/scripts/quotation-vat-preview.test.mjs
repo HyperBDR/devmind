@@ -53,13 +53,13 @@ test('saved new quotes hide zero VAT subtotal and keep nonzero VAT subtotal', as
   for (const [rate, visible] of [['0.00', false], ['0.01', true]]) {
     const quote = mapApiQuotation({ ...base, vat_rate: rate,
       hide_zero_vat_subtotal: true })
-    assert.equal((await render(quote)).includes('Subtotal before VAT:'), visible)
+    assert.equal((await render(quote)).includes('Subtotal (excl. VAT):'), visible)
   }
 })
 
 test('saved legacy quotes retain their zero VAT subtotal', async () => {
   for (const flag of [undefined, false]) {
     const quote = mapApiQuotation({ ...base, hide_zero_vat_subtotal: flag })
-    assert.match(await render(quote), /Subtotal before VAT:/)
+    assert.match(await render(quote), /Subtotal \(excl\. VAT\):/)
   }
 })
