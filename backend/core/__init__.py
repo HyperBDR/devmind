@@ -23,13 +23,24 @@ def _init_sentry():
 
     from .sentry import before_send
 
+    options = {
+        "dsn": SENTRY_DSN,
+        "environment": SENTRY_ENVIRONMENT,
+        "release": SENTRY_RELEASE or None,
+        "traces_sample_rate": SENTRY_TRACES_SAMPLE_RATE,
+        "send_default_pii": SENTRY_SEND_DEFAULT_PII,
+    }
+    # sentry-sdk 3.0 removed profiles_sample_rate in favour of
+    # profile_session_sample_rate with the trace lifecycle.
+    version = tuple(int(part) for part in sentry_sdk.VERSION.split(".")[:2])
+    if version >= (3, 0):
+        options["profile_session_sample_rate"] = SENTRY_PROFILING_SAMPLE_RATE
+        options["profile_lifecycle"] = "trace"
+    else:
+        options["profiles_sample_rate"] = SENTRY_PROFILING_SAMPLE_RATE
+
     sentry_sdk.init(
-        dsn=SENTRY_DSN,
-        environment=SENTRY_ENVIRONMENT,
-        release=SENTRY_RELEASE or None,
-        traces_sample_rate=SENTRY_TRACES_SAMPLE_RATE,
-        profiles_sample_rate=SENTRY_PROFILING_SAMPLE_RATE,
-        send_default_pii=SENTRY_SEND_DEFAULT_PII,
+        **options,
         integrations=[
             DjangoIntegration(),
             CeleryIntegration(),
