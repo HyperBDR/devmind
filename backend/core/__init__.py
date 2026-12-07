@@ -28,7 +28,6 @@ def _init_sentry():
         "environment": SENTRY_ENVIRONMENT,
         "release": SENTRY_RELEASE or None,
         "traces_sample_rate": SENTRY_TRACES_SAMPLE_RATE,
-        "send_default_pii": SENTRY_SEND_DEFAULT_PII,
     }
     # sentry-sdk 3.0 removed profiles_sample_rate in favour of
     # profile_session_sample_rate with the trace lifecycle.
@@ -36,7 +35,27 @@ def _init_sentry():
     if version >= (3, 0):
         options["profile_session_sample_rate"] = SENTRY_PROFILING_SAMPLE_RATE
         options["profile_lifecycle"] = "trace"
+        if not SENTRY_SEND_DEFAULT_PII:
+            # SDK 3 collects more data by default than SDK 2 without PII.
+            identity_filter = {
+                "mode": "denylist",
+                "terms": ["forwarded", "-ip", "remote-", "via", "-user"],
+            }
+            options["data_collection"] = {
+                "user_info": False,
+                "http_bodies": [],
+                "graphql": {"document": False, "variables": False},
+                "gen_ai": {"inputs": False, "outputs": False},
+                "mcp": {"inputs": False, "outputs": False},
+                "database_query_data": False,
+                "queues": False,
+                "stack_frame_variables": False,
+                "http_headers": {"request": identity_filter},
+                "cookies": identity_filter,
+                "url_query_params": identity_filter,
+            }
     else:
+        options["send_default_pii"] = SENTRY_SEND_DEFAULT_PII
         options["profiles_sample_rate"] = SENTRY_PROFILING_SAMPLE_RATE
 
     sentry_sdk.init(
