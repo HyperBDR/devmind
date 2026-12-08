@@ -227,7 +227,13 @@ def _signature_break_rows(content):
             and cell.value.startswith("To indicate Customer acceptance")
         )
         breaks = {page_break.id for page_break in sheet.row_breaks.brk}
-        return acceptance_row, breaks
+        notes_title_row = next(
+            cell.row
+            for row in sheet.iter_rows()
+            for cell in row
+            if cell.value == "Additional Notes & Disclaimers:"
+        )
+        return notes_title_row, acceptance_row, breaks
     finally:
         workbook.close()
 
@@ -530,25 +536,47 @@ class QuotationTemplateRendererTests(TestCase):
         )
         self.assertEqual(sheet.row_dimensions[notes_cell.row].height, 13)
 
-    def test_signature_block_starts_on_a_new_page_when_it_does_not_fit(self):
+    def test_notes_move_with_signature_when_signature_does_not_fit(self):
         template = ensure_default_template()
         notes = "\n".join(f"Remark {index}" for index in range(16))
 
-        acceptance_row, breaks = _signature_break_rows(
+        notes_title_row, acceptance_row, breaks = _signature_break_rows(
             render_quotation_xlsx(template, {"remarks_disclaimer": notes})
         )
 
-        self.assertIn(acceptance_row - 1, breaks)
+        self.assertEqual(breaks, {notes_title_row - 1})
+        self.assertNotIn(acceptance_row - 1, breaks)
+
+    def test_pinned_v13_breaks_before_signature_only(self):
+        notes = "\n".join(f"Remark {index}" for index in range(16))
+        notes_title_row, acceptance_row, breaks = _signature_break_rows(
+            render_quotation_xlsx(
+                None,
+                {"remarks_disclaimer": notes},
+                renderer_version="quotation-preview-xlsx-v13",
+            )
+        )
+
+        self.assertEqual(breaks, {acceptance_row - 1})
+        self.assertNotIn(notes_title_row - 1, breaks)
+
+    def test_long_notes_are_not_moved_as_a_single_footer(self):
+        notes = "\n".join(f"Remark {index}" for index in range(100))
+        notes_title_row, _, breaks = _signature_break_rows(
+            render_quotation_xlsx(None, {"remarks_disclaimer": notes})
+        )
+
+        self.assertNotIn(notes_title_row - 1, breaks)
 
     def test_signature_block_stays_on_the_page_when_it_fits(self):
         template = ensure_default_template()
         notes = "\n".join(f"Remark {index}" for index in range(10))
 
-        acceptance_row, breaks = _signature_break_rows(
+        _, _, breaks = _signature_break_rows(
             render_quotation_xlsx(template, {"remarks_disclaimer": notes})
         )
 
-        self.assertNotIn(acceptance_row - 1, breaks)
+        self.assertFalse(breaks)
 
     @skipUnless(
         shutil.which(settings.QUOTATION_SOFFICE_BINARY),
@@ -565,6 +593,25 @@ class QuotationTemplateRendererTests(TestCase):
         pdf = convert_xlsx_to_pdf(excel, job_id="ten-notes-one-page")
 
         self.assertEqual(len(PdfReader(io.BytesIO(pdf)).pages), 1)
+
+    @skipUnless(
+        shutil.which(settings.QUOTATION_SOFFICE_BINARY),
+        "LibreOffice is required for PDF pagination regression",
+    )
+    def test_pdf_second_page_contains_notes_and_signature(self):
+        notes = "\n".join(f"Remark {index}" for index in range(16))
+        excel = render_quotation_xlsx(None, {"remarks_disclaimer": notes})
+        pdf = convert_xlsx_to_pdf(excel, job_id="notes-signature-pagination")
+        pages = [page.extract_text() for page in PdfReader(io.BytesIO(pdf)).pages]
+
+        self.assertEqual(len(pages), 2)
+        self.assertIn("Grand Total:", pages[0])
+        self.assertNotIn("Additional Notes & Disclaimers:", pages[0])
+        self.assertIn("Additional Notes & Disclaimers:", pages[1])
+        self.assertIn("Remark 0", pages[1])
+        self.assertIn("Remark 15", pages[1])
+        self.assertIn("To indicate Customer acceptance", pages[1])
+        self.assertIn("Title : Sales Manager", pages[1])
 
     @skipUnless(
         shutil.which(settings.QUOTATION_SOFFICE_BINARY),
