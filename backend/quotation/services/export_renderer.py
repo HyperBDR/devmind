@@ -49,13 +49,15 @@ from quotation.services.storage import (
 LEGACY_DEFAULT_TEMPLATE_NAME = "DevMind standard quotation"
 DEFAULT_TEMPLATE_NAME = "DevMind managed standard quotation"
 DEFAULT_TEMPLATE_VERSION = 2
-CURRENT_RENDERER_VERSION = "quotation-preview-xlsx-v13"
+CURRENT_RENDERER_VERSION = "quotation-preview-xlsx-v14"
+PRE_FOOTER_PAGINATION_RENDERER_VERSION = "quotation-preview-xlsx-v13"
 PRE_VAT_LABEL_RENDERER_VERSION = "quotation-preview-xlsx-v12"
 PREVIOUS_RENDERER_VERSION = "quotation-preview-xlsx-v11"
 COMPACT_RENDERER_VERSION = "quotation-preview-xlsx-v10"
 LEGACY_RENDERER_VERSION = "quotation-preview-xlsx-v9"
 SUPPORTED_RENDERER_VERSIONS = {
     CURRENT_RENDERER_VERSION,
+    PRE_FOOTER_PAGINATION_RENDERER_VERSION,
     PRE_VAT_LABEL_RENDERER_VERSION,
     PREVIOUS_RENDERER_VERSION,
     COMPACT_RENDERER_VERSION,
@@ -1421,6 +1423,7 @@ def render_quotation_xlsx(
     )
     uses_current_layout = renderer_version in {
         CURRENT_RENDERER_VERSION,
+        PRE_FOOTER_PAGINATION_RENDERER_VERSION,
         PRE_VAT_LABEL_RENDERER_VERSION,
     }
     totals = []
@@ -1432,7 +1435,10 @@ def render_quotation_xlsx(
         tax_label = value("tax_label")
         subtotal_label = f"Subtotal before {tax_label}:"
         if (
-            renderer_version == CURRENT_RENDERER_VERSION
+            renderer_version in {
+                CURRENT_RENDERER_VERSION,
+                PRE_FOOTER_PAGINATION_RENDERER_VERSION,
+            }
             and str(tax_label).strip().upper() == "VAT"
         ):
             subtotal_label = "Subtotal (excl. VAT):"
@@ -1584,6 +1590,7 @@ def render_quotation_xlsx(
         return remaining
 
     page_start_row = 1
+    notes_title_row = row
     title_height = 18
     if uses_current_layout:
         remaining_height = remaining_page_height(page_start_row, row)
@@ -1724,7 +1731,17 @@ def render_quotation_xlsx(
         and remaining_page_height(page_start_row, acceptance_row)
         < signature_block_height
     ):
-        sheet.row_breaks.append(Break(id=acceptance_row - 1))
+        break_before_row = acceptance_row
+        footer_height = signature_block_height + sum(
+            sheet.row_dimensions[index].height
+            for index in range(notes_title_row, acceptance_row)
+        )
+        if (
+            renderer_version == CURRENT_RENDERER_VERSION
+            and footer_height <= page_capacity
+        ):
+            break_before_row = notes_title_row
+        sheet.row_breaks.append(Break(id=break_before_row - 1))
     sheet.print_area = f"A1:G{row}"
     sheet.page_setup.orientation = "portrait"
     sheet.page_setup.paperSize = sheet.PAPERSIZE_A4
