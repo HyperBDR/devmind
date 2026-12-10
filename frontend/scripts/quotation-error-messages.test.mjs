@@ -50,15 +50,15 @@ test('English permission errors use the Operations Desk name', () => {
   }
 })
 
-test('Chinese permission errors use the new English platform name', (t) => {
+test('Chinese permission errors keep the Chinese platform name', (t) => {
   t.mock.method(localStorage, 'getItem', () => 'zh-CN')
 
   assert.equal(
     quoteDeskErrorMessage(403, '/api/v1/quotation/memberships'),
-    '只有 Operations Desk 管理员可以管理权限，请联系管理员处理。'
+    '只有报价工作台管理员可以管理权限，请联系管理员处理。'
   )
   assert.equal(
     quoteDeskErrorMessage(403, '/api/v1/quotation/quotations'),
-    '当前账号没有访问该 Operations Desk 内容的权限，请联系管理员申请访问权限。'
+    '当前账号没有访问该报价工作台内容的权限，请联系管理员申请访问权限。'
   )
 })

@@ -1063,7 +1063,7 @@
       "permissions": {
         "menuLabel": "权限管理",
         "title": "访问权限",
-        "subtitle": "查看 Operations Desk 权限状态；管理员可在此维护报价角色、票据平台使用权限以及飞书目录和文件授权。",
+        "subtitle": "查看报价工作台权限状态；管理员可在此维护报价角色、票据平台使用权限以及飞书目录和文件授权。",
         "loadFailed": "无法加载权限设置。",
         "requestTypes": {
           "folder_view": "目录查看",

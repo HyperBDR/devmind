@@ -154,12 +154,12 @@ export function quoteDeskErrorMessage(status, path = '', detail = '') {
     }
     if (url.includes('permission') || url.includes('membership')) {
       return message(
-        '只有 Operations Desk 管理员可以管理权限，请联系管理员处理。',
+        '只有报价工作台管理员可以管理权限，请联系管理员处理。',
         'Only Operations Desk admins can manage permissions.',
       )
     }
     return message(
-      '当前账号没有访问该 Operations Desk 内容的权限，请联系管理员申请访问权限。',
+      '当前账号没有访问该报价工作台内容的权限，请联系管理员申请访问权限。',
       'You don’t have permission to access this Operations Desk content. Please contact your administrator to request access.',
     )
   }
