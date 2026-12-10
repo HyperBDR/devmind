@@ -1,3 +1,5 @@
+import { appendCustomerToDownloadName } from '../utils/quotationFileName'
+
 import {
   ApiError,
   apiRequest,
@@ -33,6 +35,7 @@ export interface QuotationExportJob {
   status: QuotationExportStatus
   quotation_id: string
   quotation_version: number
+  client_company?: string
   template_id: string
   template_version: number
   renderer_version: string
@@ -139,6 +142,7 @@ export async function waitForQuotationExport(
 
 export async function downloadQuotationExportAsset(
   asset: QuotationExportAsset,
+  customerName?: string
 ): Promise<void> {
   const token = getAccessToken()
   const response = await fetch(
@@ -154,7 +158,7 @@ export async function downloadQuotationExportAsset(
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
   anchor.href = url
-  anchor.download = asset.file_name
+  anchor.download = appendCustomerToDownloadName(asset.file_name, customerName)
   document.body.appendChild(anchor)
   anchor.click()
   anchor.remove()
@@ -189,7 +193,7 @@ export async function exportQuotationFile(
   if (!asset) {
     throw new ApiError('Rendered quotation file is unavailable', 502)
   }
-  await downloadQuotationExportAsset(asset)
+  await downloadQuotationExportAsset(asset, job.client_company)
   return job
 }
 

@@ -1,5 +1,7 @@
 import apiClient from '@/api'
 
+import { appendCustomerToDownloadName } from '../utils/quotationFileName'
+
 export const InvoiceStatus = {
   DRAFT: 'draft',
   ISSUED: 'issued',
@@ -396,6 +398,7 @@ export async function getInvoiceSyncStatus(): Promise<InvoiceSyncRun | null> {
 export async function downloadInvoicePdf(
   invoiceId: string,
   invoiceNumber: string,
+  customerName: string
 ): Promise<void> {
   const response = await apiClient.get(
     `/v1/invoice/invoices/${encodeURIComponent(invoiceId)}/pdf`,
@@ -405,7 +408,10 @@ export async function downloadInvoicePdf(
   const safeNumber = invoiceNumber.replace(/[^A-Za-z0-9._-]+/g, '-')
   const anchor = document.createElement('a')
   anchor.href = url
-  anchor.download = `${safeNumber || invoiceId}.pdf`
+  anchor.download = appendCustomerToDownloadName(
+    `${safeNumber || invoiceId}.pdf`,
+    customerName
+  )
   document.body.appendChild(anchor)
   anchor.click()
   anchor.remove()
