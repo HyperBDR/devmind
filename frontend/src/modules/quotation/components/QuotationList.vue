@@ -41,7 +41,10 @@ import type { QuotationListParams } from '../api/quotations'
 import type { Quotation } from '../types'
 import { FORM_SELECT_COMPACT_TRIGGER_CLASS } from '../utils/formFieldClasses'
 import { clearedFeishuFields } from '../utils/feishuLinkState'
-import { buildQuotationExportFileName } from '../utils/quotationFileName'
+import {
+  appendCustomerToDownloadName,
+  buildQuotationExportFileName
+} from '../utils/quotationFileName'
 import {
   loadVisibleColumns,
   saveVisibleColumns,
@@ -720,10 +723,11 @@ async function handleDownloadOriginal(quote: Quotation) {
   if (!sourceDocument || quote.status === 'Cancelled') return
   closeActionMenu()
   try {
-    await downloadImportedDocument(
-      sourceDocument.id,
+    const fileName = appendCustomerToDownloadName(
       sourceDocument.fileName,
+      quote.clientCompany
     )
+    await downloadImportedDocument(sourceDocument.id, fileName)
     emit(
       'toast',
       t('quotation.pages.list.toastOriginalDownloadStarted', {

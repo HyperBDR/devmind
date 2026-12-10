@@ -168,6 +168,9 @@ def export_job_data(job: ExportJob) -> dict:
         "status": job.status,
         "quotation_id": job.quotation_id,
         "quotation_version": job.quotation_version_no,
+        "client_company": (
+            job.quotation_version.snapshot_json.get("client_company") or ""
+        ),
         "template_id": job.template_id,
         "template_version": job.template_version,
         "renderer_version": job.renderer_version,
