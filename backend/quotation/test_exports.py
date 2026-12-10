@@ -861,6 +861,22 @@ class QuotationExportApiTests(QuotationExportFixture):
 
         self.assertEqual(denied.status_code, 403)
 
+    def test_export_status_returns_customer_from_exported_version(self):
+        Quotation.objects.filter(pk=self.quotation.pk).update(
+            client_company="New Client",
+        )
+        created = self.client.post(
+            f"/api/v1/quotation/quotations/{self.quotation.id}/exports",
+            {"formats": ["xlsx"], "quotation_version": 1},
+            format="json",
+        )
+        self.assertEqual(created.status_code, 202)
+        response = self.client.get(
+            f"/api/v1/quotation/exports/{created.data['job_id']}"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["client_company"], "Client")
+
     def test_export_rejects_unknown_quotation_version(self):
         response = self.client.post(
             f"/api/v1/quotation/quotations/{self.quotation.id}/exports",
