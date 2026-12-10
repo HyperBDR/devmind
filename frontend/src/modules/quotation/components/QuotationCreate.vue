@@ -2616,7 +2616,12 @@ const itemErrorEntries = computed(() =>
           <div
             class="max-h-[calc(100vh-96px)] overflow-x-auto overflow-y-auto rounded-xl border border-dm-border bg-slate-100 p-3 shadow-inner"
           >
-            <QuotationPreview :quote="previewQuote" :current-user="currentUser" scale="compact" />
+            <QuotationPreview
+              :quote="previewQuote"
+              :current-user="currentUser"
+              :adaptive-spacing="draftLifecycleForm"
+              scale="compact"
+            />
           </div>
         </div>
       </div>

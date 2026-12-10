@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import test from 'node:test'
+import {
+  adaptiveQuotationGap,
+  normalizeQuotationNoteSpacing,
+} from '../src/modules/quotation/utils/paginateQuotation.ts'
 
 const source = fs.readFileSync(
   new URL('../src/modules/quotation/components/QuotationPreview.vue', import.meta.url),
@@ -14,22 +19,22 @@ const spacing = notesBlock.split('QuotationAcceptanceRows')[0]
 
 assert.equal((spacing.match(/class="h-\[10px\]"/g) || []).length, 2)
 assert.doesNotMatch(source, /wrapQuotationDisclaimer/)
-assert.match(source, /\{\{ model\.remarksDisclaimer \}\}/)
+assert.match(source, /\{\{ previewNotes \}\}/)
 
 const quotationStart = source.indexOf('Quotation\n')
 const dateStart = source.indexOf('Date:')
 const quotationSpacing = source.slice(quotationStart, dateStart)
-assert.equal((quotationSpacing.match(/<tr class="h-\[13px\]">/g) || []).length, 2)
+assert.equal((quotationSpacing.match(/class="h-\[13px\]"/g) || []).length, 2)
 
 const billingEnd = source.indexOf('Bill to:')
 const contactStart = source.indexOf('Contact Person')
 const contactSpacing = source.slice(billingEnd, contactStart)
-assert.equal((contactSpacing.match(/<tr class="h-\[10px\]">/g) || []).length, 2)
+assert.equal((contactSpacing.match(/class="h-\[10px\]"/g) || []).length, 2)
 
 const additionalStart = source.indexOf('Additional Notes & Disclaimers:')
 const totalsStart = source.lastIndexOf('Grand Total:', additionalStart)
 const additionalSpacing = source.slice(totalsStart, additionalStart)
-assert.equal((additionalSpacing.match(/<tr class="h-\[8px\]">/g) || []).length, 2)
+assert.equal((additionalSpacing.match(/class="h-\[8px\]"/g) || []).length, 2)
 
 assert.match(source, /props\.scale === 'compact' \? '986px' : '1020px'/)
 assert.match(source, /'pl-\[63px\] pr-\[70px\] py-\[84px\]'/)
@@ -41,3 +46,37 @@ assert.doesNotMatch(source, /iframe|quotation-preview-pdf|previewPdf/)
 
 assert.match(modelSource, /softwareRows: fitTemplateRows\(softwareItems, 1, 'Software'\)/)
 assert.match(modelSource, /othersRows: fitTemplateRows\(othersItems, 1, 'Other'\)/)
+
+test('closes a small page deficit without squeezing content rows', () => {
+  assert.equal(adaptiveQuotationGap(-23, 8, 7), 10)
+  assert.equal(adaptiveQuotationGap(-56, 8, 7), 7)
+})
+
+test('distributes room on a short sheet without enlarging the signing gap', () => {
+  assert.equal(adaptiveQuotationGap(66, 8, 7), 21)
+  assert.equal(adaptiveQuotationGap(500, 8, 7), 24)
+  assert.equal(adaptiveQuotationGap(84, 8, 0), 13)
+})
+
+test('current manual quote details use larger notes and adaptive spacing', () => {
+  const details = fs.readFileSync(
+    new URL('../src/modules/quotation/components/QuotationDetails.vue', import.meta.url),
+    'utf8',
+  )
+  assert.match(details, /:adaptive-spacing="quote.sourceType !== 'document_import'"/)
+  assert.match(source, /\.quotation-adaptive \[data-preview-notes\] > td\s*\{\s*font-size: 8px;/)
+  assert.match(source, /\.quotation-adaptive \[data-preview-notes-title\] > td\s*\{\s*font-size: 9px;/)
+})
+
+test('the preview renders a notes title and box even without text', () => {
+  assert.match(source, /<tr data-preview-notes-title>/)
+  assert.match(source, /<tr data-preview-notes>/)
+})
+
+test('extra blank lines use one paragraph break in the preview', () => {
+  assert.equal(
+    normalizeQuotationNoteSpacing('  \r\n  First\r\n\r\n \r\nSecond\r\n '),
+    '  First\n\nSecond',
+  )
+  assert.equal(normalizeQuotationNoteSpacing(' \n  '), '')
+})

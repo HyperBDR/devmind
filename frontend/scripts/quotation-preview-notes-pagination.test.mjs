@@ -16,14 +16,14 @@ const acceptance = read(
 test('pagination measures DOM instead of guessing character heights', () => {
   assert.match(pagination, /getBoundingClientRect/)
   assert.doesNotMatch(source, /wrappedRowHeight|descriptionRowHeight|951/)
-  assert.match(source, /ResizeObserver\(schedulePages\)/)
+  assert.match(source, /observer\.observe\(source\.value!\)/)
   assert.match(source, /cancelAnimationFrame\(frame\)/)
   assert.match(source, /observer\?\.disconnect\(\)/)
 })
 
 test('notes title is grouped with the first notes fragment', () => {
-  assert.match(source, /<tr data-preview-notes-title>/)
-  assert.match(source, /<tr data-preview-notes>/)
+  assert.match(source, /<tr [^>]*data-preview-notes-title>/)
+  assert.match(source, /<tr [^>]*data-preview-notes>/)
   assert.match(pagination, /place\(\[row, rows\[\+\+index\]\], undefined, 0\)/)
   assert.match(pagination, /offset \? \[\] : originals\.slice\(0, -1\)/)
 })
@@ -31,7 +31,7 @@ test('notes title is grouped with the first notes fragment', () => {
 test('notes use remaining space only when three rendered lines fit', () => {
   assert.match(pagination, /if \(!splitNotesHere\)/)
   assert.match(pagination, /range\.getClientRects\(\)/)
-  assert.match(pagination, /if \(lines\.size < 3\)/)
+  assert.match(pagination, /if \(renderedLines\(cell\) < 3\)/)
 })
 
 test('measurement is inaccessible and cannot clip the visible preview', () => {

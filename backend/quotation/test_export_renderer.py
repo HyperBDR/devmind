@@ -10,9 +10,11 @@ from unittest import skipUnless
 from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZipFile
 
+import pymupdf
 from django.conf import settings
 from django.test import SimpleTestCase, TestCase, override_settings
 from openpyxl import load_workbook
+from PIL import Image
 from pypdf import PdfReader
 from quotation.models import QuotationTemplate
 from quotation.services.export_pipeline import _attachment_pdf_bytes
@@ -45,6 +47,69 @@ from quotation.services.export_renderer import (
 
 
 class QuotationNotesSpacingTests(SimpleTestCase):
+    def test_adaptive_workbook_keeps_payment_terms_as_text(self):
+        terms = "= Payment due after delivery."
+        workbook = load_workbook(io.BytesIO(render_quotation_xlsx(
+            None, {"payment_terms": terms},
+        )))
+        self.addCleanup(workbook.close)
+        cell = workbook["Quotation"]["F19"]
+        self.assertEqual(cell.value, terms)
+        self.assertEqual(cell.data_type, "s")
+
+    def test_empty_notes_keep_a_visible_blank_box_and_signature(self):
+        for notes in ("", " \n "):
+            with self.subTest(notes=notes):
+                workbook = load_workbook(io.BytesIO(render_quotation_xlsx(
+                    None,
+                    {"items": _line_items(1), "remarks_disclaimer": notes},
+                )))
+                self.addCleanup(workbook.close)
+                sheet = workbook["Quotation"]
+                title = next(
+                    (
+                        cell for row in sheet.iter_rows() for cell in row
+                        if cell.value == "Additional Notes & Disclaimers:"
+                    ),
+                    None,
+                )
+                self.assertIsNotNone(title)
+                box = sheet.cell(title.row + 1, 1)
+                self.assertIsNone(box.value)
+                self.assertEqual(box.border.bottom.style, "thin")
+                self.assertTrue(any(
+                    isinstance(cell.value, str)
+                    and cell.value.startswith("To indicate Customer acceptance")
+                    for row in sheet.iter_rows() for cell in row
+                ))
+
+    def test_adaptive_notes_keep_only_one_blank_line_between_paragraphs(self):
+        snapshot = {"remarks_disclaimer": "\n  First\n\n \nSecond\n\n"}
+        workbook = load_workbook(io.BytesIO(render_quotation_xlsx(
+            None, snapshot,
+        )))
+        self.addCleanup(workbook.close)
+        sheet = workbook.active
+        title = next(
+            cell for row in sheet for cell in row
+            if cell.value == "Additional Notes & Disclaimers:"
+        )
+        self.assertEqual(sheet.cell(title.row + 1, 1).value, "  First")
+        self.assertIsNone(sheet.cell(title.row + 2, 1).value)
+        self.assertEqual(sheet.cell(title.row + 3, 1).value, "Second")
+        self.assertTrue(sheet.cell(title.row + 3, 1).border.bottom.style)
+
+    def test_short_quotation_distributes_space_between_sections(self):
+        workbook = load_workbook(io.BytesIO(render_quotation_xlsx(
+            None, {"items": _line_items(1), "remarks_disclaimer": "Short."},
+        )))
+        self.addCleanup(workbook.close)
+        sheet = workbook["Quotation"]
+        gaps = [sheet.row_dimensions[row].height for row in (4, 11, 16, 20)]
+        self.assertEqual(len(set(gaps)), 1)
+        self.assertGreater(gaps[0], 15)
+        self.assertFalse(sheet.row_breaks.brk)
+
     def test_source_lines_have_uniform_spacing(self):
         notes = "\n".join([*(f"Line {i}" for i in range(6)), "", "备注"])
         content = render_quotation_xlsx(None, {"remarks_disclaimer": notes})
@@ -65,7 +130,7 @@ class QuotationNotesSpacingTests(SimpleTestCase):
             self.assertEqual(cell.value or "", line)
             self.assertEqual(
                 sheet.row_dimensions[row].height,
-                13 if line == "备注" else 11,
+                14 if line == "备注" else 12,
             )
             self.assertEqual(cell.border.left.style, "thin")
             self.assertEqual(cell.border.right.style, "thin")
@@ -309,15 +374,16 @@ class QuotationTemplateRendererTests(TestCase):
         self.assertEqual(sheet["G31"].number_format, "#,##0")
         self.assertEqual(sheet["G33"].value, 330)
         self.assertEqual(sheet["D32"].value, "GST Amount (10%):")
-        title_row = 36
-        notes_row = 37
-        self.assertEqual(
-            sheet.cell(title_row, 1).value,
-            "Additional Notes & Disclaimers:",
+        title_row = next(
+            cell.row
+            for row in sheet.iter_rows()
+            for cell in row
+            if cell.value == "Additional Notes & Disclaimers:"
         )
+        notes_row = title_row + 1
         self.assertEqual(sheet.cell(notes_row, 1).value, "Immutable snapshot")
-        self.assertEqual(sheet.cell(title_row, 1).font.sz, 8.25)
-        self.assertEqual(sheet.cell(notes_row, 1).font.sz, 6.75)
+        self.assertEqual(sheet.cell(title_row, 1).font.sz, 9)
+        self.assertEqual(sheet.cell(notes_row, 1).font.sz, 7.5)
         self.assertIsNone(sheet.cell(title_row, 1).border.left)
         self.assertIsNotNone(sheet.cell(notes_row, 1).border.left.style)
         acceptance_row = next(
@@ -327,7 +393,7 @@ class QuotationTemplateRendererTests(TestCase):
             if isinstance(cell.value, str)
             and cell.value.startswith("To indicate Customer acceptance")
         )
-        self.assertEqual(acceptance_row - notes_row, 3)
+        self.assertEqual(acceptance_row - notes_row, 2)
         self.assertTrue(
             all(
                 sheet.cell(row, 1).value in (None, "")
@@ -343,7 +409,9 @@ class QuotationTemplateRendererTests(TestCase):
         self.assertIn("D31:F31", merged_ranges)
         self.assertIn("A34:G34", merged_ranges)
         self.assertIn("A35:G35", merged_ranges)
-        self.assertEqual(sheet.print_area, "'Quotation'!$A$1:$G$46")
+        self.assertEqual(
+            sheet.print_area, f"'Quotation'!$A$1:$G${acceptance_row + 6}"
+        )
 
     def test_default_template_preserves_four_decimal_discount(self):
         template = ensure_default_template()
@@ -481,8 +549,8 @@ class QuotationTemplateRendererTests(TestCase):
         )
         notes_cell = sheet.cell(title_row + 1, 1)
         self.assertEqual(notes_cell.value, notes)
-        self.assertEqual(notes_cell.font.sz, 6.75)
-        self.assertEqual(sheet.cell(title_row, 1).font.sz, 8.25)
+        self.assertEqual(notes_cell.font.sz, 7.5)
+        self.assertEqual(sheet.cell(title_row, 1).font.sz, 9)
         workbook.close()
 
     def test_long_cjk_disclaimer_lines_are_width_bounded(self):
@@ -517,31 +585,34 @@ class QuotationTemplateRendererTests(TestCase):
         self.assertGreater(sheet.row_dimensions[notes_cell.row].height, 12)
 
     def test_current_disclaimer_uses_the_full_sheet_width_for_height(self):
-        template = ensure_default_template()
-        notes = "备" * 90
-
-        content = render_quotation_xlsx(
-            template,
-            {"remarks_disclaimer": notes},
-        )
-
-        workbook = load_workbook(io.BytesIO(content), data_only=False)
-        self.addCleanup(workbook.close)
-        sheet = workbook["Quotation"]
-        notes_cell = next(
-            cell
-            for row in sheet.iter_rows()
-            for cell in row
-            if cell.value == notes
-        )
-        self.assertEqual(sheet.row_dimensions[notes_cell.row].height, 13)
+        for length, height in ((85, 14), (90, 25)):
+            with self.subTest(length=length):
+                notes = "备" * length
+                workbook = load_workbook(io.BytesIO(render_quotation_xlsx(
+                    None, {"remarks_disclaimer": notes},
+                )))
+                self.addCleanup(workbook.close)
+                sheet = workbook["Quotation"]
+                notes_cell = next(
+                    cell
+                    for row in sheet.iter_rows()
+                    for cell in row
+                    if cell.value == notes
+                )
+                self.assertEqual(
+                    sheet.row_dimensions[notes_cell.row].height, height,
+                )
 
     def test_notes_move_with_signature_when_signature_does_not_fit(self):
         template = ensure_default_template()
         notes = "\n".join(f"Remark {index}" for index in range(16))
 
         notes_title_row, acceptance_row, breaks = _signature_break_rows(
-            render_quotation_xlsx(template, {"remarks_disclaimer": notes})
+            render_quotation_xlsx(
+                template,
+                {"remarks_disclaimer": notes},
+                renderer_version="quotation-preview-xlsx-v14",
+            )
         )
 
         self.assertEqual(breaks, {notes_title_row - 1})
@@ -600,7 +671,11 @@ class QuotationTemplateRendererTests(TestCase):
     )
     def test_pdf_second_page_contains_notes_and_signature(self):
         notes = "\n".join(f"Remark {index}" for index in range(16))
-        excel = render_quotation_xlsx(None, {"remarks_disclaimer": notes})
+        excel = render_quotation_xlsx(
+            None,
+            {"remarks_disclaimer": notes},
+            renderer_version="quotation-preview-xlsx-v14",
+        )
         pdf = convert_xlsx_to_pdf(excel, job_id="notes-signature-pagination")
         pages = [page.extract_text() for page in PdfReader(io.BytesIO(pdf)).pages]
 
@@ -612,6 +687,141 @@ class QuotationTemplateRendererTests(TestCase):
         self.assertIn("Remark 15", pages[1])
         self.assertIn("To indicate Customer acceptance", pages[1])
         self.assertIn("Title : Sales Manager", pages[1])
+
+    @skipUnless(
+        shutil.which(settings.QUOTATION_SOFFICE_BINARY),
+        "LibreOffice is required for PDF pagination regression",
+    )
+    def test_pdf_keeps_a_near_boundary_footer_on_the_first_page(self):
+        items = _line_items(5)
+        for index, item in enumerate(items):
+            item["description"] = (
+                f"Line {index + 1:02}: HyperBDR migration license"
+            )
+            if index % 4 == 3:
+                item["type"] = "Other"
+        snapshot = {
+            "items": items,
+            "remarks_disclaimer": "First note.\n\nLast note.",
+            "client_company": "Meridian Logistics Asia Ltd.",
+            "issuer_company_name": "OnePro Cloud Limited",
+            "tax_label": "VAT",
+            "vat_rate": "10",
+            "vat_amount": "50",
+            "subtotal_before_vat": "500",
+            "grand_total": "550",
+        }
+        excel = render_quotation_xlsx(None, snapshot)
+        pdf = convert_xlsx_to_pdf(excel, job_id="adaptive-footer-spacing")
+        pages = PdfReader(io.BytesIO(pdf)).pages
+        self.assertEqual(len(pages), 1)
+        text = pages[0].extract_text()
+        self.assertIn("Last note.", text)
+        self.assertIn("To indicate Customer acceptance", text)
+        self.assertIn("550", text)
+
+    @skipUnless(
+        shutil.which(settings.QUOTATION_SOFFICE_BINARY),
+        "LibreOffice is required for PDF pagination regression",
+    )
+    def test_tight_spacing_keeps_multiline_items_and_footer_on_one_page(self):
+        items = _line_items(5)
+        for index, item in enumerate(items):
+            item["type"] = "Other" if index >= 3 else "Software"
+            item["description"] = "Recovery license\n" * 3
+        snapshot = {
+            "items": items,
+            "remarks_disclaimer": "First note.\nSecond note.",
+            "issuer_company_name": "OnePro Cloud Limited",
+            "client_company": "Example",
+            "tax_label": "VAT",
+            "hide_zero_vat_subtotal": True,
+        }
+        workbook = render_quotation_xlsx(None, snapshot)
+        pdf = convert_xlsx_to_pdf(workbook, job_id="tight-footer-spacing")
+        with pymupdf.open(stream=pdf, filetype="pdf") as document:
+            self.assertEqual(len(document), 1)
+            page = document[0]
+            text = page.get_text()
+            self.assertIn("Second note.", text)
+            self.assertIn("To indicate Customer acceptance", text)
+            self.assertEqual(text.count("Recovery license"), 15)
+
+    @skipUnless(
+        shutil.which(settings.QUOTATION_SOFFICE_BINARY),
+        "LibreOffice is required for PDF pagination regression",
+    )
+    def test_pdf_uses_first_page_for_notes_before_signing_on_the_next(self):
+        for count in (24, 30):
+            with self.subTest(count=count):
+                notes = "\n".join(
+                    f"Clause {index:02}" for index in range(count)
+                )
+                excel = render_quotation_xlsx(
+                    None,
+                    {"items": _line_items(1), "remarks_disclaimer": notes},
+                )
+                pdf = convert_xlsx_to_pdf(
+                    excel, job_id=f"adaptive-notes-continuation-{count}",
+                )
+                pages = [
+                    p.extract_text() for p in PdfReader(io.BytesIO(pdf)).pages
+                ]
+                self.assertEqual(len(pages), 2)
+                self.assertIn("Clause 00", pages[0])
+                self.assertIn(f"Clause {count - 1:02}", pages[1])
+                self.assertIn("To indicate Customer acceptance", pages[1])
+
+    @skipUnless(
+        shutil.which(settings.QUOTATION_SOFFICE_BINARY),
+        "LibreOffice is required for PDF pagination regression",
+    )
+    def test_pdf_signature_image_does_not_cover_the_signer(self):
+        image = io.BytesIO()
+        Image.new("RGB", (180, 60), "blue").save(image, format="PNG")
+        encoded = base64.b64encode(image.getvalue()).decode("ascii")
+        excel = render_quotation_xlsx(None, {
+            "issuer_signature": f"data:image/png;base64,{encoded}",
+            "issuer_contact_name": "Synthetic Name",
+        })
+        pdf = convert_xlsx_to_pdf(excel, job_id="adaptive-signature-image")
+        with pymupdf.open(stream=pdf, filetype="pdf") as document:
+            page = document[-1]
+            signer, = page.search_for("Name : Synthetic Name")
+            signature, = [
+                entry for entry in page.get_image_info()
+                if entry["width"] == 180 and entry["height"] == 60
+            ]
+            self.assertLessEqual(signature["bbox"][3], signer.y0)
+
+    @skipUnless(
+        shutil.which(settings.QUOTATION_SOFFICE_BINARY),
+        "LibreOffice is required for PDF pagination regression",
+    )
+    def test_pdf_keeps_the_end_of_an_oversized_item_without_repeating_it(self):
+        item, = _line_items(1)
+        item["description"] = "\n".join(
+            f"Detail line {number:02}" for number in range(85)
+        )
+        excel = render_quotation_xlsx(
+            None, {"items": [item], "remarks_disclaimer": "Last note."},
+        )
+        pdf = convert_xlsx_to_pdf(excel, job_id="adaptive-long-description")
+        pages = PdfReader(io.BytesIO(pdf)).pages
+        self.assertGreater(len(pages), 1)
+        text = "\n".join(page.extract_text() for page in pages)
+        with pymupdf.open(stream=pdf, filetype="pdf") as document:
+            for number in range(85):
+                matches = [
+                    (page, hit)
+                    for page in document
+                    for hit in page.search_for(f"Detail line {number:02}")
+                ]
+                self.assertEqual(len(matches), 1, f"Detail line {number:02}")
+                page, hit = matches[0]
+                self.assertGreaterEqual(hit.y0, 71)
+                self.assertLessEqual(hit.y1, page.rect.height - 71)
+        self.assertEqual(text.count("To indicate Customer acceptance"), 1)
 
     @skipUnless(
         shutil.which(settings.QUOTATION_SOFFICE_BINARY),

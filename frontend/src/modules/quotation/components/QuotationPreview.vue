@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Quotation } from '../types'
-import { paginateQuotation } from '../utils/paginateQuotation'
+import {
+  normalizeQuotationNoteSpacing,
+  paginateQuotation,
+} from '../utils/paginateQuotation'
 import oneProLogoUrl from '../assets/onepro-logo.png'
 import QuotationAcceptanceRows from './QuotationAcceptanceRows.vue'
 import QuotationSectionTable from './QuotationSectionTable.vue'
@@ -18,6 +21,7 @@ const props = withDefaults(
     quote: Quotation
     currentUser?: PreviewUser
     scale?: 'normal' | 'compact'
+    adaptiveSpacing?: boolean
     changedLineIds?: string[]
     changedHeaderKeys?: string[]
   }>(),
@@ -46,6 +50,10 @@ function highlightCellClass(changed: boolean): string {
 }
 
 const model = computed(() => buildQuotationPreviewModel(props.quote, { currentUser: props.currentUser }))
+const previewNotes = computed(() => props.adaptiveSpacing
+  ? normalizeQuotationNoteSpacing(model.value.remarksDisclaimer)
+  : model.value.remarksDisclaimer,
+)
 // Match the A4 printable width used by the XLSX-to-PDF renderer.
 const previewFrameWidth = computed(() =>
   props.scale === 'compact' ? '697px' : '721px',
@@ -100,6 +108,12 @@ const logoClass = computed(() =>
 const titleSpacerClass = computed(() =>
   props.scale === 'compact' ? 'h-[53px]' : 'h-[55px]',
 )
+const frameElement = ref<HTMLElement>()
+const availableWidth = ref(0)
+const fitScale = computed(() => availableWidth.value > 0
+  ? Math.min(1, availableWidth.value / parseFloat(previewFrameWidth.value))
+  : 1,
+)
 const source = ref<HTMLElement>()
 const output = ref<HTMLElement>()
 let frame = 0
@@ -114,6 +128,7 @@ function refreshPages(): void {
       height: props.scale === 'compact' ? 986 : 1020,
       continuationTop: props.scale === 'compact' ? 84 : 87,
       signatureTop: props.scale === 'compact' ? 79 : 81,
+      adaptiveSpacing: props.adaptiveSpacing,
     })
     output.value.replaceChildren(...Array.from(staging.children))
   } catch (error) {
@@ -131,12 +146,25 @@ function schedulePages(): void {
 }
 
 watch(
-  [model, () => props.scale, changedLineIdSet, changedHeaderKeySet, locale],
+  [
+    model, () => props.scale, () => props.adaptiveSpacing, changedLineIdSet,
+    changedHeaderKeySet, locale,
+  ],
   schedulePages,
   { flush: 'post' },
 )
 onMounted(() => {
-  observer = new ResizeObserver(schedulePages)
+  availableWidth.value = frameElement.value!.clientWidth
+  observer = new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      if (entry.target === frameElement.value) {
+        availableWidth.value = entry.contentRect.width
+      } else {
+        schedulePages()
+      }
+    }
+  })
+  observer.observe(frameElement.value!)
   observer.observe(source.value!)
   document.fonts.addEventListener('loadingdone', schedulePages)
   schedulePages()
@@ -164,8 +192,13 @@ const moneyTotalCellClass =
 </script>
 
 <template>
-  <div>
-    <div ref="output" class="space-y-4" data-quotation-pages />
+  <div ref="frameElement" class="min-w-0">
+    <div
+      ref="output"
+      class="mx-auto space-y-4"
+      :style="{ width: previewFrameWidth, zoom: fitScale }"
+      data-quotation-pages
+    />
     <div
       class="quotation-measurement"
       aria-hidden="true"
@@ -180,7 +213,7 @@ const moneyTotalCellClass =
       fontFamily: 'Arial, Helvetica, sans-serif',
     }"
     class="relative mx-auto w-fit max-w-none shrink-0 border border-slate-200 bg-white text-slate-900 shadow-sm"
-    :class="padding"
+    :class="[padding, { 'quotation-adaptive': adaptiveSpacing }]"
   >
     <img
       :src="oneProLogoUrl"
@@ -224,10 +257,10 @@ const moneyTotalCellClass =
             Quotation
           </td>
         </tr>
-        <tr class="h-[13px]">
+        <tr class="h-[13px]" data-preview-gap>
           <td colspan="7" class="px-1.5 py-1 align-middle" />
         </tr>
-        <tr class="h-[13px]">
+        <tr v-if="!adaptiveSpacing" class="h-[13px]">
           <td colspan="7" class="px-1.5 py-1 align-middle" />
         </tr>
         <tr>
@@ -296,7 +329,7 @@ const moneyTotalCellClass =
           </td>
           <td colspan="5" class="px-1.5 py-1 align-middle" />
         </tr>
-        <tr class="h-[8px]">
+        <tr class="h-[8px]" data-preview-gap>
           <td colspan="7" class="px-1.5 py-1 align-middle" />
         </tr>
         <tr>
@@ -338,10 +371,10 @@ const moneyTotalCellClass =
           </td>
           <td colspan="5" class="px-1.5 py-1 align-middle" />
         </tr>
-        <tr class="h-[10px]">
+        <tr class="h-[10px]" data-preview-gap>
           <td colspan="7" class="px-1.5 py-1 align-middle" />
         </tr>
-        <tr class="h-[10px]">
+        <tr v-if="!adaptiveSpacing" class="h-[10px]">
           <td colspan="7" class="px-1.5 py-1 align-middle" />
         </tr>
         <tr
@@ -394,7 +427,7 @@ const moneyTotalCellClass =
             {{ model.currency }}
           </td>
         </tr>
-        <tr class="h-[13px]">
+        <tr class="h-[13px]" data-preview-gap>
           <td colspan="7" class="px-1.5 py-1 align-middle" />
         </tr>
         <tr>
@@ -413,7 +446,7 @@ const moneyTotalCellClass =
             />
           </td>
         </tr>
-        <tr class="h-[13px]">
+        <tr class="h-[13px]" data-preview-gap>
           <td colspan="7" class="px-1.5 py-1 align-middle" />
         </tr>
         <tr>
@@ -432,7 +465,7 @@ const moneyTotalCellClass =
             />
           </td>
         </tr>
-        <tr class="h-[13px]">
+        <tr class="h-[13px]" data-preview-gap>
           <td colspan="7" class="px-1.5 py-1 align-middle" />
         </tr>
         <tr v-if="!model.hideZeroVatSubtotal || model.vatRate !== 0">
@@ -506,10 +539,10 @@ const moneyTotalCellClass =
             {{ money(model.grandTotal) }}
           </td>
         </tr>
-        <tr class="h-[8px]">
+        <tr class="h-[8px]" data-preview-gap>
           <td colspan="7" class="px-1.5 py-1 align-middle" />
         </tr>
-        <tr class="h-[8px]">
+        <tr v-if="!adaptiveSpacing" class="h-[8px]">
           <td colspan="7" class="px-1.5 py-1 align-middle" />
         </tr>
         <tr data-preview-notes-title>
@@ -532,13 +565,17 @@ const moneyTotalCellClass =
             ]"
             style="font-family: Arial, Helvetica, sans-serif;"
           >
-            {{ model.remarksDisclaimer }}
+            {{ previewNotes }}
           </td>
         </tr>
-        <tr class="h-[10px]">
+        <tr
+          class="h-[10px]"
+          data-preview-gap
+          data-preview-signing-gap
+        >
           <td colspan="7" class="px-1.5 py-1 align-middle" />
         </tr>
-        <tr class="h-[10px]">
+        <tr v-if="!adaptiveSpacing" class="h-[10px]">
           <td colspan="7" class="px-1.5 py-1 align-middle" />
         </tr>
         <QuotationAcceptanceRows
@@ -573,5 +610,35 @@ const moneyTotalCellClass =
 
 .quotation-pdf-table > tbody > tr > td.acceptance-copy {
   padding-top: 10px;
+}
+
+.quotation-adaptive [data-preview-notes] > td {
+  font-size: 8px;
+  height: 11px;
+  line-height: 11px;
+}
+
+.quotation-adaptive [data-preview-notes-title] > td {
+  font-size: 9px;
+}
+
+.quotation-adaptive [data-preview-gap] {
+  height: var(--quotation-gap, 13px);
+}
+
+.quotation-adaptive [data-preview-signing-gap] {
+  height: min(13px, var(--quotation-gap, 13px));
+}
+
+.quotation-tight-footer [data-preview-signature-spacer] {
+  height: 8px;
+}
+
+.quotation-tight-footer .quotation-pdf-table > tbody > tr > td.acceptance-copy {
+  padding-top: 4px;
+}
+
+.quotation-adaptive .quotation-pdf-table > tbody > tr[data-preview-gap] > td {
+  padding: 0;
 }
 </style>

@@ -35,6 +35,8 @@ from quotation.services.export_archive import (
     update_export_upload_tracking,
 )
 from quotation.services.export_renderer import (
+    CURRENT_RENDERER_VERSION,
+    FIXED_SPACING_RENDERER_VERSION,
     SUPPORTED_RENDERER_VERSIONS,
     PdfConversionError,
     TemplateValidationError,
@@ -369,14 +371,23 @@ def render_export_job(job_id: str) -> dict:
     if job.attachment_selection and "pdf" in job.formats:
         quotation_pdf = _reusable_quotation_pdf(job)
     excel_bytes = None
+    workbook_version = job.renderer_version
     needs_excel = "xlsx" in job.formats or quotation_pdf is None
     if needs_excel and ("xlsx" in job.formats or "pdf" in job.formats):
         excel_bytes = _original_import_excel_bytes(job)
         if excel_bytes is None:
+            if (
+                "xlsx" in job.formats
+                and workbook_version == CURRENT_RENDERER_VERSION
+                and job.quotation.source_type
+                != QuotationSourceType.DOCUMENT_IMPORT
+            ):
+                # Keep PDF continuation rows out of downloaded workbooks.
+                workbook_version = FIXED_SPACING_RENDERER_VERSION
             excel_bytes = render_quotation_xlsx(
                 job.template,
                 job.quotation_version.snapshot_json,
-                renderer_version=job.renderer_version,
+                renderer_version=workbook_version,
             )
     outputs = {}
     if "xlsx" in job.formats:
@@ -386,6 +397,12 @@ def render_export_job(job_id: str) -> dict:
             status=ExportJobStatus.CONVERTING_PDF
         )
         if quotation_pdf is None:
+            if workbook_version != job.renderer_version:
+                excel_bytes = render_quotation_xlsx(
+                    job.template,
+                    job.quotation_version.snapshot_json,
+                    renderer_version=job.renderer_version,
+                )
             quotation_pdf = convert_xlsx_to_pdf(excel_bytes, job_id=job.id)
         outputs[DocumentType.PDF] = quotation_pdf
         if job.attachment_selection:

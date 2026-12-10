@@ -15,7 +15,7 @@ from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from hashlib import sha256
 from io import BytesIO
-from math import ceil
+from math import ceil, floor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
@@ -49,7 +49,8 @@ from quotation.services.storage import (
 LEGACY_DEFAULT_TEMPLATE_NAME = "DevMind standard quotation"
 DEFAULT_TEMPLATE_NAME = "DevMind managed standard quotation"
 DEFAULT_TEMPLATE_VERSION = 2
-CURRENT_RENDERER_VERSION = "quotation-preview-xlsx-v14"
+CURRENT_RENDERER_VERSION = "quotation-preview-xlsx-v15"
+FIXED_SPACING_RENDERER_VERSION = "quotation-preview-xlsx-v14"
 PRE_FOOTER_PAGINATION_RENDERER_VERSION = "quotation-preview-xlsx-v13"
 PRE_VAT_LABEL_RENDERER_VERSION = "quotation-preview-xlsx-v12"
 PREVIOUS_RENDERER_VERSION = "quotation-preview-xlsx-v11"
@@ -57,6 +58,7 @@ COMPACT_RENDERER_VERSION = "quotation-preview-xlsx-v10"
 LEGACY_RENDERER_VERSION = "quotation-preview-xlsx-v9"
 SUPPORTED_RENDERER_VERSIONS = {
     CURRENT_RENDERER_VERSION,
+    FIXED_SPACING_RENDERER_VERSION,
     PRE_FOOTER_PAGINATION_RENDERER_VERSION,
     PRE_VAT_LABEL_RENDERER_VERSION,
     PREVIOUS_RENDERER_VERSION,
@@ -166,11 +168,28 @@ def _wrap_text_to_points(
 
 
 # Line pitches measured from LibreOffice output for 6.75pt Arial notes.
+DEFAULT_DISCLAIMER_FONT_SIZE = 6.75
+ADAPTIVE_DISCLAIMER_FONT_SIZE = 7.5
 DISCLAIMER_LINE_HEIGHT = 8
 DISCLAIMER_WIDE_LINE_HEIGHT = 10
 DISCLAIMER_ROW_PADDING = 3
 # Rows cannot split across pages and spreadsheet rows cap at 409pt.
 DISCLAIMER_MAX_ROW_HEIGHT = 360
+
+
+def _normalize_disclaimer_spacing(lines: list[str]) -> list[str]:
+    """Keep one blank line between paragraphs, without changing their text."""
+    visible = []
+    paragraph_gap = False
+    for line in lines:
+        if not line.strip():
+            paragraph_gap = bool(visible)
+            continue
+        if paragraph_gap:
+            visible.append("")
+        visible.append(line)
+        paragraph_gap = False
+    return visible or [""]
 
 
 def _current_disclaimer_rows(
@@ -181,6 +200,7 @@ def _current_disclaimer_rows(
 ) -> list[tuple[str, float]]:
     """Group disclaimer paragraphs into rows sized for their soft wraps."""
     rows = []
+    line_scale = font_size / DEFAULT_DISCLAIMER_FONT_SIZE
     for source_line in source_lines:
         text = ""
         height = DISCLAIMER_ROW_PADDING
@@ -189,11 +209,11 @@ def _current_disclaimer_rows(
             width=text_width,
             font_size=font_size,
         ):
-            line_height = (
+            line_height = round(line_scale * (
                 DISCLAIMER_WIDE_LINE_HEIGHT
                 if any(_is_wide_char(char) for char in wrapped_line)
                 else DISCLAIMER_LINE_HEIGHT
-            )
+            ))
             if text and height + line_height > DISCLAIMER_MAX_ROW_HEIGHT:
                 rows.append((text, height))
                 text = ""
@@ -255,8 +275,31 @@ def _description_row_height(description: str) -> float:
     """Return enough height for wrapped description text."""
     lines = str(description or "").splitlines() or [""]
     line_count = sum(max(1, ceil(len(line) / 24)) for line in lines)
-    # ponytail: Excel caps row height; split rows if huge descriptions recur.
     return min(409, max(24, 6 + line_count * 15))
+
+
+def _adaptive_description_rows(
+    description: str,
+    text_width: float,
+) -> list[tuple[str, float]]:
+    """Keep long items visible without repeating their quantity or prices."""
+    lines = [
+        line
+        for source_line in description.splitlines(keepends=True) or [""]
+        for line in _wrap_text_to_points(
+            source_line, width=text_width, font_size=10,
+        )
+    ]
+    # Keep each chunk below the spreadsheet row-height limit.
+    rows = []
+    for start in range(0, len(lines), 24):
+        chunk = lines[start : start + 24]
+        text = "".join(chunk)
+        rows.append((
+            text,
+            max(_description_row_height(text), 6 + len(chunk) * 15),
+        ))
+    return rows
 
 
 def _label_start_column(labels: list[str]) -> int:
@@ -972,6 +1015,8 @@ def render_quotation_xlsx(
     def style_range(row: int, start: int = 1, end: int = 7, **kwargs):
         for column in range(start, end + 1):
             cell = sheet.cell(row=row, column=column)
+            if adaptive_spacing and cell.data_type == "f":
+                cell.data_type = "s"
             cell.font = kwargs.get("font", font)
             cell.fill = kwargs.get("fill", no_fill)
             cell.border = kwargs.get("border", Border())
@@ -1017,6 +1062,23 @@ def render_quotation_xlsx(
         return fallback if result in (None, "") else result
 
     is_imported_quotation = snapshot.get("source_type") == "document_import"
+    adaptive_spacing = (
+        renderer_version == CURRENT_RENDERER_VERSION
+        and not is_imported_quotation
+    )
+    section_gaps = []
+    normal_gap = 15
+
+    def spacer(row: int, old_height: float, *, extra=False) -> None:
+        merged(row, 1, 7, "")
+        dimension = sheet.row_dimensions[row]
+        dimension.height = old_height
+        if adaptive_spacing:
+            if extra:
+                dimension.hidden = True
+            else:
+                dimension.height = normal_gap
+                section_gaps.append(row)
 
     def issuer_value(key: str, fallback=""):
         if is_imported_quotation:
@@ -1087,7 +1149,6 @@ def render_quotation_xlsx(
     sheet.row_dimensions[1].height = 60
     sheet.row_dimensions[2].height = 24
     sheet.row_dimensions[3].height = 28
-    sheet.row_dimensions[4].height = 15
     merged(1, 1, 7, "")
     merged(
         2,
@@ -1122,8 +1183,8 @@ def render_quotation_xlsx(
         ),
         alignment=Alignment(horizontal="center", vertical="center"),
     )
-    merged(4, 1, 7, "")
-    merged(5, 1, 7, "")
+    spacer(4, 15)
+    spacer(5, 18, extra=True)
 
     right_details = (
         (6, "Date:", value("quote_date")),
@@ -1178,8 +1239,7 @@ def render_quotation_xlsx(
             border=dark_border,
         )
         fit_row(row, text, width=32)
-    merged(11, 1, 7, "")
-    sheet.row_dimensions[11].height = 9
+    spacer(11, 9)
     merged(
         12,
         1,
@@ -1213,10 +1273,8 @@ def render_quotation_xlsx(
             border=dark_border,
         )
         fit_row(row, text, width=32)
-    merged(16, 1, 7, "")
-    sheet.row_dimensions[16].height = 12
-    merged(17, 1, 7, "")
-    sheet.row_dimensions[17].height = 12
+    spacer(16, 12)
+    spacer(17, 12, extra=True)
 
     meta_headers = (
         "Contact Person",
@@ -1255,8 +1313,7 @@ def render_quotation_xlsx(
     meta_widths = (10, 27, 34, 15, 16)
     for content, width in zip(meta_values, meta_widths):
         fit_row(19, content, width=width)
-    merged(20, 1, 7, "")
-    sheet.row_dimensions[20].height = 15
+    spacer(20, 15)
 
     groups = (
         (
@@ -1289,6 +1346,7 @@ def render_quotation_xlsx(
         "Discounted Price",
         "Extended Price",
     )
+    description_width = (widths[1] * 8.5 + 5) * 0.75 - 8
     for group_index, (section, section_items, minimum, subtotal) in enumerate(
         groups
     ):
@@ -1324,11 +1382,17 @@ def render_quotation_xlsx(
         ]
         for index, item in enumerate(rows, 1):
             description = item.get("description") or item.get("name") or ""
+            description_rows = (
+                _adaptive_description_rows(str(description), description_width)
+                if adaptive_spacing
+                else [(description, _description_row_height(description))]
+            )
+            first_description, height = description_rows[0]
             discount_value = item.get("discount_percent") or 0
             has_item_discount = Decimal(str(discount_value)) != 0
             values = [
                 index if description else "",
-                description,
+                first_description,
                 numeric_value(item.get("qty")) if description else None,
                 money(item.get("list_price")) if description else None,
                 (
@@ -1352,9 +1416,7 @@ def render_quotation_xlsx(
                     end_column=6,
                 )
             style_range(row, border=cell_border)
-            sheet.row_dimensions[row].height = _description_row_height(
-                description,
-            )
+            sheet.row_dimensions[row].height = height
             for column in (1, 3, 5):
                 sheet.cell(row, column).alignment = Alignment(
                     horizontal="center",
@@ -1385,6 +1447,18 @@ def render_quotation_xlsx(
                     grouped=True,
                 )
             row += 1
+            for continuation, height in description_rows[1:]:
+                sheet.cell(row, 2, continuation)
+                if not section_show_discount:
+                    sheet.merge_cells(
+                        start_row=row,
+                        start_column=4,
+                        end_row=row,
+                        end_column=6,
+                    )
+                style_range(row, border=cell_border)
+                sheet.row_dimensions[row].height = height
+                row += 1
         subtotal_label = (
             "Software subscription subtotal:"
             if section == "Software"
@@ -1413,8 +1487,7 @@ def render_quotation_xlsx(
             alignment=Alignment(horizontal="right", vertical="center"),
         )
         row += 1
-        merged(row, 1, 7, "")
-        sheet.row_dimensions[row].height = 15
+        spacer(row, 15)
         row += 1
 
     vat_amount = Decimal(str(snapshot.get("vat_amount") or 0))
@@ -1423,6 +1496,7 @@ def render_quotation_xlsx(
     )
     uses_current_layout = renderer_version in {
         CURRENT_RENDERER_VERSION,
+        FIXED_SPACING_RENDERER_VERSION,
         PRE_FOOTER_PAGINATION_RENDERER_VERSION,
         PRE_VAT_LABEL_RENDERER_VERSION,
     }
@@ -1437,6 +1511,7 @@ def render_quotation_xlsx(
         if (
             renderer_version in {
                 CURRENT_RENDERER_VERSION,
+                FIXED_SPACING_RENDERER_VERSION,
                 PRE_FOOTER_PAGINATION_RENDERER_VERSION,
             }
             and str(tax_label).strip().upper() == "VAT"
@@ -1488,12 +1563,11 @@ def render_quotation_xlsx(
             width=max(1, int(total_label_width)),
         )
         row += 1
-    merged(row, 1, 7, "")
-    sheet.row_dimensions[row].height = 9
+    spacer(row, 9)
     row += 1
-    merged(row, 1, 7, "")
-    sheet.row_dimensions[row].height = 9
-    row += 1
+    if not adaptive_spacing:
+        spacer(row, 9)
+        row += 1
     notes = str(value("remarks_disclaimer"))
     notes_line_height = 12
     if renderer_version == PREVIOUS_RENDERER_VERSION:
@@ -1528,13 +1602,18 @@ def render_quotation_xlsx(
         note_min_height = 30
         title_font = bold
     else:
-        notes_font_size = 6.75
+        notes_font_size = (
+            ADAPTIVE_DISCLAIMER_FONT_SIZE if adaptive_spacing
+            else DEFAULT_DISCLAIMER_FONT_SIZE
+        )
         # ponytail: average glyph width; measured font metrics if fonts change.
         notes_wrap_width = page_width / (notes_font_size * 0.45)
         source_lines = (
             notes.replace("\r\n", "\n").replace("\r", "\n").split("\n")
             or [""]
         )
+        if adaptive_spacing:
+            source_lines = _normalize_disclaimer_spacing(source_lines)
         wrapped_notes = [
             wrapped_line
             for line in source_lines
@@ -1548,7 +1627,7 @@ def render_quotation_xlsx(
         )
         title_font = Font(
             name="Arial",
-            size=8.25,
+            size=9 if adaptive_spacing else 8.25,
             bold=True,
             color="0F172A",
         )
@@ -1577,38 +1656,26 @@ def render_quotation_xlsx(
     page_scale = min(1, page_width / sheet_width)
     page_capacity = page_height / page_scale
 
-    def remaining_page_height(start_row: int, end_row: int) -> float:
+    def row_height(index: int) -> float:
+        dimension = sheet.row_dimensions[index]
+        return (
+            0 if dimension.hidden
+            else dimension.height or sheet.sheet_format.defaultRowHeight
+        )
+
+    def page_space(start_row: int, end_row: int) -> tuple[int, float]:
         remaining = page_capacity
         for row_index in range(start_row, end_row):
-            height = (
-                sheet.row_dimensions[row_index].height
-                or sheet.sheet_format.defaultRowHeight
-            )
+            height = row_height(row_index)
             if height > remaining:
+                start_row = row_index
                 remaining = page_capacity
             remaining -= height
-        return remaining
+        return start_row, remaining
 
-    page_start_row = 1
     notes_title_row = row
     title_height = 18
-    if uses_current_layout:
-        remaining_height = remaining_page_height(page_start_row, row)
-        first_chunk_height = notes_rows[0][1]
-    else:
-        used_height = sum(
-            sheet.row_dimensions[index].height
-            or sheet.sheet_format.defaultRowHeight
-            for index in range(1, row)
-        )
-        remaining_height = page_capacity - used_height % page_capacity
-        first_chunk_height = max(
-            note_min_height,
-            min(len(wrapped_notes), 6) * notes_line_height,
-        )
-    if remaining_height < title_height + first_chunk_height + 12:
-        sheet.row_breaks.append(Break(id=row - 1))
-        page_start_row = row
+    last_note_row = None
     merged(
         row,
         1,
@@ -1644,10 +1711,12 @@ def render_quotation_xlsx(
             alignment=Alignment(vertical="top", wrap_text=True),
         )
         sheet.row_dimensions[row].height = notes_height
+        if notes_text.strip():
+            last_note_row = row
         row += 1
-    for _ in range(2):
-        merged(row, 1, 7, "")
-        sheet.row_dimensions[row].height = 12
+    signing_gap = row
+    for _ in range(1 if adaptive_spacing else 2):
+        spacer(row, 12)
         row += 1
     acceptance_row = row
     merged(
@@ -1660,6 +1729,7 @@ def render_quotation_xlsx(
     sheet.row_dimensions[row].height = 24
     row += 1
     merged(row, 1, 7, "")
+    signature_spacer_row = row
     sheet.row_dimensions[row].height = 24
     row += 1
     merged(row, 1, 3, "")
@@ -1686,6 +1756,10 @@ def render_quotation_xlsx(
     sheet.row_dimensions[row].height = 30
     signature = _signature_image(str(value("issuer_signature")))
     if signature is not None:
+        if adaptive_spacing:
+            sheet.row_dimensions[row].height = max(
+                30, signature.height * 0.75 + 4,
+            )
         signature.anchor = _image_anchor(
             row=signature_row - 1,
             column=4,
@@ -1721,23 +1795,78 @@ def render_quotation_xlsx(
         f"Email : {issuer_value('issuer_contact_email', value('email'))}",
     )
     fit_row(row, sheet.cell(row, 5).value, width=42)
+    footer_height = sum(
+        row_height(index) for index in range(notes_title_row, row + 1)
+    )
+    if adaptive_spacing:
+        start, remaining = page_space(1, notes_title_row)
+        gaps = [index for index in section_gaps if index >= start]
+        spare = remaining - footer_height
+        if spare < 0 and gaps:
+            compact = normal_gap + floor(spare / len(gaps))
+            if compact >= 8:
+                for index in gaps:
+                    sheet.row_dimensions[index].height = compact
+            elif spare >= -(normal_gap - 5) * len(gaps) - 14:
+                for index in gaps:
+                    sheet.row_dimensions[index].height = 5
+                sheet.row_dimensions[signature_spacer_row].height = 10
+        elif start == 1 and spare > 14:
+            growable = [index for index in gaps if index != signing_gap]
+            if growable:
+                roomy = min(
+                    28, normal_gap + floor((spare - 14) / len(growable))
+                )
+                for index in growable:
+                    sheet.row_dimensions[index].height = roomy
+
+    page_start_row = 1
+    if uses_current_layout:
+        _, remaining = page_space(1, notes_title_row)
+        first_chunk_height = notes_rows[0][1]
+    else:
+        used = sum(row_height(i) for i in range(1, notes_title_row))
+        remaining = page_capacity - used % page_capacity
+        first_chunk_height = max(
+            note_min_height,
+            min(len(wrapped_notes), 6) * notes_line_height,
+        )
+    if remaining < title_height + first_chunk_height + 12:
+        sheet.row_breaks.append(Break(id=notes_title_row - 1))
+        page_start_row = notes_title_row
+
+    signature_start = signing_gap if adaptive_spacing else acceptance_row
     signature_block_height = sum(
-        sheet.row_dimensions[row_index].height
-        or sheet.sheet_format.defaultRowHeight
-        for row_index in range(acceptance_row, row + 1)
+        row_height(index) for index in range(signature_start, row + 1)
+    )
+    signature_page, signature_space = page_space(
+        page_start_row, signature_start,
+    )
+    # Pin the final note at a predicted break; Calc may fit one more row.
+    tail_at_page_break = (
+        adaptive_spacing and last_note_row is not None
+        and signature_page >= last_note_row
     )
     if (
         uses_current_layout
-        and remaining_page_height(page_start_row, acceptance_row)
-        < signature_block_height
+        and (signature_space < signature_block_height or tail_at_page_break)
     ):
-        break_before_row = acceptance_row
-        footer_height = signature_block_height + sum(
-            sheet.row_dimensions[index].height
-            for index in range(notes_title_row, acceptance_row)
+        break_before_row = signature_start
+        footer_height = sum(
+            row_height(index) for index in range(notes_title_row, row + 1)
         )
         if (
-            renderer_version == CURRENT_RENDERER_VERSION
+            adaptive_spacing
+            and last_note_row is not None
+            and last_note_row > notes_title_row + 1
+            and sum(row_height(i) for i in range(last_note_row, row + 1))
+            <= page_capacity
+        ):
+            break_before_row = last_note_row
+        elif (
+            renderer_version in {
+                CURRENT_RENDERER_VERSION, FIXED_SPACING_RENDERER_VERSION,
+            }
             and footer_height <= page_capacity
         ):
             break_before_row = notes_title_row

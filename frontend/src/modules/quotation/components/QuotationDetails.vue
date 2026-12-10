@@ -538,7 +538,11 @@ function setStatus(status: QuoteStatus) {
           </h2>
         </div>
         <div class="overflow-auto rounded-xl border border-dm-border bg-slate-200 p-3">
-          <QuotationPreview :quote="quote" :current-user="currentUser" />
+          <QuotationPreview
+            :quote="quote"
+            :current-user="currentUser"
+            :adaptive-spacing="quote.sourceType !== 'document_import'"
+          />
         </div>
       </div>
 
