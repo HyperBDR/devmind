@@ -97,7 +97,7 @@ test.describe('Quotation desktop experience', () => {
       .click()
 
     await expect(page).toHaveURL(/\/quotation\/dashboard/)
-    await expect(page).toHaveTitle('Operations Desk')
+    await expect(page).toHaveTitle('DevMind')
     await expect(
       page.getByRole('link', { name: 'Operations Desk', exact: true })
     ).toBeVisible()
