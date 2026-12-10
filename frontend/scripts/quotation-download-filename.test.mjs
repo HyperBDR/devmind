@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { resolveObjectURL } from 'node:buffer'
 import { after, before, test } from 'node:test'
+import { AxiosHeaders } from 'axios'
 import { createServer } from 'vite'
 
 let vite
@@ -51,20 +52,88 @@ after(async () => {
   await vite?.close()
 })
 
-test('invoice PDF saves with the customer suffix', async (t) => {
+test('generated invoice PDF keeps the invoice number', async (t) => {
   t.mock.method(apiClient, 'get', async (path, options) => {
     assert.equal(path, '/v1/invoice/invoices/invoice-1/pdf')
     assert.deepEqual(options, { responseType: 'blob' })
-    return { data: new Blob(['invoice bytes']) }
+    return {
+      data: new Blob(['invoice bytes']),
+      headers: new AxiosHeaders({
+        'Content-Disposition': 'attachment; filename="Stored Invoice.pdf"'
+      })
+    }
   })
   await invoiceApi.downloadInvoicePdf(
     'invoice-1',
     'INV/001_R2',
-    '星云/科技 公司'
+    '星云/科技 公司',
+    'manual'
   )
   assert.equal(download.name, 'INV-001_R2_星云_科技 公司.pdf')
   assert.equal(await download.blob.text(), 'invoice bytes')
 })
+
+for (const [description, source, disposition, customer, expected] of [
+  [
+    'keeps the uploaded filename',
+    'pdf_upload',
+    'attachment; filename="Original Invoice R2.pdf"',
+    'Acme',
+    'Original Invoice R2_Acme.pdf'
+  ],
+  [
+    'decodes the UTF-8 Feishu filename',
+    'feishu',
+    "attachment; filename*=utf-8''%E5%8E%9F%E4%BB%B6%20R2.PDF",
+    '星云/科技',
+    '原件 R2_星云_科技.PDF'
+  ],
+  [
+    'keeps the exact filename when the customer is blank',
+    'pdf_upload',
+    'attachment; filename="Original 50%; R2.pdf"',
+    '',
+    'Original 50%; R2.pdf'
+  ],
+  [
+    'falls back when the filename header is missing',
+    'feishu',
+    undefined,
+    'Acme',
+    'INV-001_R2_Acme.pdf'
+  ],
+  [
+    'falls back when the UTF-8 filename is malformed',
+    'pdf_upload',
+    "attachment; filename*=utf-8''%ZZ.pdf",
+    'Acme',
+    'INV-001_R2_Acme.pdf'
+  ],
+  [
+    'falls back when the decoded filename contains a path',
+    'feishu',
+    "attachment; filename*=utf-8''folder%2FOriginal.pdf",
+    'Acme',
+    'INV-001_R2_Acme.pdf'
+  ]
+]) {
+  test(`imported invoice PDF ${description}`, async (t) => {
+    t.mock.method(apiClient, 'get', async () => ({
+      data: new Blob(['imported invoice bytes']),
+      headers: new AxiosHeaders(
+        disposition ? { 'Content-Disposition': disposition } : {}
+      )
+    }))
+    await invoiceApi.downloadInvoicePdf(
+      'invoice-1',
+      'INV-001_R2',
+      customer,
+      source
+    )
+    assert.equal(download.name, expected)
+    assert.equal(await download.blob.text(), 'imported invoice bytes')
+  })
+}
 
 for (const [format, assetFormat, original, expected] of [
   ['pdf', 'pdf', 'QT-001-v3.pdf', 'QT-001-v3_客户 公司.pdf'],

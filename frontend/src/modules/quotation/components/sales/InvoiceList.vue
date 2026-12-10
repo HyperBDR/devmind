@@ -336,7 +336,8 @@ async function handleDownload(invoice: InvoiceRecord) {
     await downloadInvoicePdf(
       invoice.id,
       invoice.invoice_no,
-      invoice.customer_name
+      invoice.customer_name,
+      invoice.source_type
     )
   } catch (downloadError: unknown) {
     error.value =
