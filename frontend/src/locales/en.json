@@ -739,12 +739,11 @@
     "taskManagementConsole": "Task Console",
     "notificationConsole": "Notification Console",
     "salesWorkOrders": "After-Sales Dashboard",
-    "quotationManagement": "Quote Desk",
+    "quotationManagement": "Operations Desk",
     "salesManagement": "Invoice",
     "agioneOps": "AGIOne Console"
   },
   "quotation": {
-    "menuTitle": "Quote Desk",
     "quoteSection": "Quote",
     "salesSection": "Invoice",
     "salesDashboard": "Overview",

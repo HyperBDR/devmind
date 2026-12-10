@@ -143,7 +143,7 @@ export function quoteDeskErrorMessage(status, path = '', detail = '') {
     if (url.includes('/invoice/')) {
       return message(
         '当前账号没有发票查看权限，请联系管理员申请票据平台访问权限。',
-        'You don’t have permission to view invoices. Please contact your Quote Desk admin to request Invoice workspace access.',
+        'You don’t have permission to view invoices. Please contact your Operations Desk admin to request Invoice workspace access.',
       )
     }
     if (url.includes('upload') || text.includes('upload access')) {
@@ -154,13 +154,13 @@ export function quoteDeskErrorMessage(status, path = '', detail = '') {
     }
     if (url.includes('permission') || url.includes('membership')) {
       return message(
-        '只有 Quote Desk 管理员可以管理权限，请联系管理员处理。',
-        'Only Quote Desk admins can manage permissions.',
+        '只有 Operations Desk 管理员可以管理权限，请联系管理员处理。',
+        'Only Operations Desk admins can manage permissions.',
       )
     }
     return message(
-      '当前账号没有访问该 Quote Desk 内容的权限，请联系管理员申请访问权限。',
-      'You don’t have permission to access this Quote Desk content. Please contact your administrator to request access.',
+      '当前账号没有访问该 Operations Desk 内容的权限，请联系管理员申请访问权限。',
+      'You don’t have permission to access this Operations Desk content. Please contact your administrator to request access.',
     )
   }
   if (status === 404) {

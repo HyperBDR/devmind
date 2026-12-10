@@ -45,6 +45,7 @@ test('Quote Desk branding uses the approved dark shell and blue-teal logo', () =
 })
 
 test('Quote Desk logo uses the QD monogram direction', () => {
+  assert.match(quoteDeskLogo, /<title[^>]*>Operations Desk<\/title>/)
   assert.match(quoteDeskLogo, /QD monogram/i)
   assert.match(quoteDeskLogo, /rect x="20" y="20" width="216" height="216"/)
   assert.match(quoteDeskLogo, /cx="128" cy="124" r="64"/)

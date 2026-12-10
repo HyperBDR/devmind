@@ -41,7 +41,8 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watchEffect } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import AppHeader from './AppHeader.vue'
 import AppSidebar from './AppSidebar.vue'
@@ -68,6 +69,7 @@ const props = defineProps({
 const showMobileMenu = ref(false)
 const sidebarCollapsed = ref(false)
 const route = useRoute()
+const { t } = useI18n()
 const contentKey = computed(() =>
   route.path.startsWith('/quotation') ? 'quotation' : route.path
 )
@@ -76,6 +78,16 @@ const resolvedShowSidebar = computed(() => {
     return false
   }
   return props.showSidebar
+})
+
+watchEffect((onCleanup) => {
+  if (!route.matched.some(({ path }) => path.startsWith('/quotation/'))) return
+  const previousTitle = document.title
+  const title = t('platforms.quotationManagement')
+  document.title = title
+  onCleanup(() => {
+    if (document.title === title) document.title = previousTitle
+  })
 })
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'app_sidebar_collapsed'

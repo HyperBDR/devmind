@@ -5,11 +5,24 @@ from accounts.access import (
     get_access_profile,
     normalize_feature_keys,
     normalize_platform_key,
+    serialize_platforms,
 )
 from accounts.models import Role
 
 
 class AccessProfileTests(TestCase):
+    def test_operations_desk_keeps_its_platform_key_and_default_path(self):
+        self.assertEqual(
+            serialize_platforms(['sales_management']),
+            [
+                {
+                    'key': 'quotation_management',
+                    'label': 'Operations Desk',
+                    'default_path': '/quotation/dashboard',
+                },
+            ],
+        )
+
     def test_hyperbdr_dashboard_alias_normalizes_to_hyperbdr_dashboard(self):
         self.assertEqual(
             normalize_feature_keys(['hyperbdr_dashboard']),

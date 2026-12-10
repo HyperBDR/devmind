@@ -1283,7 +1283,7 @@ class QuotationGenerateSerializer(serializers.Serializer):
 
 
 class AuditEventSerializer(serializers.ModelSerializer):
-    """Read-only representation of a Quote Desk audit event."""
+    """Read-only representation of an Operations Desk audit event."""
 
     ip_address = serializers.SerializerMethodField()
     metadata = serializers.SerializerMethodField()

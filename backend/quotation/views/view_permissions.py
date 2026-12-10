@@ -256,8 +256,8 @@ def _validate_grantee(user: User | None) -> User:
         raise ValidationError(
             {
                 "user_id": (
-                    "User must have first-layer Quote Desk access and "
-                    "an ordinary Quote Desk role."
+                    "User must have first-layer Operations Desk access and "
+                    "an ordinary Operations Desk role."
                 )
             }
         )

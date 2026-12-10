@@ -19,7 +19,7 @@ from quotation.permissions import is_quotation_platform_admin
 
 
 def _require_admin(user) -> None:
-    """Require a Quote Desk administrator for membership changes."""
+    """Require an Operations Desk administrator for membership changes."""
     has_platform_access = (
         "quotation_management" in get_effective_feature_keys(user)
     )
@@ -30,7 +30,7 @@ def _require_admin(user) -> None:
 
 
 def _validate_role(value) -> str:
-    """Return one supported Quote Desk role."""
+    """Return one supported Operations Desk role."""
     role = str(value or "").strip()
     if role not in QuotationMembershipRole.values:
         raise ValidationError({"role": "Unsupported quotation role."})
@@ -62,7 +62,7 @@ def _managed_user(user_id) -> User:
         raise ValidationError(
             {
                 "user_id": (
-                    "User must have first-layer Quote Desk access."
+                    "User must have first-layer Operations Desk access."
                 )
             }
         )
@@ -73,7 +73,7 @@ def _membership_row(
     user: User,
     membership: QuotationMembership | None,
 ) -> dict:
-    """Serialize an eligible user and their current Quote Desk role."""
+    """Serialize an eligible user and their current Operations Desk role."""
     assigned_by = membership.assigned_by if membership else None
     assigned_by_name = None
     if assigned_by:
@@ -110,14 +110,14 @@ def _record_role_event(
         target_id=str(membership.id),
         target_label=membership.user.get_full_name()
         or membership.user.username,
-        summary="Updated Quote Desk membership role.",
+        summary="Updated Operations Desk membership role.",
         before_summary={"role": before_role},
         after_summary={"role": membership.role},
     )
 
 
 class QuotationMembershipView(APIView):
-    """List and assign roles for first-layer Quote Desk users."""
+    """List and assign roles for first-layer Operations Desk users."""
 
     permission_classes = [IsAuthenticated]
 
@@ -184,7 +184,7 @@ class QuotationMembershipView(APIView):
 
 
 class QuotationMembershipDetailView(APIView):
-    """Change one active Quote Desk membership role."""
+    """Change one active Operations Desk membership role."""
 
     permission_classes = [IsAuthenticated]
 

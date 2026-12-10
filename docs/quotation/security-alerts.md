@@ -1,8 +1,8 @@
-# Quote Desk security alert runbooks
+# Operations Desk security alert runbooks
 
-These runbooks apply to the low-cardinality security rules emitted by Quote
-Desk. Never paste credentials, tokens, full third-party responses, or document
-content into an alert resolution note.
+These runbooks apply to the low-cardinality security rules emitted by
+Operations Desk. Never paste credentials, tokens, full third-party responses,
+or document content into an alert resolution note.
 
 ## repeated_access_denials
 

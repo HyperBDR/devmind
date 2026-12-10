@@ -45,7 +45,7 @@
       >
         <img
           :src="isQuotationPlatform ? quoteDeskLogo : '/android-chrome-192x192.png'"
-          :alt="isQuotationPlatform ? 'Quote Desk logo' : 'DevMind logo'"
+          :alt="isQuotationPlatform ? '' : 'DevMind logo'"
           class="w-8 h-8"
         />
         <div
@@ -53,7 +53,7 @@
           class="min-w-0"
         >
           <div class="truncate text-sm font-semibold text-white">
-            {{ t('quotation.menuTitle') }}
+            {{ t('platforms.quotationManagement') }}
           </div>
         </div>
         <span
@@ -498,7 +498,7 @@
         </div>
         </template>
 
-        <!-- Quote Desk platform navigation -->
+        <!-- Operations Desk platform navigation -->
         <div
           v-if="
             isQuotationPlatform &&

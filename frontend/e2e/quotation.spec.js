@@ -79,29 +79,46 @@ test.describe('Quotation desktop experience', () => {
     ).toHaveCount(0)
   })
 
-  test('platform switch opens Quote Desk without an embedded sign-in error', async ({
-    page
-  }) => {
+  test('enters Operations Desk without a sign-in error', async ({ page }) => {
+    const signInError = 'Couldn’t sign in automatically'
     await page.goto('/dashboard')
-    await page.evaluate(() => {
+    await page.evaluate((error) => {
       window.__quotationSignInErrorSeen = false
       const observer = new MutationObserver(() => {
-        if (document.body.innerText.includes("Couldn't sign in automatically")) {
+        if (document.body.innerText.includes(error)) {
           window.__quotationSignInErrorSeen = true
         }
       })
       observer.observe(document.body, { childList: true, subtree: true })
-    })
-    await page.getByRole('button', { name: /Workspace|Quote Desk/ }).click()
-    await page.getByRole('link', { name: 'Quote Desk' }).click()
+    }, signInError)
+    await page.getByRole('button', { name: 'Workspace', exact: true }).click()
+    await page
+      .getByRole('link', { name: 'Operations Desk', exact: true })
+      .click()
 
     await expect(page).toHaveURL(/\/quotation\/dashboard/)
-    await expect(page.getByText('Quote Breakdown', { exact: true })).toBeVisible()
+    await expect(page).toHaveTitle('Operations Desk')
     await expect(
-      page.getByText("Couldn't sign in automatically", { exact: true })
-    ).toHaveCount(0)
+      page.getByRole('link', { name: 'Operations Desk', exact: true })
+    ).toBeVisible()
+    await expect(page.getByText('Quote Breakdown', { exact: true })).toBeVisible()
+    await expect(page.getByText(signInError, { exact: true })).toHaveCount(0)
     expect(await page.evaluate(() => window.__quotationSignInErrorSeen)).toBe(
       false
     )
+
+    await page
+      .getByRole('button', { name: 'Operations Desk', exact: true })
+      .click()
+    await page.getByRole('link', { name: 'Workspace', exact: true }).click()
+    await expect(page).toHaveURL(/\/dashboard$/)
+    await expect(page).toHaveTitle('DevMind')
+  })
+
+  test('404 pages keep the DevMind title', async ({ page }) => {
+    await page.goto('/quotation-not-a-route')
+
+    await expect(page.getByRole('heading', { name: '404' })).toBeVisible()
+    await expect(page).toHaveTitle('DevMind')
   })
 })

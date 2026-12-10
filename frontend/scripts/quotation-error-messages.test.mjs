@@ -39,3 +39,26 @@ test('apiRequest formats serializer field errors before fallback text', () => {
     'This number is already in use. Please enter a unique number.',
   )
 })
+
+test('English permission errors use the Operations Desk name', () => {
+  for (const path of [
+    '/api/v1/quotation/memberships',
+    '/api/v1/quotation/quotations',
+    '/api/v1/invoice/invoices'
+  ]) {
+    assert.match(quoteDeskErrorMessage(403, path), /Operations Desk/, path)
+  }
+})
+
+test('Chinese permission errors use the new English platform name', (t) => {
+  t.mock.method(localStorage, 'getItem', () => 'zh-CN')
+
+  assert.equal(
+    quoteDeskErrorMessage(403, '/api/v1/quotation/memberships'),
+    '只有 Operations Desk 管理员可以管理权限，请联系管理员处理。'
+  )
+  assert.equal(
+    quoteDeskErrorMessage(403, '/api/v1/quotation/quotations'),
+    '当前账号没有访问该 Operations Desk 内容的权限，请联系管理员申请访问权限。'
+  )
+})

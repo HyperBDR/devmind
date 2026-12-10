@@ -49,7 +49,7 @@ FEATURE_DEFINITIONS = (
     },
     {
         'key': 'quotation_management',
-        'label': 'Quote Desk',
+        'label': 'Operations Desk',
         'default_path': '/quotation/dashboard',
     },
 )
