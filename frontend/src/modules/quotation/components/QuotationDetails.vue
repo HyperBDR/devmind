@@ -541,7 +541,7 @@ function setStatus(status: QuoteStatus) {
           <QuotationPreview
             :quote="quote"
             :current-user="currentUser"
-            :adaptive-spacing="quote.sourceType !== 'document_import'"
+            adaptive-spacing
           />
         </div>
       </div>

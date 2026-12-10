@@ -58,12 +58,12 @@ test('distributes room on a short sheet without enlarging the signing gap', () =
   assert.equal(adaptiveQuotationGap(84, 8, 0), 13)
 })
 
-test('current manual quote details use larger notes and adaptive spacing', () => {
+test('current quote details use adaptive spacing for manual and imported quotes', () => {
   const details = fs.readFileSync(
     new URL('../src/modules/quotation/components/QuotationDetails.vue', import.meta.url),
     'utf8',
   )
-  assert.match(details, /:adaptive-spacing="quote.sourceType !== 'document_import'"/)
+  assert.match(details, /<QuotationPreview\s+:quote="quote"\s+:current-user="currentUser"\s+adaptive-spacing\s+\/>/)
   assert.match(source, /\.quotation-adaptive \[data-preview-notes\] > td\s*\{\s*font-size: 8px;/)
   assert.match(source, /\.quotation-adaptive \[data-preview-notes-title\] > td\s*\{\s*font-size: 9px;/)
 })
