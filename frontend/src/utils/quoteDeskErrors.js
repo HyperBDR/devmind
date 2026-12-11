@@ -33,6 +33,19 @@ export function quoteDeskErrorMessage(status, path = '', detail = '') {
   const url = String(path || '').toLowerCase()
   const text = String(detail || '').toLowerCase()
 
+  if (/first-layer (?:operations|quote) desk access/.test(text)) {
+    if (/ordinary (?:operations|quote) desk role/.test(text)) {
+      return message(
+        '该用户须拥有报价工作台平台权限及普通用户角色。',
+        'The user needs Operations Desk access and an ordinary workspace role.',
+      )
+    }
+    return message(
+      '该用户须先获得报价工作台平台权限。',
+      'The user needs Operations Desk access first.',
+    )
+  }
+
   if (
     (text.includes('quote_no') || text.includes('invoice_no')) &&
     (text.includes('already exists') || text.includes('unique'))

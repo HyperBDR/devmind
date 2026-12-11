@@ -62,3 +62,16 @@ test('Chinese permission errors keep the Chinese platform name', (t) => {
     '当前账号没有访问该报价工作台内容的权限，请联系管理员申请访问权限。'
   )
 })
+
+test('Chinese validation errors localize both current and historical names', (t) => {
+  t.mock.method(localStorage, 'getItem', () => 'zh-CN')
+  for (const name of ['Operations Desk', 'Quote Desk']) {
+    for (const role of ['', ` and an ordinary ${name} role`]) {
+      const detail = `User must have first-layer ${name} access${role}.`
+      const message = quoteDeskErrorMessage(400, '/v1/quotation/memberships', detail)
+      assert.match(message, /报价工作台/)
+      assert.doesNotMatch(message, /Operations Desk|Quote Desk/)
+      assert.equal(message.includes('普通用户角色'), Boolean(role))
+    }
+  }
+})

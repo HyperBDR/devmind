@@ -539,7 +539,12 @@ onMounted(() => void loadEvents())
             : 'border-emerald-100 bg-emerald-50 text-emerald-700'"
         class="mt-6 rounded-dm border p-4 text-sm"
       >
-        {{ selected.summary }}
+        {{
+          selected.target_type === 'quotation_membership'
+            && selected.result === 'succeeded'
+            ? t('quotation.pages.permissions.roleSuccess')
+            : selected.summary
+        }}
       </div>
     </aside>
   </div>
