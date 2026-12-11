@@ -81,12 +81,15 @@ export function createQuotationExport(
     archiveToFeishu?: boolean
     archiveFolderToken?: string
     attachmentSelection?: string[]
+    preview?: boolean
+    signal?: AbortSignal
   } = {},
 ): Promise<CreateQuotationExportResponse> {
   return apiRequest<CreateQuotationExportResponse>(
     `/quotations/${encodeURIComponent(quotationId)}/exports`,
     {
       method: 'POST',
+      signal: options.signal,
       body: JSON.stringify({
         formats,
         quotation_version: options.quotationVersion,
@@ -94,6 +97,7 @@ export function createQuotationExport(
         archive_to_feishu: options.archiveToFeishu ?? false,
         archive_folder_token: options.archiveFolderToken || undefined,
         attachment_selection: options.attachmentSelection || [],
+        preview: options.preview || undefined,
       }),
     },
   )
@@ -124,14 +128,17 @@ export async function waitForQuotationExport(
     timeoutMs?: number
     pollMs?: number
     onProgress?: (job: QuotationExportJob) => void
+    signal?: AbortSignal
   } = {},
 ): Promise<QuotationExportJob> {
   const deadline = Date.now() + (options.timeoutMs ?? 600_000)
   const pollMs = options.pollMs ?? 250
   while (Date.now() < deadline) {
-    const signal = options.timeoutMs === undefined
+    const signal = options.signal ?? (options.timeoutMs === undefined
       ? undefined
       : AbortSignal.timeout(Math.max(1, deadline - Date.now()))
+    )
+    signal?.throwIfAborted()
     const job = await getQuotationExport(jobId, signal)
     options.onProgress?.(job)
     if (TERMINAL_STATUSES.has(job.status)) return job
@@ -140,21 +147,29 @@ export async function waitForQuotationExport(
   throw new ApiError('Quotation export is still processing', 408)
 }
 
-export async function downloadQuotationExportAsset(
+async function fetchQuotationExportAsset(
   asset: QuotationExportAsset,
-  customerName?: string
-): Promise<void> {
+  signal?: AbortSignal,
+): Promise<Blob> {
   const token = getAccessToken()
   const response = await fetch(
     `${getApiBaseUrl()}/documents/${encodeURIComponent(asset.id)}/download`,
     {
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      signal,
     },
   )
   if (!response.ok) {
     throw new ApiError(`Download failed (${response.status})`, response.status)
   }
-  const blob = await response.blob()
+  return response.blob()
+}
+
+export async function downloadQuotationExportAsset(
+  asset: QuotationExportAsset,
+  customerName?: string,
+): Promise<void> {
+  const blob = await fetchQuotationExportAsset(asset)
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
   anchor.href = url
@@ -163,6 +178,28 @@ export async function downloadQuotationExportAsset(
   anchor.click()
   anchor.remove()
   URL.revokeObjectURL(url)
+}
+
+export async function fetchQuotationPdfPreview(
+  quotationId: string,
+  quotationVersion: number,
+  signal: AbortSignal,
+): Promise<Blob> {
+  const created = await createQuotationExport(quotationId, ['pdf'], {
+    quotationVersion,
+    preview: true,
+    signal,
+  })
+  const job = await waitForQuotationExport(created.job_id, {
+    signal,
+    timeoutMs: 60_000,
+    pollMs: 750,
+  })
+  const asset = job.assets.find((candidate) => candidate.format === 'pdf')
+  if (!asset) {
+    throw new ApiError('Rendered quotation file is unavailable', 502)
+  }
+  return fetchQuotationExportAsset(asset, signal)
 }
 
 export async function exportQuotationFile(

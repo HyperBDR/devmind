@@ -24,7 +24,7 @@ const signatureRowClass = computed(() =>
       return one copy of this quotation to OnePro Cloud.
     </td>
   </tr>
-  <tr :class="blankRowClass">
+  <tr :class="blankRowClass" data-preview-signature-spacer>
     <td colspan="7" />
   </tr>
   <tr class="font-semibold">

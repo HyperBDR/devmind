@@ -167,6 +167,7 @@ def create_export_job(
     archive_to_feishu: bool = False,
     archive_folder_token: str = "",
     attachment_selection: list[str] | None = None,
+    preview: bool = False,
     request=None,
 ) -> tuple[ExportJob, bool]:
     normalized_formats = sorted(set(formats))
@@ -174,6 +175,13 @@ def create_export_job(
         quotation = Quotation.objects.select_for_update().get(
             pk=quotation.pk,
         )
+        if preview and (
+            quotation.status in {QuoteStatus.DRAFT, QuoteStatus.CANCELLED}
+            or quotation_version_no is None
+        ):
+            raise ExportRequestError(
+                "Only a saved formal quotation can be previewed."
+            )
         version = _resolve_version(
             quotation=quotation,
             version_no=quotation_version_no,

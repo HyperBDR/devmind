@@ -49,6 +49,8 @@ from quotation.services.export_jobs import create_export_job
 from quotation.services.export_pipeline import _record_export_audit
 from quotation.services.export_renderer import (
     CURRENT_RENDERER_VERSION,
+    FIXED_SPACING_RENDERER_VERSION,
+    MANUAL_ADAPTIVE_RENDERER_VERSION,
     PREVIOUS_RENDERER_VERSION,
     PdfConversionBusyError,
     PdfConversionError,
@@ -115,6 +117,35 @@ class QuotationExportFixture(TestCase):
 
 
 class QuotationExportApiTests(QuotationExportFixture):
+
+    @patch("quotation.tasks.render_quotation_export_task.apply_async")
+    def test_saved_pdf_preview_reuses_the_download_and_cannot_formalize_drafts(
+        self, enqueue,
+    ):
+        url = f"/api/v1/quotation/quotations/{self.quotation.id}/exports"
+        payload = {"formats": ["pdf"], "quotation_version": 1}
+        Quotation.objects.filter(pk=self.quotation.pk).update(status="draft")
+        response = self.client.post(
+            url, {**payload, "preview": True}, format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.quotation.refresh_from_db()
+        self.assertEqual(self.quotation.status, "draft")
+        self.assertFalse(ExportJob.objects.exists())
+        Quotation.objects.filter(pk=self.quotation.pk).update(
+            status="generated",
+        )
+        enqueue.return_value.id = "preview-render"
+        with self.captureOnCommitCallbacks(execute=True):
+            preview = self.client.post(
+                url, {**payload, "preview": True}, format="json",
+            )
+            download = self.client.post(url, payload, format="json")
+        self.assertEqual(preview.status_code, 202)
+        self.assertEqual(download.status_code, 202)
+        self.assertEqual(preview.data["job_id"], download.data["job_id"])
+        self.assertEqual(self.quotation.versions.count(), 1)
+        enqueue.assert_called_once()
 
     @patch("quotation.services.export_jobs.current_app")
     @patch("quotation.tasks.render_quotation_export_task.apply_async")
@@ -1259,12 +1290,15 @@ class QuotationExportTaskTests(QuotationExportFixture):
         "quotation.services.export_pipeline.render_quotation_xlsx",
         return_value=b"PK\x03\x04-preview-layout",
     )
-    def test_local_pdf_converts_the_exact_preview_excel(
+    def test_pinned_pdf_converts_the_same_workbook_as_excel_download(
         self,
         render_xlsx,
         convert_pdf,
     ):
         job = self.create_job(["xlsx", "pdf"])
+        ExportJob.objects.filter(pk=job.id).update(
+            renderer_version=FIXED_SPACING_RENDERER_VERSION,
+        )
 
         result = render_quotation_export_task.run(job.id)
 
@@ -1272,12 +1306,33 @@ class QuotationExportTaskTests(QuotationExportFixture):
         render_xlsx.assert_called_once_with(
             job.template,
             job.quotation_version.snapshot_json,
-            renderer_version=CURRENT_RENDERER_VERSION,
+            renderer_version=FIXED_SPACING_RENDERER_VERSION,
         )
         convert_pdf.assert_called_once_with(
             b"PK\x03\x04-preview-layout",
             job_id=job.id,
         )
+
+    @patch(
+        "quotation.services.export_pipeline.convert_xlsx_to_pdf",
+        return_value=b"%PDF-adaptive",
+    )
+    def test_adaptive_pdf_preserves_downloadable_excel(self, convert_pdf):
+        job = self.create_job(["xlsx", "pdf"])
+
+        result = render_quotation_export_task.run(job.id)
+
+        self.assertEqual(result["status"], ExportJobStatus.COMPLETED)
+        asset = job.assets.get(doc_type="excel")
+        original = render_quotation_xlsx(
+            job.template,
+            job.quotation_version.snapshot_json,
+            renderer_version=FIXED_SPACING_RENDERER_VERSION,
+        )
+        self.assertEqual(
+            resolve_document_path(asset.storage_key).read_bytes(), original
+        )
+        self.assertNotEqual(convert_pdf.call_args.args[0], original)
 
     def test_imported_first_revision_fails_when_source_file_is_missing(self):
         self.create_imported_excel_source(b"missing", persist=False)
@@ -1324,7 +1379,7 @@ class QuotationExportTaskTests(QuotationExportFixture):
         render_xlsx.assert_called_once_with(
             job.template,
             later_version.snapshot_json,
-            renderer_version=CURRENT_RENDERER_VERSION,
+            renderer_version=MANUAL_ADAPTIVE_RENDERER_VERSION,
         )
 
     @patch(

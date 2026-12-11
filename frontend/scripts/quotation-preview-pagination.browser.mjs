@@ -208,3 +208,38 @@ export function verifyQuotationPagination(source, paginateQuotation) {
   }
   return results
 }
+
+export function verifyAdaptiveNotesContinuation(source, paginateQuotation) {
+  const separateClauses = Array.from(
+    { length: 20 },
+    (_, index) => `Clause ${index + 1}: ${'Recovery conditions. '.repeat(5)}`,
+  ).join('\n')
+  const softWrapped = '恢复窗口需要客户批准'.repeat(860)
+  for (const notes of [separateClauses, softWrapped]) {
+    const fixture = source.cloneNode(true)
+    const staging = document.createElement('div')
+    source.parentElement.append(fixture, staging)
+    try {
+      fixture.querySelector('[data-preview-notes] td').textContent = notes
+      paginateQuotation(fixture, staging, {
+        height: 986,
+        continuationTop: 84,
+        signatureTop: 79,
+        adaptiveSpacing: true,
+      })
+      const cells = [...staging.querySelectorAll('[data-preview-notes] td')]
+      const first = staging.firstElementChild
+      const last = staging.lastElementChild
+      if (staging.childElementCount < 2
+        || !first.querySelector('[data-preview-notes-title]')
+        || !last.querySelector('[data-preview-notes]')
+        || !last.querySelector('[data-preview-signature]')
+        || cells.map((cell) => cell.textContent).join('') !== notes) {
+        throw new Error('Notes must flow across pages and end with signing')
+      }
+    } finally {
+      fixture.remove()
+      staging.remove()
+    }
+  }
+}

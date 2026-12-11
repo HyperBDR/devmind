@@ -4,6 +4,40 @@ interface PageLayout {
   height: number
   continuationTop: number
   signatureTop: number
+  adaptiveSpacing?: boolean
+}
+
+const sectionGap = 13
+
+export function adaptiveQuotationGap(
+  remaining: number,
+  gaps: number,
+  growable: number,
+): number {
+  if (remaining < 0 && gaps) {
+    const compact = sectionGap + Math.floor(remaining / gaps)
+    return Math.max(7, compact)
+  } else if (remaining > 10 && growable) {
+    return Math.min(24, sectionGap + Math.floor((remaining - 10) / growable))
+  }
+  return sectionGap
+}
+
+/** Keep intentional paragraph spacing without spending a page on blank lines. */
+export function normalizeQuotationNoteSpacing(notes: string): string {
+  const lines = notes.replace(/\r\n?/g, '\n').split('\n')
+  const visible: string[] = []
+  let paragraphGap = false
+  for (const line of lines) {
+    if (!line.trim()) {
+      paragraphGap = visible.length > 0
+      continue
+    }
+    if (paragraphGap) visible.push('')
+    visible.push(line)
+    paragraphGap = false
+  }
+  return visible.join('\n')
 }
 
 /** Paginate already-rendered quotation markup using browser layout. */
@@ -45,11 +79,15 @@ export function paginateQuotation(
     nested = null
   }
 
-  function fits(): boolean {
+  function remainingSpace(): number {
     const style = getComputedStyle(page)
     const bottom = page.getBoundingClientRect().top + layout.height
       - parseFloat(style.paddingBottom) - parseFloat(style.borderBottomWidth)
-    return table.getBoundingClientRect().bottom <= bottom + 0.5
+    return bottom - table.getBoundingClientRect().bottom + 0.5
+  }
+
+  function fits(): boolean {
+    return remainingSpace() >= 0
   }
 
   function append(
@@ -92,6 +130,107 @@ export function paginateQuotation(
 
   function clone(row: HTMLTableRowElement): HTMLTableRowElement {
     return row.cloneNode(true) as HTMLTableRowElement
+  }
+
+  function tryFooter(rows: HTMLTableRowElement[]): boolean {
+    const undo = append(rows.map(clone))
+    const gaps = body.querySelectorAll('[data-preview-gap]').length
+    const growable = staging.childElementCount === 1
+      ? gaps - body.querySelectorAll('[data-preview-signing-gap]').length
+      : 0
+    const gap = adaptiveQuotationGap(remainingSpace(), gaps, growable)
+    page.style.setProperty('--quotation-gap', `${gap}px`)
+    if (fits()) return true
+    page.style.setProperty('--quotation-gap', '4px')
+    page.classList.add('quotation-tight-footer')
+    if (fits()) return true
+    page.classList.remove('quotation-tight-footer')
+    page.style.removeProperty('--quotation-gap')
+    undo()
+    return false
+  }
+
+  function tryFooterOnNextPage(rows: HTMLTableRowElement[]): boolean {
+    const previous = { page, table, body }
+    newPage()
+    if (tryFooter(rows)) return true
+    page.remove()
+    page = previous.page
+    table = previous.table
+    body = previous.body
+    return false
+  }
+
+  function renderedLines(cell: HTMLTableCellElement, end?: number): number {
+    const range = document.createRange()
+    range.selectNodeContents(cell)
+    if (end !== undefined) range.setEnd(cell.firstChild!, end)
+    return new Set(
+      Array.from(range.getClientRects())
+        .filter((rect) => rect.width > 0)
+        .map((rect) => Math.round(rect.top)),
+    ).size
+  }
+
+  function softWrappedTail(cell: HTMLTableCellElement, text: string): number {
+    const node = cell.firstChild
+    const target = renderedLines(cell) - 3
+    if (target < 3 || !(node instanceof Text) || node.length !== text.length) {
+      return 0
+    }
+    const starts = Array.from(
+      new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text),
+      (part) => part.index,
+    )
+    let low = 0
+    let high = starts.length - 1
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2)
+      if (renderedLines(cell, starts[middle]) <= target) low = middle
+      else high = middle - 1
+    }
+    const split = starts[low]
+    const word = text.lastIndexOf(' ', split - 1) + 1
+    return word && split - word <= 40 ? word : split
+  }
+
+  function tryKeepNotesWithSignature(footer: HTMLTableRowElement[]): boolean {
+    const note = body.querySelector<HTMLTableRowElement>(
+      '[data-preview-notes]',
+    )
+    if (!note) return false
+    const title = body.querySelector<HTMLTableRowElement>(
+      '[data-preview-notes-title]',
+    )
+    const cell = note.cells[0]
+    const text = cell.textContent || ''
+    function moveTail(split: number, paragraphBreak = false): boolean {
+      if (!split || !text.slice(0, split).trim()) return false
+      const continuation = clone(note!)
+      continuation.cells[0].textContent = text.slice(split)
+      cell.textContent = text.slice(0, split)
+      if ((!title || paragraphBreak || renderedLines(cell) >= 3)
+        && tryFooterOnNextPage([continuation, ...footer])) {
+        return true
+      }
+      cell.textContent = text
+      return false
+    }
+    if (moveTail(text.trimEnd().lastIndexOf('\n') + 1, true)) return true
+    if (moveTail(softWrappedTail(cell, text))) return true
+
+    // Only relocate a whole note when it won't leave an empty sheet.
+    const hasOtherContent = Array.from(body.rows).some((row) =>
+      row !== note && row !== title && row.textContent?.trim(),
+    )
+    if (hasOtherContent) {
+      const notes = title ? [title, note] : [note]
+      if (tryFooterOnNextPage([...notes, ...footer])) {
+        notes.forEach((row) => row.remove())
+        return true
+      }
+    }
+    return false
   }
 
   function place(
@@ -173,14 +312,7 @@ export function paginateQuotation(
       }
       cell.textContent = characters.slice(offset, end).join('')
       if (splitNotesHere && offset === 0 && end < characters.length) {
-        const range = document.createRange()
-        range.selectNodeContents(cell)
-        const lines = new Set(
-          Array.from(range.getClientRects())
-            .filter((rect) => rect.width > 0)
-            .map((rect) => Math.round(rect.top)),
-        )
-        if (lines.size < 3) {
+        if (renderedLines(cell) < 3) {
           undo()
           if (!body.rows.length) {
             throw new Error('Quotation page cannot fit three note lines')
@@ -207,9 +339,23 @@ export function paginateQuotation(
           : undefined)
       }
     } else if (row.hasAttribute('data-preview-notes-title')) {
+      if (layout.adaptiveSpacing) {
+        const footer = rows.slice(index)
+        if (tryFooter(footer)) break
+      }
       place([row, rows[++index]], undefined, 0)
+    } else if (layout.adaptiveSpacing
+      && row.hasAttribute('data-preview-signing-gap')) {
+      // Measure the gap with the signature rather than independently.
+      continue
     } else if (row.hasAttribute('data-preview-signature')) {
-      place(rows.slice(index), undefined, undefined, true)
+      const hasSigningGap = layout.adaptiveSpacing
+        && rows[index - 1]?.hasAttribute('data-preview-signing-gap')
+      const footer = rows.slice(hasSigningGap ? index - 1 : index)
+      if (layout.adaptiveSpacing) {
+        if (tryFooter(footer) || tryKeepNotesWithSignature(footer)) break
+      }
+      place(footer, undefined, undefined, true)
       break
     } else {
       // Blank spacing rows must not create empty continuation pages.

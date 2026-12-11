@@ -83,3 +83,9 @@ test('history controls expose a localized accessible name', () => {
   assert.match(enLocale, /"showHistory": "Show history"/)
   assert.match(zhLocale, /"showHistory": "展开历史记录"/)
 })
+
+test('visible pages fit the preview pane without scaling the measurement', () => {
+  assert.match(preview, /observer\.observe\(frameElement\.value!\)/)
+  assert.match(preview, /:style="\{ width: previewFrameWidth, zoom: fitScale \}"/)
+  assert.match(preview, /Math\.min\(1, availableWidth\.value \/ parseFloat\(previewFrameWidth\.value\)\)/)
+})
