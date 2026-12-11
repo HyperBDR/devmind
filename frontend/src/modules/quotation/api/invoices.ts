@@ -1,4 +1,8 @@
+import { AxiosHeaders } from 'axios'
+
 import apiClient from '@/api'
+
+import { appendCustomerToDownloadName } from '../utils/quotationFileName'
 
 export const InvoiceStatus = {
   DRAFT: 'draft',
@@ -393,19 +397,49 @@ export async function getInvoiceSyncStatus(): Promise<InvoiceSyncRun | null> {
   return responseData<InvoiceSyncRun | null>(response)
 }
 
+function getInvoiceSourcePdfName(disposition: unknown): string | undefined {
+  if (typeof disposition !== 'string') return
+
+  // shortcut: Django's filename forms only; extend if the API changes.
+  const match = disposition.match(
+    /^attachment;\s*filename(?:="((?:[^"\\]|\\["\\])*)"|\*=utf-8''([^;]+))$/i
+  )
+  if (!match) return
+
+  const [, quoted, encoded] = match
+  let name: string
+  try {
+    name = encoded
+      ? decodeURIComponent(encoded)
+      : quoted.replace(/\\(["\\])/g, '$1')
+  } catch {
+    return
+  }
+  return /^[^\\/\p{Cc}]+\.pdf$/iu.test(name) ? name : undefined
+}
+
 export async function downloadInvoicePdf(
   invoiceId: string,
   invoiceNumber: string,
+  customerName: string,
+  sourceType: InvoiceSourceType
 ): Promise<void> {
   const response = await apiClient.get(
     `/v1/invoice/invoices/${encodeURIComponent(invoiceId)}/pdf`,
     { responseType: 'blob' },
   )
-  const url = URL.createObjectURL(response.data as Blob)
+  const sourceName =
+    sourceType !== 'manual' && response.headers instanceof AxiosHeaders
+      ? getInvoiceSourcePdfName(response.headers.get('content-disposition'))
+      : undefined
   const safeNumber = invoiceNumber.replace(/[^A-Za-z0-9._-]+/g, '-')
+  const url = URL.createObjectURL(response.data as Blob)
   const anchor = document.createElement('a')
   anchor.href = url
-  anchor.download = `${safeNumber || invoiceId}.pdf`
+  anchor.download = appendCustomerToDownloadName(
+    sourceName ?? `${safeNumber || invoiceId}.pdf`,
+    customerName
+  )
   document.body.appendChild(anchor)
   anchor.click()
   anchor.remove()

@@ -30,3 +30,27 @@ export function buildQuotationExportFileName(
   const ext = extension.startsWith('.') ? extension.slice(1) : extension
   return `${buildQuotationExportBaseName(quote)}.${ext}`
 }
+
+export function appendCustomerToDownloadName(
+  fileName: string,
+  customerName?: string
+): string {
+  const customer = (customerName ?? '')
+    .trim()
+    .replace(/[\\/:*?"<>|\p{Cc}]+/gu, '_')
+  const encoder = new TextEncoder()
+  // Reserve the separator without truncating the existing filename.
+  let bytesLeft = 255 - encoder.encode(fileName).length - 1
+  let suffix = ''
+  for (const character of customer) {
+    bytesLeft -= encoder.encode(character).length
+    if (bytesLeft < 0) break
+    suffix += character
+  }
+  suffix = suffix.replace(/[.\s]+$/u, '')
+  if (!/[^_.\s]/u.test(suffix)) return fileName
+
+  const dot = fileName.lastIndexOf('.')
+  const end = dot > 0 ? dot : fileName.length
+  return `${fileName.slice(0, end)}_${suffix}${fileName.slice(end)}`
+}
