@@ -29,6 +29,9 @@ from quotation.audit import (
 from quotation.models import (
     AuditEvent,
     DocumentAsset,
+    DocumentType,
+    ExportJob,
+    ExportJobStatus,
     DocumentReplica,
     Quotation,
     QuotationSourceType,
@@ -49,6 +52,11 @@ from quotation.serializers import (
     QuotationSerializer,
     QuotationVersionSerializer,
     QuotationUpdateSerializer,
+)
+from quotation.services.archive_verification import check_archive
+from quotation.services.storage_control import (
+    active_replica_for_asset,
+    quotation_delete_has_remote_effect,
 )
 from quotation.services.form_context import build_line_item_description_history
 from quotation.services.quotation_queries import (
@@ -603,6 +611,7 @@ class QuotationDetailView(APIView):
                     data,
                     operator_email=user_display_email(request.user),
                     notes=data.get("notes") or "Updated quotation",
+                    archive_actor=request.user,
                 )
                 break
             except IntegrityError:
@@ -648,7 +657,17 @@ class QuotationDetailView(APIView):
         )
         try:
             with transaction.atomic():
-                quotation.delete()
+                locked = Quotation.objects.select_for_update().filter(pk=quotation_id).first()
+                if not locked:
+                    return Response({"detail": "quotation not found"}, status=404)
+                if (
+                    request.query_params.get("deletes_feishu_files") == "false"
+                    and quotation_delete_has_remote_effect(locked.pk)
+                ):
+                    return Response({
+                        "detail": "Feishu deletion impact changed. Reopen the confirmation.",
+                    }, status=409)
+                locked.delete()
         except ProtectedError:
             return Response(
                 {"detail": "quotation has active export jobs"},
@@ -674,6 +693,43 @@ class QuotationVersionDetailView(APIView):
         if not version:
             return Response({"detail": "version not found"}, status=404)
         return Response(QuotationVersionSerializer(version).data)
+
+
+class QuotationArchiveCheckView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, quotation_id):
+        quotation = Quotation.objects.filter(pk=quotation_id).first()
+        if quotation is None:
+            return Response({"detail": "quotation not found"}, status=404)
+        denied = _ensure_access(request.user, quotation)
+        if denied:
+            return denied
+        return Response({
+            "deletes_feishu_files": quotation_delete_has_remote_effect(quotation.pk),
+        })
+
+    def post(self, request, quotation_id):
+        quotation = Quotation.objects.filter(pk=quotation_id).first()
+        if quotation is None:
+            return Response({"detail": "quotation not found"}, status=404)
+        denied = _ensure_access(request.user, quotation)
+        if denied:
+            return denied
+        job = ExportJob.objects.filter(
+            quotation=quotation, automatic_archive=True,
+        ).first()
+        if job is None or job.status != ExportJobStatus.COMPLETED:
+            return Response({"remote_status": None})
+        asset = job.assets.filter(doc_type=DocumentType.PDF).first()
+        replica = active_replica_for_asset(asset) if asset else None
+        return Response({
+            "remote_status": check_archive(
+                "quote", job.pk,
+                replica.connection if replica else None,
+                replica.remote_file_token if replica else "",
+            ),
+        })
 
 
 class QuotationGenerateView(APIView):
@@ -724,6 +780,7 @@ class QuotationGenerateView(APIView):
                         draft_quote_no=ser.validated_data.get(
                             "draft_quote_no"
                         ),
+                        archive_actor=request.user,
                     )
                     break
                 except IntegrityError:

@@ -47,8 +47,7 @@ test('administrators can manage upload permissions and decisions', () => {
 test('upload folder browsing and actions fail closed without access', () => {
   assert.match(folderPicker, /listFeishuFolder\(token, props\.intent\)/)
   assert.match(folderPicker, /uploadRoot/)
-  assert.match(quotationList, /loadUploadAccess/)
-  assert.match(quotationList, /hasUploadAccess/)
+  assert.doesNotMatch(quotationList, /loadUploadAccess|listFeishuFolder/)
   assert.doesNotMatch(quotationList, /uploadAccessRequired/)
   assert.doesNotMatch(quotationList, /requestUploadAccess/)
   assert.doesNotMatch(quotationList, /data-feishu-sync-button/)

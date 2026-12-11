@@ -4,7 +4,7 @@ import { ArrowLeft, FileText } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 
-import { getInvoice, type InvoiceRecord } from '../../api/invoices'
+import { checkInvoiceArchive, getInvoice, type InvoiceRecord } from '../../api/invoices'
 import InvoicePreview, {
   type InvoicePreviewData,
 } from './InvoicePreview.vue'
@@ -21,6 +21,7 @@ const props = withDefaults(defineProps<{
 const invoice = ref<InvoiceRecord | null>(null)
 const loading = ref(false)
 const error = ref('')
+let loadRequest = 0
 const resolvedInvoiceId = computed(() =>
   props.invoiceId || String(route.params.invoiceId || ''),
 )
@@ -51,6 +52,7 @@ const previewInvoice = computed<InvoicePreviewData | null>(() => {
     paymentTerms: record.payment_terms,
     taxLabel: record.tax_label || '',
     taxRate: Number(record.tax_rate) || 0,
+    enteredTaxRate: record.input_decimals?.tax_rate,
     subtotalAmount: Number(record.subtotal_amount),
     taxAmount: Number(record.tax_amount),
     totalAmount: Number(record.total_amount),
@@ -72,6 +74,8 @@ const previewInvoice = computed<InvoicePreviewData | null>(() => {
       description: item.description,
       quantity: Number(item.quantity),
       unitPrice: Number(item.unit_price),
+      enteredQuantity: item.input_decimals?.quantity,
+      enteredUnitPrice: item.input_decimals?.unit_price,
     })),
   }
 })
@@ -87,17 +91,30 @@ const formattedAmount = computed(() => {
 })
 
 async function loadInvoice() {
+  const id = resolvedInvoiceId.value
+  const request = ++loadRequest
   loading.value = true
   error.value = ''
   try {
-    invoice.value = await getInvoice(resolvedInvoiceId.value)
+    const loaded = await getInvoice(id)
+    if (request !== loadRequest) return
+    invoice.value = loaded
+    const archive = invoice.value.feishu_archive
+    if (archive?.status === 'completed' || archive?.status === 'history_failed') {
+      void checkInvoiceArchive(id).then(({ remote_status }) => {
+        if (request === loadRequest) archive.remote_status = remote_status
+      }).catch(() => {
+        if (request === loadRequest) archive.remote_status = 'unknown'
+      })
+    }
   } catch (loadError: unknown) {
+    if (request !== loadRequest) return
     error.value =
       loadError instanceof Error
         ? loadError.message
         : t('quotation.sales.detail.loadFailed')
   } finally {
-    loading.value = false
+    if (request === loadRequest) loading.value = false
   }
 }
 
@@ -133,6 +150,9 @@ watch(resolvedInvoiceId, loadInvoice, { immediate: true })
     </div>
 
     <template v-else-if="invoice && previewInvoice">
+      <p v-if="invoice.feishu_archive?.remote_status" class="text-sm text-dm-text-secondary" role="status">
+        {{ t(`quotation.common.feishuArchiveRemote.${invoice.feishu_archive.remote_status}`) }}
+      </p>
       <template v-if="!embedded">
         <header class="dm-card flex flex-wrap items-start justify-between gap-4 p-5">
         <div>

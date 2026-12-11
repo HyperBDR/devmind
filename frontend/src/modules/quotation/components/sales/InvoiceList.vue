@@ -32,16 +32,19 @@ import {
   deleteInvoice,
   InvoiceStatus,
   listInvoices,
+  retryInvoiceArchive,
   type InvoiceContactFacet,
   type InvoiceRecord,
   updateInvoice,
   uploadInvoiceToFeishu,
 } from '../../api/invoices'
+import { useDocumentListLayout } from "../../composables/useDocumentListLayout"
 import { FORM_SELECT_COMPACT_TRIGGER_CLASS } from '../../utils/formFieldClasses'
 import {
   loadVisibleColumns,
   saveVisibleColumns,
 } from '../../utils/visibleColumnStorage'
+import DocumentDeleteDialog from '../DocumentDeleteDialog.vue'
 import FormSelect from '../FormSelect.vue'
 import InvoiceFeishuFolderPickerModal from './InvoiceFeishuFolderPickerModal.vue'
 import InvoiceDetailsDrawer from './InvoiceDetailsDrawer.vue'
@@ -63,6 +66,8 @@ const downloadingId = ref('')
 const issuingId = ref('')
 const uploadingId = ref('')
 const deletingId = ref('')
+const invoiceToDelete = ref<InvoiceRecord | null>(null)
+const deleteError = ref('')
 const uploadInvoice = ref<InvoiceRecord | null>(null)
 const folderPickerOpen = ref(false)
 const columnsOpen = ref(false)
@@ -80,17 +85,17 @@ const pageSizeOptions = [10, 20, 50].map((value) => ({
 }))
 
 const invoiceColumnConfig = {
-  invoiceNo: { label: 'invoiceNo', width: 140, min: 112, max: 300 },
+  invoiceNo: { label: 'invoiceNo', width: 180, min: 112, max: 300 },
   documentKind: { label: 'documentKind', width: 120, min: 104, max: 240 },
   invoiceDate: { label: 'invoiceDate', width: 130, min: 120, max: 200 },
-  customer: { label: 'customer', width: 150, min: 120, max: 340 },
+  customer: { label: 'customer', width: 282, min: 150, max: 520 },
   customerContactPerson: {
     label: 'customerContactPerson',
     width: 130,
     min: 112,
     max: 320,
   },
-  contactPerson: { label: 'contactPerson', width: 120, min: 104, max: 280 },
+  contactPerson: { label: 'contactPerson', width: 138, min: 104, max: 280 },
   contactEmail: { label: 'contactEmail', width: 160, min: 136, max: 360 },
   customerAddress: {
     label: 'customerAddress',
@@ -101,19 +106,17 @@ const invoiceColumnConfig = {
   purchaseOrder: { label: 'purchaseOrder', width: 170, min: 120, max: 360 },
   source: { label: 'source', width: 120, min: 96, max: 240 },
   currency: { label: 'currency', width: 100, min: 84, max: 180 },
-  total: { label: 'total', width: 112, min: 100, max: 220 },
+  total: { label: 'total', width: 168, min: 168, max: 320 },
 } as const
 type InvoiceColumnKey = keyof typeof invoiceColumnConfig
-const ACTIONS_COLUMN_WIDTH = 112
+const listTable = ref<HTMLTableElement | null>(null)
+const { amountWidth, actionsWidth, availableWidth } = useDocumentListLayout(listTable)
 const COLUMN_RESIZE_STEP = 16
 const defaultInvoiceColumns: InvoiceColumnKey[] = [
   'invoiceNo',
-  'documentKind',
-  'invoiceDate',
   'customer',
-  'customerContactPerson',
   'contactPerson',
-  'contactEmail',
+  'source',
   'total',
 ]
 const visibleInvoiceColumns = ref<InvoiceColumnKey[]>(
@@ -133,12 +136,33 @@ const invoiceColumns = computed(() =>
 const visibleColumns = computed(() =>
   invoiceColumns.value.filter((column) => columnIsVisible(column.key)),
 )
+function columnWidth(key: InvoiceColumnKey) {
+  return key === 'total'
+    ? Math.max(columnWidths.value.total, amountWidth.value)
+    : columnWidths.value[key]
+}
 const invoiceTableWidth = computed(() =>
   visibleColumns.value.reduce(
-    (total, column) => total + columnWidths.value[column.key],
-    ACTIONS_COLUMN_WIDTH,
+    (total, column) => total + columnWidth(column.key),
+    actionsWidth.value,
   ),
 )
+function isStretchableColumn(key: InvoiceColumnKey) {
+  return key !== 'total' && key !== 'source'
+}
+// Keep source, amount and actions compact; the other fields share spare space.
+const textColumnsWidth = computed(() =>
+  visibleColumns.value.reduce(
+    (width, column) => width + (isStretchableColumn(column.key) ? columnWidth(column.key) : 0),
+    0,
+  ),
+)
+function displayColumnWidth(key: InvoiceColumnKey) {
+  const width = columnWidth(key)
+  if (!isStretchableColumn(key) || !textColumnsWidth.value) return width
+  const extra = Math.max(0, availableWidth.value - invoiceTableWidth.value)
+  return width + extra * width / textColumnsWidth.value
+}
 const columnWidths = ref<Record<InvoiceColumnKey, number>>(
   Object.fromEntries(
     Object.entries(invoiceColumnConfig).map(([key, config]) => [
@@ -194,7 +218,7 @@ function startColumnResize(key: InvoiceColumnKey, event: PointerEvent) {
     key,
     pointerId: event.pointerId,
     startX: event.clientX,
-    startWidth: columnWidths.value[key],
+    startWidth: columnWidth(key),
     handle,
     previousCursor: document.body.style.cursor,
     previousUserSelect: document.body.style.userSelect,
@@ -214,7 +238,7 @@ function handleColumnResize(event: PointerEvent) {
 }
 
 function resizeColumnBy(key: InvoiceColumnKey, delta: number) {
-  setColumnWidth(key, columnWidths.value[key] + delta)
+  setColumnWidth(key, columnWidth(key) + delta)
 }
 
 function handleOutsideClick(event: MouseEvent) {
@@ -409,16 +433,63 @@ async function handleFolderSelected(folder: { token: string; name: string }) {
   }
 }
 
+async function handleArchiveRetry(invoice: InvoiceRecord) {
+  const archive = invoice.feishu_archive
+  if (!archive || !archiveRetryAvailable(invoice) || uploadingId.value) return
+  uploadingId.value = invoice.id
+  error.value = ''
+  try {
+    const updated = await retryInvoiceArchive(invoice.id, archive.document_id)
+    const index = invoices.value.findIndex((item) => item.id === invoice.id)
+    if (index >= 0) invoices.value[index] = updated
+  } catch (retryError: unknown) {
+    error.value = retryError instanceof Error
+      ? retryError.message
+      : t('quotation.sales.uploadToFeishuFailed')
+  } finally {
+    uploadingId.value = ''
+  }
+}
+
+function archiveRetryAvailable(invoice: InvoiceRecord): boolean {
+  return (
+    userStore.userHasInvoiceCapability('issue') &&
+    (invoice.feishu_archive?.status === 'upload_failed' ||
+     invoice.feishu_archive?.status === 'history_failed')
+  )
+}
+
+function invoiceArchiveLabel(invoice: InvoiceRecord): string {
+  const remoteStatus = invoice.feishu_archive?.remote_status
+  if (remoteStatus === 'missing' || remoteStatus === 'unknown') {
+    return t(`quotation.common.feishuArchiveRemote.${remoteStatus}`)
+  }
+  switch (invoice.feishu_archive?.status) {
+    case 'completed': return t('quotation.common.feishuArchiveCompleted')
+    case 'upload_failed': return t('quotation.common.exportStatuses.upload_failed')
+    case 'history_failed': return t('quotation.sales.archiveHistoryPending')
+    default: return t('quotation.common.exportStatuses.upload_queued')
+  }
+}
+
 function handleFolderPickerToast(message: string) {
   error.value = message
 }
 
-async function handleDelete(invoice: InvoiceRecord) {
-  if (!window.confirm(t('quotation.sales.deleteConfirm'))) return
+function openDeleteDialog(invoice: InvoiceRecord) {
+  deleteError.value = ''
+  invoiceToDelete.value = invoice
+}
+
+async function confirmDelete() {
+  const invoice = invoiceToDelete.value
+  if (!invoice || deletingId.value) return
   deletingId.value = invoice.id
+  deleteError.value = ''
   error.value = ''
   try {
     await deleteInvoice(invoice.id)
+    invoiceToDelete.value = null
     invoices.value = invoices.value.filter((item) => item.id !== invoice.id)
     total.value = Math.max(0, total.value - 1)
     totalPages.value = Math.max(
@@ -426,10 +497,10 @@ async function handleDelete(invoice: InvoiceRecord) {
       Math.ceil(total.value / pageSize.value),
     )
     if (page.value > totalPages.value) await loadInvoices(totalPages.value)
-  } catch (deleteError: unknown) {
-    error.value =
-      deleteError instanceof Error
-        ? deleteError.message
+  } catch (requestError: unknown) {
+    deleteError.value =
+      requestError instanceof Error
+        ? requestError.message
         : t('quotation.sales.deleteInvoiceFailed')
   } finally {
     deletingId.value = ''
@@ -664,9 +735,10 @@ onBeforeUnmount(() => {
       </div>
       <div v-else class="invoice-table-scroll overflow-x-auto">
         <table
-          class="dm-table w-full table-fixed"
+          ref="listTable"
+          class="dm-table dm-invoice-list-table table-fixed"
           :style="{
-            width: '100%',
+            width: textColumnsWidth ? '100%' : `${invoiceTableWidth}px`,
             minWidth: `${invoiceTableWidth}px`,
           }"
         >
@@ -675,9 +747,9 @@ onBeforeUnmount(() => {
               v-for="column in visibleColumns"
               :key="column.key"
               :data-column-key="column.key"
-              :style="{ width: `${columnWidths[column.key]}px` }"
+              :style="{ width: `${displayColumnWidth(column.key)}px` }"
             />
-            <col :style="{ width: `${ACTIONS_COLUMN_WIDTH}px` }" />
+            <col :style="{ width: `${actionsWidth}px` }" />
           </colgroup>
           <thead>
             <tr>
@@ -700,7 +772,7 @@ onBeforeUnmount(() => {
                   "
                   :aria-valuemin="column.min"
                   :aria-valuemax="column.max"
-                  :aria-valuenow="columnWidths[column.key]"
+                  :aria-valuenow="columnWidth(column.key)"
                   :title="t('quotation.pages.list.resizeColumnHint')"
                   tabindex="0"
                   class="group absolute right-0 top-0 z-10 flex h-full w-3 cursor-col-resize touch-none select-none items-center justify-center focus:outline-hidden focus:ring-2 focus:ring-inset focus:ring-blue-400"
@@ -723,7 +795,7 @@ onBeforeUnmount(() => {
                   />
                 </span>
               </th>
-              <th class="!text-right">{{ t('quotation.sales.actions') }}</th>
+              <th class="dm-document-actions-cell !text-right">{{ t('quotation.sales.actions') }}</th>
             </tr>
           </thead>
           <tbody>
@@ -740,8 +812,8 @@ onBeforeUnmount(() => {
                 v-if="columnIsVisible('invoiceNo')"
                 class="truncate font-medium text-dm-primary"
               >
-                <span class="inline-flex min-w-0 items-center gap-1.5">
-                  <span class="truncate">{{ invoice.invoice_no || '—' }}</span>
+                <span class="flex min-w-0 items-center gap-1.5 leading-5">
+                  <span class="truncate" :title="invoice.invoice_no">{{ invoice.invoice_no || '—' }}</span>
                   <span
                     v-if="
                       invoice.status === InvoiceStatus.DRAFT &&
@@ -752,6 +824,13 @@ onBeforeUnmount(() => {
                     {{ t('quotation.sales.statuses.draft') }}
                   </span>
                 </span>
+                <p
+                  v-if="invoice.feishu_archive"
+                  class="truncate text-[11px] font-normal leading-4 text-dm-text-secondary"
+                  :title="invoice.feishu_archive.error_message"
+                >
+                  {{ invoiceArchiveLabel(invoice) }}
+                </p>
               </td>
               <td v-if="columnIsVisible('documentKind')">
                 {{ t(`quotation.sales.documentKinds.${invoice.document_kind}`) }}
@@ -762,7 +841,7 @@ onBeforeUnmount(() => {
               >
                 {{ invoice.invoice_date || '—' }}
               </td>
-              <td v-if="columnIsVisible('customer')" class="truncate">
+              <td v-if="columnIsVisible('customer')" class="truncate" :title="invoice.customer_name">
                 {{ invoice.customer_name || '—' }}
               </td>
               <td
@@ -783,7 +862,7 @@ onBeforeUnmount(() => {
               <td v-if="columnIsVisible('purchaseOrder')" class="truncate">
                 {{ invoice.purchase_order_no || '—' }}
               </td>
-              <td v-if="columnIsVisible('source')">
+              <td v-if="columnIsVisible('source')" class="truncate whitespace-nowrap">
                 {{ t(`quotation.sales.sources.${invoice.source_type}`) }}
               </td>
               <td v-if="columnIsVisible('currency')">
@@ -793,10 +872,10 @@ onBeforeUnmount(() => {
                 v-if="columnIsVisible('total')"
                 class="text-right font-medium tabular-nums"
               >
-                {{ formatAmount(invoice) }}
+                <span class="dm-document-amount">{{ formatAmount(invoice) }}</span>
               </td>
-              <td class="text-right">
-                <div class="flex items-center justify-end gap-1">
+              <td class="dm-document-actions-cell text-right">
+                <div class="dm-document-actions">
                   <button
                     v-if="
                       invoice.source_type === 'manual' &&
@@ -846,6 +925,7 @@ onBeforeUnmount(() => {
                   <button
                     v-if="
                       invoice.source_type === 'manual' &&
+                      !invoice.feishu_archive &&
                       !invoice.feishu_url &&
                       invoice.pdf_available &&
                       ([InvoiceStatus.ISSUED, InvoiceStatus.PAID] as string[]).includes(invoice.status) &&
@@ -861,6 +941,19 @@ onBeforeUnmount(() => {
                     <Upload class="h-4 w-4" />
                   </button>
                   <button
+                    v-if="archiveRetryAvailable(invoice)"
+                    type="button"
+                    class="inline-flex h-8 w-8 items-center justify-center rounded-md text-amber-600 hover:bg-amber-50 disabled:opacity-50"
+                    :disabled="uploadingId === invoice.id"
+                    :aria-label="t('quotation.sales.retryFeishuArchive')"
+                    :title="invoice.feishu_archive?.error_message || t('quotation.sales.retryFeishuArchive')"
+                    @click.stop="handleArchiveRetry(invoice)"
+                    @keydown.enter.stop
+                    @keydown.space.stop
+                  >
+                    <RotateCcw class="h-4 w-4" />
+                  </button>
+                  <button
                     v-if="
                       invoice.source_type === 'manual' &&
                       userStore.userHasInvoiceCapability('edit')
@@ -870,7 +963,9 @@ onBeforeUnmount(() => {
                     :disabled="deletingId === invoice.id"
                     :aria-label="t('quotation.sales.deleteInvoice')"
                     :title="t('quotation.sales.deleteInvoice')"
-                    @click.stop="handleDelete(invoice)"
+                    @click.stop="openDeleteDialog(invoice)"
+                    @keydown.enter.stop
+                    @keydown.space.stop
                   >
                     <Trash2 class="h-4 w-4" />
                   </button>
@@ -975,6 +1070,21 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </section>
+
+    <DocumentDeleteDialog
+      v-if="invoiceToDelete"
+      :title="t('quotation.sales.deleteInvoice')"
+      :description="t('quotation.sales.deleteConfirm')"
+      :details="[
+        { label: t('quotation.sales.fields.invoiceNo'), value: invoiceToDelete.invoice_no || '—', mono: true },
+        { label: t('quotation.sales.fields.customer'), value: invoiceToDelete.customer_name || '—' },
+        { label: t('quotation.sales.fields.total'), value: formatAmount(invoiceToDelete), mono: true },
+      ]"
+      :busy="Boolean(deletingId)"
+      :error="deleteError"
+      @cancel="invoiceToDelete = null"
+      @confirm="confirmDelete"
+    />
 
     <InvoiceDetailsDrawer
       :invoice-id="selectedInvoiceId"

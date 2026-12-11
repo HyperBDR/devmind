@@ -2,20 +2,66 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 
 from celery import shared_task
 from django.conf import settings
 from django.db import OperationalError
+from django.db.models import Case, Value, When
 from django.utils import timezone
 
 from invoice.models import (
+    InvoiceArchiveStatus,
+    InvoiceDocument,
     InvoiceSyncRun,
     InvoiceSyncStatus,
     InvoiceSyncTrigger,
 )
 from invoice.services.feishu_sync import sync_invoice_feishu_folder
 from quotation.services.feishu_client import FeishuAPIError
+
+
+logger = logging.getLogger(__name__)
+
+
+def enqueue_invoice_archive(document_id: str, actor_id: int) -> None:
+    """Dispatch a committed PDF without making Feishu part of issuance."""
+    try:
+        archive_invoice_pdf_task.apply_async(
+            args=[document_id, actor_id], queue="quotation_sync",
+        )
+    except Exception:
+        logger.exception(
+            "invoice_archive_enqueue_failed",
+            extra={"document_id": document_id},
+        )
+        InvoiceDocument.objects.filter(
+            pk=document_id, archive_status=InvoiceArchiveStatus.QUEUED,
+        ).update(
+            archive_status=Case(
+                When(
+                    feishu_file_token="",
+                    then=Value(InvoiceArchiveStatus.UPLOAD_FAILED),
+                ),
+                default=Value(InvoiceArchiveStatus.HISTORY_FAILED),
+            ),
+            archive_error="The Invoice archive could not be queued.",
+        )
+
+
+@shared_task(
+    name="invoice.tasks.archive_pdf",
+    acks_late=True,
+    reject_on_worker_lost=True,
+    soft_time_limit=240,
+    time_limit=270,
+)
+def archive_invoice_pdf_task(document_id: str, actor_id: int):
+    """Archive the pinned Invoice PDF and finish outstanding history moves."""
+    from invoice.services.feishu_archive import archive_invoice_pdf
+
+    return archive_invoice_pdf(document_id, actor_id)
 
 
 ACTIVE_SYNC_STATUSES = {

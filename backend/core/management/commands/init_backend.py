@@ -10,6 +10,7 @@ import os
 import time
 from contextlib import contextmanager
 
+from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError
 
@@ -18,6 +19,7 @@ from core.management.commands.register_periodic_tasks import (
 )
 from core.periodic_registry import TASK_REGISTRY
 from invoice.tasks import dispatch_invoice_feishu_sync
+from quotation.services.release_archive import initialize_release_archive
 
 
 FALSE_VALUES = {"0", "false", "no", "off"}
@@ -85,7 +87,6 @@ class Command(BaseCommand):
                 call_command("migrate", interactive=False, verbosity=verbosity)
             key_path = os.getenv("AGIONE_OPS_AUTO_KEY_PATH")
             if key_path and not os.getenv("AGIONE_OPS_ENCRYPTION_KEY", "").strip():
-                from django.conf import settings
                 from agione_ops.deployment_key import ensure_deployment_key
                 from agione_ops.models import SourceConnection
 
@@ -142,6 +143,11 @@ class Command(BaseCommand):
                 "--apply",
                 verbosity=verbosity,
             )
+
+        if settings.FEISHU_RELEASE_ARCHIVE_ENABLED:
+            with self._timed_step("Provisioning Feishu release archive"):
+                for issue in initialize_release_archive():
+                    self.stderr.write(self.style.WARNING(issue))
 
         with self._timed_step("Queuing initial Invoice synchronization"):
             dispatch_invoice_feishu_sync.apply_async(

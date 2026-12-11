@@ -1,13 +1,18 @@
 import re
 from decimal import Decimal
 
+from django.core.cache import cache
 from django.conf import settings
 from django.db import transaction
 from rest_framework import serializers
 
+from quotation.decimal_inputs import EnteredDecimalField, remember_decimal_inputs
+from quotation.services.archive_verification import archive_check_key
+
 from invoice.models import (
     Invoice,
     InvoiceDocumentPurpose,
+    InvoiceDocumentStatus,
     InvoiceItem,
     InvoiceNumberingMode,
     InvoiceSourceType,
@@ -26,6 +31,14 @@ from invoice.services.pdf_renderer import (
 
 
 class InvoiceItemSerializer(serializers.ModelSerializer):
+    quantity = EnteredDecimalField(max_digits=18, decimal_places=4, required=False, default=Decimal("1"))
+    unit_price = EnteredDecimalField(max_digits=18, decimal_places=4, required=False, default=Decimal("0"))
+    input_decimals = serializers.JSONField(read_only=True)
+
+    def validate(self, attrs):
+        remember_decimal_inputs(attrs, ("quantity", "unit_price"))
+        return attrs
+
     class Meta:
         model = InvoiceItem
         fields = [
@@ -36,6 +49,7 @@ class InvoiceItemSerializer(serializers.ModelSerializer):
             "description",
             "quantity",
             "unit_price",
+            "input_decimals",
             "discount_amount",
             "net_amount",
             "tax_rate",
@@ -140,6 +154,9 @@ class InvoiceFormContextQuerySerializer(serializers.Serializer):
 
 
 class InvoiceSerializer(serializers.ModelSerializer):
+    tax_rate = EnteredDecimalField(max_digits=7, decimal_places=4, required=False)
+    input_decimals = serializers.JSONField(read_only=True)
+
     items = InvoiceItemSerializer(many=True, required=False)
     tax_label = serializers.CharField(
         required=False, allow_blank=True, max_length=40,
@@ -147,6 +164,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
     created_by_email = serializers.SerializerMethodField()
     pdf_available = serializers.SerializerMethodField()
     feishu_url = serializers.SerializerMethodField()
+    feishu_archive = serializers.SerializerMethodField()
     issuer_signature = serializers.CharField(
         required=False,
         allow_blank=True,
@@ -193,6 +211,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
             "sales_owner",
             "tax_label",
             "tax_rate",
+            "input_decimals",
             "subtotal_amount",
             "tax_amount",
             "total_amount",
@@ -212,6 +231,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
             "issuer_signature",
             "pdf_available",
             "feishu_url",
+            "feishu_archive",
             "created_by_email",
             "created_at",
             "updated_at",
@@ -253,7 +273,34 @@ class InvoiceSerializer(serializers.ModelSerializer):
     def get_pdf_available(self, invoice):
         return latest_downloadable_document(invoice) is not None
 
+    def get_feishu_archive(self, invoice):
+        document = self._current_archive_document(invoice)
+        if document is None:
+            return None
+        return {
+            "document_id": document.id,
+            "status": document.archive_status,
+            "error_code": document.archive_error_code,
+            "error_message": document.archive_error,
+            "remote_status": cache.get(archive_check_key("invoice", document.pk)),
+        }
+
+    @staticmethod
+    def _current_archive_document(invoice):
+        return next(
+            (
+                document for document in invoice.documents.all()
+                if document.purpose == InvoiceDocumentPurpose.ISSUED
+                and document.status == InvoiceDocumentStatus.ACTIVE
+                and document.archive_revision_no == invoice.revision_no
+            ),
+            None,
+        )
+
     def get_feishu_url(self, invoice):
+        current = self._current_archive_document(invoice)
+        if current is not None:
+            return current.feishu_url
         documents = [
             document
             for document in invoice.documents.all()
@@ -310,6 +357,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(str(exc)) from exc
 
     def validate(self, attrs):
+        remember_decimal_inputs(attrs, ("tax_rate",), getattr(self.instance, "input_decimals", None))
         requested_number = str(
             attrs.get(
                 "invoice_no",
@@ -466,6 +514,7 @@ class InvoiceSerializer(serializers.ModelSerializer):
                     "description": item.description,
                     "quantity": item.quantity,
                     "unit_price": item.unit_price,
+                    "input_decimals": item.input_decimals,
                 }
                 for item in instance.items.all()
             ]

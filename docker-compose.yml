@@ -6,6 +6,7 @@ x-backend-service-common: &backend-service-common
     - ./.env
   environment:
     AGIONE_OPS_AUTO_KEY_PATH: /opt/agione-keys/credentials.key
+    FEISHU_RELEASE_ARCHIVE_ENABLED: "${FEISHU_RELEASE_ARCHIVE_ENABLED:-true}"
   volumes:
     - ./data/django/staticfiles:/opt/backend/core/staticfiles
     - ./data/logs/api:/var/log/gunicorn
@@ -121,6 +122,7 @@ services:
       - ./.env
     environment:
       CELERY_QUEUES: backend,quotation_sync,quotation_excel,quotation_pdf,quotation_render
+      FEISHU_RELEASE_ARCHIVE_ENABLED: "${FEISHU_RELEASE_ARCHIVE_ENABLED:-true}"
       CELERY_MAX_TASKS_PER_CHILD: "50"
       CELERY_MAX_MEMORY_PER_CHILD: "768000"
       CELERY_LOG_FILE: /var/log/celery/worker.log

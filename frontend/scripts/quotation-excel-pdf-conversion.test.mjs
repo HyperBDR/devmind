@@ -39,14 +39,14 @@ test('quotation exports use the asynchronous backend contract', () => {
   assert.match(api, /\/quotations\/\$\{encodeURIComponent\(quotationId\)\}\/exports/)
   assert.match(api, /\/exports\/\$\{encodeURIComponent\(jobId\)\}/)
   assert.match(api, /status === 'render_failed'/)
-  assert.match(api, /status === 'upload_failed'/)
+  assert.match(api, /TERMINAL_STATUSES[\s\S]*?'upload_failed'/)
   assert.match(api, /\/retry-upload/)
 })
 
 test('quotation export progress and upload-only retry are visible', () => {
   assert.match(api, /onProgress/)
   assert.match(quotationList, /retryQuotationUpload/)
-  assert.match(quotationList, /failedUploadByQuote/)
+  assert.match(quotationList, /quote\.feishuArchive\?\.status === 'upload_failed'/)
   assert.match(quotationList, /exportProgressByQuote/)
   assert.match(quotationDetails, /activeExportStatus/)
 })

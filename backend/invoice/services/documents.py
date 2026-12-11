@@ -12,10 +12,13 @@ from django.db import transaction
 from core.document_storage import LocalDocumentStorage
 from invoice.models import (
     Invoice,
+    InvoiceArchiveStatus,
     InvoiceDocument,
+    InvoiceDocumentKind,
     InvoiceDocumentPurpose,
     InvoiceDocumentStatus,
     InvoiceDocumentType,
+    InvoiceSourceType,
     InvoiceStatus,
 )
 from invoice.services.pdf_renderer import render_invoice_pdf
@@ -74,6 +77,10 @@ def generate_issued_invoice_pdf(
     if invoice.status not in {InvoiceStatus.ISSUED, InvoiceStatus.PAID}:
         raise ValueError("Only issued or paid invoices can generate a PDF.")
     invoice = Invoice.objects.prefetch_related("items").get(pk=invoice.pk)
+    auto_archive = (
+        invoice.source_type == InvoiceSourceType.MANUAL
+        and invoice.document_kind == InvoiceDocumentKind.INVOICE
+    )
     content = render_invoice_pdf(invoice)
     document_id = str(uuid.uuid4())
     storage_key = f"issued/{invoice.id}/{document_id}.pdf"
@@ -86,7 +93,7 @@ def generate_issued_invoice_pdf(
                 purpose=InvoiceDocumentPurpose.ISSUED,
                 status=InvoiceDocumentStatus.ACTIVE,
             ).update(status=InvoiceDocumentStatus.ARCHIVED)
-            return InvoiceDocument.objects.create(
+            document = InvoiceDocument.objects.create(
                 id=document_id,
                 invoice=invoice,
                 file_name=issued_invoice_filename(invoice),
@@ -97,7 +104,22 @@ def generate_issued_invoice_pdf(
                 size_bytes=len(content),
                 content_hash=hashlib.sha256(content).hexdigest(),
                 created_by=actor,
+                archive_revision_no=(
+                    invoice.revision_no if auto_archive else None
+                ),
+                archive_seller=invoice.seller_name if auto_archive else "",
+                archive_status=(
+                    InvoiceArchiveStatus.QUEUED if auto_archive else ""
+                ),
             )
+            if auto_archive:
+                from invoice.tasks import enqueue_invoice_archive
+
+                transaction.on_commit(
+                    lambda: enqueue_invoice_archive(document.pk, actor.pk),
+                    robust=True,
+                )
+            return document
     except Exception:
         storage.delete(storage_key)
         raise

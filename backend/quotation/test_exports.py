@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
+import httpx
 from celery.exceptions import Retry
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -33,6 +34,7 @@ from quotation.models import (
     QuotationTemplateStatus,
     QuotationUploadPermission,
     QuotationVersion,
+    QuoteStatus,
     RemoteFileCleanup,
     RemoteFileCleanupStatus,
     StorageConnection,
@@ -58,7 +60,10 @@ from quotation.services.export_renderer import (
     ensure_default_template,
     render_quotation_xlsx,
 )
-from quotation.services.feishu_client import FeishuAPIError
+from quotation.services.feishu_client import (
+    FeishuAPIError,
+    FeishuUploadUnconfirmed,
+)
 from quotation.services.quotation_service import build_quotation_snapshot
 from quotation.services.storage import resolve_document_path, write_document
 from quotation.services.storage_control import FeishuStorageProvider
@@ -118,6 +123,75 @@ class QuotationExportFixture(TestCase):
 
 class QuotationExportApiTests(QuotationExportFixture):
 
+    @patch("quotation.services.archive_verification.FeishuStorageProvider")
+    def test_archive_verification_and_reference_aware_delete_confirmation(self, provider):
+        quote_url = f"/api/v1/quotation/quotations/{self.quotation.id}"
+        check_url = f"{quote_url}/feishu-archive"
+        self.assertFalse(self.client.get(check_url).data["deletes_feishu_files"])
+        job, _ = create_export_job(
+            quotation=self.quotation, formats=["pdf"], actor=self.user,
+            quotation_version_no=1, archive_to_feishu=True, automatic_archive=True,
+        )
+        ExportJob.objects.filter(pk=job.pk).update(status=ExportJobStatus.COMPLETED)
+        connection = StorageConnection.objects.create(display_name="QA")
+        asset = DocumentAsset.objects.create(
+            quotation=self.quotation, quotation_version=self.version,
+            export_job=job, doc_type="pdf", file_name="quote.pdf",
+        )
+        mount = StorageMount.objects.create(
+            connection=connection, scope_key="quotation:auto-pdf",
+            document_type="pdf", root_folder_token="qa-folder",
+        )
+        DocumentReplica.objects.create(
+            asset=asset, connection=connection, mount=mount,
+            remote_file_token="qa-archive",
+            sync_status="synced", metadata={"remote_file_owned": True},
+        )
+        other = Quotation.objects.create(quote_no="SHARED", quote_date=date.today())
+        shared = DocumentAsset.objects.create(
+            quotation=other, doc_type="pdf", file_name="shared.pdf",
+            feishu_file_token="qa-archive",
+        )
+        self.assertFalse(self.client.get(check_url).data["deletes_feishu_files"])
+        shared.delete()
+        self.assertTrue(self.client.get(check_url).data["deletes_feishu_files"])
+        self.assertEqual(
+            self.client.delete(f"{quote_url}?deletes_feishu_files=false").status_code,
+            409,
+        )
+
+        meta = provider.return_value.client.batch_query_file_meta
+        for error, state in [
+            (None, "present"),
+            (FeishuAPIError("forbidden", code=1061004), "unknown"),
+            (FeishuAPIError("empty response"), "unknown"),
+            (httpx.ConnectError("offline"), "unknown"),
+            (FeishuAPIError("deleted", code="1061007"), "missing"),
+        ]:
+            meta.side_effect = error
+            self.assertEqual(self.client.post(check_url).data["remote_status"], state)
+        from quotation.services.quotation_queries import attach_quotation_document_summaries
+        attach_quotation_document_summaries([self.quotation])
+        self.assertEqual(self.quotation.feishu_archive["remote_status"], "missing")
+        provider.return_value.delete.assert_not_called()
+        provider.return_value.upload.assert_not_called()
+
+    def test_automatic_archive_and_official_pdf_requests_use_one_job(self):
+        Quotation.objects.filter(pk=self.quotation.pk).update(status="generated")
+        job, _ = create_export_job(
+            quotation=self.quotation, formats=["pdf"], actor=self.user,
+            quotation_version_no=1, archive_to_feishu=True, automatic_archive=True,
+        )
+        url = f"/api/v1/quotation/quotations/{self.quotation.id}/exports"
+        for preview in (True, False):
+            response = self.client.post(url, {
+                "formats": ["pdf"], "quotation_version": 1, "preview": preview,
+            }, format="json")
+            self.assertEqual(response.status_code, 202, response.data)
+            self.assertEqual(response.data["job_id"], job.id)
+        self.assertEqual(ExportJob.objects.filter(quotation=self.quotation).count(), 1)
+
+
     @patch("quotation.tasks.render_quotation_export_task.apply_async")
     def test_saved_pdf_preview_reuses_the_download_and_cannot_formalize_drafts(
         self, enqueue,
@@ -146,6 +220,172 @@ class QuotationExportApiTests(QuotationExportFixture):
         self.assertEqual(preview.data["job_id"], download.data["job_id"])
         self.assertEqual(self.quotation.versions.count(), 1)
         enqueue.assert_called_once()
+
+    @patch("quotation.tasks.render_quotation_export_task.apply_async")
+    def test_first_formal_generation_queues_one_pdf_archive(self, enqueue):
+        enqueue.return_value.id = "automatic-export-task"
+        for method in ("post", "put"):
+            with self.subTest(method=method):
+                draft = Quotation.objects.create(
+                    status=QuoteStatus.DRAFT,
+                    draft_quote_no=f"FORMAL-{method}",
+                    created_by_email=self.user.email,
+                    quote_date=date.today(),
+                )
+                url = f"/api/v1/quotation/quotations/{draft.id}"
+                self.assertEqual(self.client.get(url).status_code, 200)
+                self.assertFalse(draft.export_jobs.exists())
+
+                with self.captureOnCommitCallbacks(execute=True):
+                    if method == "post":
+                        response = self.client.post(
+                            f"{url}/generate", {}, format="json",
+                        )
+                    else:
+                        response = self.client.put(
+                            url, {"status": "generated"}, format="json",
+                        )
+                self.assertEqual(response.status_code, 200, response.data)
+                job = draft.export_jobs.get()
+                self.assertEqual(job.formats, ["pdf"])
+                self.assertTrue(job.archive_to_feishu)
+                self.assertEqual(job.quotation_version_no, 1)
+                self.assertEqual(job.requested_by, self.user)
+                enqueue.assert_called_with(
+                    args=[job.id], queue="quotation_render",
+                )
+                with self.captureOnCommitCallbacks(execute=True):
+                    self.client.post(f"{url}/generate", {}, format="json")
+                self.assertEqual(draft.export_jobs.count(), 1)
+
+    @override_settings(FEISHU_RELEASE_ARCHIVE_ENABLED=True)
+    @patch("quotation.services.export_pipeline.convert_xlsx_to_pdf")
+    @patch("quotation.services.storage_control.FeishuStorageProvider.upload")
+    def test_release_archive_uploads_formal_pdf_for_regular_user(
+        self, upload, convert,
+    ):
+        from quotation.services.release_archive import (
+            RELEASE_FOLDERS,
+            initialize_release_archive,
+        )
+
+        connection = StorageConnection.objects.create(
+            display_name="Existing Feishu", app_id="test", app_secret="test",
+            is_default=True,
+        )
+        initialize_release_archive()
+        upload.return_value = {"file_token": "release-quote-pdf"}
+        convert.return_value = b"%PDF-release-test"
+        quote = Quotation.objects.create(
+            status=QuoteStatus.DRAFT, draft_quote_no="RELEASE-AUTO",
+            created_by_email=self.user.email, quote_date=date.today(),
+        )
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                f"/api/v1/quotation/quotations/{quote.pk}/generate",
+                {}, format="json",
+            )
+        self.assertEqual(response.status_code, 200, response.data)
+        job = quote.export_jobs.get(automatic_archive=True)
+        render_quotation_export_task.run(job.id)
+        pdf = job.assets.get()
+        result = sync_document_replica_task.run(job.id, pdf.id)
+        self.assertEqual(result["status"], "completed")
+        upload.assert_called_once()
+        self.assertEqual(
+            upload.call_args.kwargs["folder_token"],
+            RELEASE_FOLDERS["quotation:auto-pdf"][0],
+        )
+        self.assertEqual(pdf.replicas.get().connection, connection)
+
+    @patch("quotation.services.export_pipeline.convert_xlsx_to_pdf")
+    @patch("quotation.services.storage_control.FeishuStorageProvider.upload")
+    def test_auto_archive_never_uses_default_mount(self, upload, convert):
+        self.quotation.status = QuoteStatus.GENERATED
+        self.quotation.save(update_fields=["status"])
+        convert.return_value = b"%PDF-rendered"
+        connection = StorageConnection.objects.create(display_name="Feishu")
+        StorageMount.objects.create(
+            connection=connection, root_folder_token="unrelated-default",
+        )
+        job, _ = create_export_job(
+            quotation=self.quotation, formats=["pdf"], actor=self.user,
+            quotation_version_no=1, archive_to_feishu=True,
+            automatic_archive=True,
+        )
+        render_quotation_export_task.run(job.id)
+        pdf = job.assets.get()
+        result = sync_document_replica_task.run(job.id, pdf.id)
+        self.assertEqual(result["status"], "upload_failed")
+        upload.assert_not_called()
+        self.assertEqual(
+            resolve_document_path(pdf.storage_key).read_bytes(),
+            b"%PDF-rendered",
+        )
+        response = self.client.get("/api/v1/quotation/quotations")
+        quote = next(
+            item for item in response.data["items"]
+            if item["id"] == self.quotation.id
+        )
+        self.assertEqual(quote["feishu_archive"]["status"], "upload_failed")
+        self.assertEqual(
+            quote["feishu_archive"]["error_code"],
+            "archive_destination_missing",
+        )
+
+        StorageMount.objects.create(
+            connection=connection, scope_key="quotation:auto-pdf",
+            document_type="pdf", root_folder_token="quote-auto-pdf",
+        )
+        url = f"/api/v1/quotation/exports/{job.pk}/retry-upload"
+        denied = self.client.post(url, {}, format="json")
+        self.assertEqual(denied.status_code, 403)
+        QuotationUploadPermission.objects.create(
+            user=self.user, granted_by=self.user,
+            folder_token="quote-auto-pdf",
+        )
+        with self.captureOnCommitCallbacks(execute=True):
+            retried = self.client.post(url, {}, format="json")
+        self.assertEqual(retried.status_code, 202, retried.data)
+        upload.return_value = {"file_token": "confirmed-quote-pdf"}
+        result = sync_document_replica_task.run(job.id, pdf.id)
+        self.assertEqual(result["status"], "completed")
+        sync_document_replica_task.run(job.id, pdf.id)
+
+        upload.assert_called_once()
+        self.assertEqual(
+            upload.call_args.kwargs["folder_token"], "quote-auto-pdf",
+        )
+        replica = pdf.replicas.get()
+        self.assertEqual(replica.remote_file_token, "confirmed-quote-pdf")
+        convert.assert_called_once()
+
+    def test_uncertain_upload_is_reconciled_without_sending_another_pdf(self):
+        connection = StorageConnection.objects.create(display_name="Feishu")
+        mount = StorageMount(
+            connection=connection, root_folder_token="quote-auto-pdf",
+        )
+        provider = FeishuStorageProvider(connection)
+        provider.client = Mock()
+        provider.client.list_folder_files.return_value = {"files": []}
+        provider.client.upload_file.side_effect = httpx.ReadTimeout(
+            "response lost",
+        )
+        content = b"%PDF-same"
+        options = {
+            "file_name": "quote-v1.pdf", "content": content, "exact_name": True,
+        }
+        with self.assertRaises(FeishuUploadUnconfirmed):
+            provider.upload(mount, **options)
+        with self.assertRaises(FeishuUploadUnconfirmed):
+            provider.upload(mount, **options, reconcile_only=True)
+        provider.client.list_folder_files.return_value = {"files": [{
+            "name": "quote-v1.pdf", "type": "file", "token": "existing-pdf",
+        }]}
+        provider.client.download_file.return_value = (content, "application/pdf")
+        stored = provider.upload(mount, **options, reconcile_only=True)
+        self.assertEqual(stored["file_token"], "existing-pdf")
+        provider.client.upload_file.assert_called_once()
 
     @patch("quotation.services.export_jobs.current_app")
     @patch("quotation.tasks.render_quotation_export_task.apply_async")

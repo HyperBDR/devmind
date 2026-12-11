@@ -119,6 +119,47 @@ class QuotationBoundaryTests(TestCase):
         stored = Quotation.objects.get(pk=response.data["id"]).items.get()
         self.assertEqual(stored.discount_percent, Decimal("71.7647"))
 
+    def test_preserves_entered_decimals_on_save_revision_and_workbook(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        from quotation.services.export_renderer import render_quotation_xlsx
+
+        payload = quote_payload("QA-PRECISION")
+        payload["items"][0].update(qty="2.5000", list_price="1574.0700", discount_percent="71.7647")
+        payload.update(vat_rate="7.1000", deduction_amount="1.2300", custom_total_amount="6.2300",
+                       custom_total_label="Precision total")
+        initial = self.api.post("/api/v1/quotation/quotations", payload, format="json")
+        self.assertEqual(initial.status_code, 201, initial.data)
+        url = f"/api/v1/quotation/quotations/{initial.data['id']}"
+        result = self.api.get(url)
+        precision = result.data["items"][0]["input_decimals"]
+        self.assertEqual(precision, {"qty": "2.5000", "list_price": "1574.0700", "discount_percent": "71.7647"})
+        self.assertEqual(result.data["input_decimals"]["vat_rate"], "7.1000")
+        self.assertEqual(result.data["input_decimals"]["deduction_amount"], "1.2300")
+        self.assertEqual(result.data["input_decimals"]["custom_total_amount"], "6.2300")
+        result = self.api.post(url + "/generate", {}, format="json")
+        self.assertEqual(result.status_code, 200, result.data)
+        quote = Quotation.objects.get(pk=initial.data["id"])
+        sheet = load_workbook(BytesIO(render_quotation_xlsx(None, quote.versions.first().snapshot_json))).active
+        row = next(cell.row for cells in sheet.iter_rows() for cell in cells if cell.value == "Annual plan")
+        self.assertEqual(sheet.cell(row, 3).number_format, "0.0000")
+        self.assertEqual(sheet.cell(row, 4).number_format, "#,##0.0000")
+        self.assertEqual(sheet.cell(row, 5).number_format, '0.0000"%"')
+        payload["items"][0]["qty"] = "2.500"
+        revised = self.api.put(url, {"items": payload["items"]}, format="json")
+        self.assertEqual(revised.status_code, 200, revised.data)
+        self.assertEqual(revised.data["items"][0]["input_decimals"]["qty"], "2.500")
+        self.assertEqual(revised.data["version_current"], 2)
+
+    def test_subcent_unit_price_is_not_zeroed_in_line_total(self):
+        payload = quote_payload("QA-SUBCENT")
+        payload["items"][0].update(qty="12.3456", list_price="0.1234", discount_percent="0.0000")
+        response = self.api.post("/api/v1/quotation/quotations", payload, format="json")
+        self.assertEqual(response.status_code, 201, response.data)
+        item = response.data["items"][0]
+        self.assertEqual(Decimal(item["net_unit_price"]), Decimal("0.1234"))
+        self.assertEqual(Decimal(item["extended_price"]), Decimal("1.52"))
+
     def test_auto_numbering_is_deferred_until_formal_generation(self):
         first_payload = quote_payload("ignored-by-auto-numbering")
         first_payload["numbering_mode"] = "auto"

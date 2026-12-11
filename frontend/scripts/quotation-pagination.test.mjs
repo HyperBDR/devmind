@@ -186,7 +186,9 @@ test('list column widths reserve stable space for longer headers and actions', (
   assert.match(quotationList, /contact:\s*\{[\s\S]*?defaultWidth:\s*180/)
   assert.match(quotationList, /salesperson:\s*\{[\s\S]*?defaultWidth:\s*170/)
   assert.match(quotationList, /source:\s*\{[\s\S]*?defaultWidth:\s*170/)
-  assert.match(quotationList, /const ACTIONS_COLUMN_WIDTH = 152/)
+  assert.match(quotationList, /useDocumentListLayout\(listTable\)/)
+  assert.match(quotationList, /availableWidth.value < visibleTableWidth.value/)
+  assert.match(quotationList, /class="dm-document-actions"/)
 })
 
 test('older list requests cannot overwrite newer results', () => {
@@ -227,4 +229,12 @@ test('detail and edit components are loaded by the quotation workspace', () => {
   assert.match(quotationApp, /getQuotationApi\(id\)/)
   assert.doesNotMatch(quotationDetails, /listQuotations/)
   assert.doesNotMatch(quotationCreate, /listQuotations/)
+})
+
+test('the invoice and quotation lists share a destructive confirmation dialog', async () => {
+  for (const view of ['QuotationList.vue', 'sales/InvoiceList.vue']) {
+    const source = await readFile(new URL('../src/modules/quotation/components/' + view, import.meta.url), 'utf8')
+    assert.match(source, /<DocumentDeleteDialog/)
+    assert.doesNotMatch(source, /window\.confirm\(/)
+  }
 })

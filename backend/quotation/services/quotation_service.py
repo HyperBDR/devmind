@@ -17,6 +17,7 @@ from quotation.models import (
     Quotation,
     QuotationItem,
     QuotationNumberingMode,
+    QuotationSourceType,
     QuotationVersion,
     QuoteStatus,
 )
@@ -35,6 +36,7 @@ QUOTATION_BUSINESS_FIELDS = (
     "tax_label",
     "tax_calculation_mode",
     "vat_rate",
+    "input_decimals",
     "deduction_amount",
     "custom_total_label",
     "custom_total_amount",
@@ -62,12 +64,14 @@ QUOTATION_ITEM_BUSINESS_FIELDS = (
     "qty",
     "list_price",
     "discount_percent",
+    "input_decimals",
     "net_unit_price",
     "extended_price",
 )
 QUOTATION_DECIMAL_FIELDS = {
     "vat_rate",
     "deduction_amount",
+    "custom_total_amount",
     "qty",
     "list_price",
     "discount_percent",
@@ -129,8 +133,15 @@ def is_formal_quotation(status: str) -> bool:
 
 
 def _normalized_business_value(field: str, value: Any) -> str:
+    if field == "input_decimals":
+        # Zero tax/deduction are not rendered. Persist their typed scale, but
+        # don't turn legacy API round-trips of these hidden fields into revisions.
+        return repr(sorted(
+            (key, raw) for key, raw in (value or {}).items()
+            if key not in {"vat_rate", "deduction_amount"} or Decimal(raw)
+        ))
     if field in QUOTATION_DECIMAL_FIELDS:
-        return format(Decimal(str(value or 0)).quantize(Decimal("0.01")), "f")
+        return format(Decimal(str(value or 0)).normalize(), "f")
     if hasattr(value, "isoformat"):
         return value.isoformat()
     return str(value or "")
@@ -254,6 +265,7 @@ def build_quotation_snapshot(
         "tax_label": quotation.tax_label,
         "tax_calculation_mode": quotation.tax_calculation_mode,
         "vat_rate": _decimal_str(quotation.vat_rate),
+        **({"input_decimals": quotation.input_decimals} if quotation.input_decimals else {}),
         "hide_zero_vat_subtotal": quotation.hide_zero_vat_subtotal,
         "deduction_amount": _decimal_str(quotation.deduction_amount),
         "custom_total_label": quotation.custom_total_label,
@@ -289,6 +301,7 @@ def build_quotation_snapshot(
                 "qty": _decimal_str(item.qty),
                 "list_price": _decimal_str(item.list_price),
                 "discount_percent": _decimal_str(item.discount_percent),
+                **({"input_decimals": item.input_decimals} if item.input_decimals else {}),
                 "net_unit_price": _decimal_str(item.net_unit_price),
                 "extended_price": _decimal_str(item.extended_price),
             }
@@ -337,6 +350,7 @@ def build_quotation(
         tax_label=data.get("tax_label") or "VAT",
         tax_calculation_mode=data.get("tax_calculation_mode") or "add",
         vat_rate=data.get("vat_rate") or 0,
+        input_decimals=data.get("input_decimals") or {},
         hide_zero_vat_subtotal=(data.get("source_type") or "manual") == "manual",
         custom_total_label=data.get("custom_total_label") or "",
         custom_total_amount=data.get("custom_total_amount") or 0,
@@ -372,6 +386,7 @@ def build_quotation(
             qty=item.get("qty") or 0,
             list_price=item.get("list_price") or 0,
             discount_percent=item.get("discount_percent") or 0,
+            input_decimals=item.get("input_decimals") or {},
             net_unit_price=item.get("net_unit_price") or 0,
             extended_price=item.get("extended_price") or 0,
         )
@@ -462,6 +477,7 @@ def formalize_quotation(
     status: str = QuoteStatus.GENERATED,
     numbering_mode: str | None = None,
     draft_quote_no: str | None = None,
+    archive_actor=None,
 ) -> Quotation:
     """Assign a formal number and create the first formal version."""
     with transaction.atomic():
@@ -484,7 +500,8 @@ def formalize_quotation(
         if status not in QuoteStatus.values or status == QuoteStatus.DRAFT:
             raise ValueError("invalid formal quotation status")
 
-        if locked.status == QuoteStatus.DRAFT or not locked.quote_no:
+        was_draft = locked.status == QuoteStatus.DRAFT
+        if was_draft or not locked.quote_no:
             if mode == QuotationNumberingMode.AUTO:
                 quote_no = get_next_auto_quote_number(
                     locked.product_line,
@@ -508,11 +525,13 @@ def formalize_quotation(
                 "updated_at",
             ]
         )
-        create_version_snapshot(
+        version = create_version_snapshot(
             locked,
             operator_email=operator_email,
             notes=notes,
         )
+        if was_draft:
+            _queue_first_pdf_archive(locked, version, archive_actor)
         quotation.refresh_from_db()
         return quotation
 
@@ -545,6 +564,7 @@ def copy_quotation(
         tax_label=quotation.tax_label,
         tax_calculation_mode=quotation.tax_calculation_mode,
         vat_rate=quotation.vat_rate,
+        input_decimals=quotation.input_decimals,
         hide_zero_vat_subtotal=True,
         deduction_amount=quotation.deduction_amount,
         vat_amount=quotation.vat_amount,
@@ -583,6 +603,7 @@ def copy_quotation(
                 qty=item.qty,
                 list_price=item.list_price,
                 discount_percent=item.discount_percent,
+                input_decimals=item.input_decimals,
                 net_unit_price=item.net_unit_price,
                 extended_price=item.extended_price,
             )
@@ -608,6 +629,7 @@ def replace_items(
             qty=item.get("qty") or 0,
             list_price=item.get("list_price") or 0,
             discount_percent=item.get("discount_percent") or 0,
+            input_decimals=item.get("input_decimals") or {},
             net_unit_price=item.get("net_unit_price") or 0,
             extended_price=item.get("extended_price") or 0,
         )
@@ -619,6 +641,7 @@ def update_quotation(
     *,
     operator_email: str | None,
     notes: str,
+    archive_actor=None,
 ) -> tuple[Quotation, QuotationVersion | None, bool]:
     """Apply a quotation update and atomically record formal changes."""
     with transaction.atomic():
@@ -755,7 +778,32 @@ def update_quotation(
                 operator_email=operator_email,
                 notes=notes,
             )
+            if became_formal:
+                _queue_first_pdf_archive(locked, version, archive_actor)
         return locked, version, content_changed
+
+
+def _queue_first_pdf_archive(quotation, version, actor) -> None:
+    """Start the archive only for the first explicitly formalized quote."""
+    if (
+        actor is None
+        or quotation.source_type != QuotationSourceType.MANUAL
+        or version.version_no != 1
+    ):
+        return
+    from quotation.services.export_jobs import create_export_job
+
+    transaction.on_commit(
+        lambda: create_export_job(
+            quotation=quotation,
+            formats=["pdf"],
+            actor=actor,
+            quotation_version_no=version.version_no,
+            archive_to_feishu=True,
+            automatic_archive=True,
+        ),
+        robust=True,
+    )
 
 
 def formally_generate_quotation(

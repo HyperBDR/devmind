@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatEnteredDecimal } from "../utils/enteredDecimals"
 import { computed } from 'vue'
 import type { Quotation } from '../types'
 import type { PreviewLineItem } from '../utils/quotationPreviewModel'
@@ -100,16 +101,16 @@ const headerCellClass =
           {{ rowDescription(item) }}
         </td>
         <td class="border border-slate-300 px-1.5 py-1 text-center align-middle" :class="highlightCellClass(isLineChanged(item.id))">
-          {{ rowHasContent(item) ? item.qty : '' }}
+          {{ rowHasContent(item) ? (item.inputDecimals?.qty || item.qty) : '' }}
         </td>
         <td :colspan="showDiscount ? 1 : 3" :class="[moneyCellClass, highlightCellClass(isLineChanged(item.id))]">
-          {{ rowHasContent(item) ? money(item.listPrice) : '' }}
+          {{ rowHasContent(item) ? (item.inputDecimals?.list_price ? formatEnteredDecimal(item.inputDecimals.list_price) : money(item.listPrice)) : '' }}
         </td>
         <td v-if="showDiscount" class="border border-slate-300 px-1.5 py-1 text-center align-middle" :class="highlightCellClass(isLineChanged(item.id))">
-          {{ rowHasContent(item) && Number(item.discountPercent) > 0 ? percent(item.discountPercent) : '' }}
+          {{ rowHasContent(item) && Number(item.discountPercent) > 0 ? (item.inputDecimals?.discount_percent ? `${item.inputDecimals.discount_percent}%` : percent(item.discountPercent)) : '' }}
         </td>
         <td v-if="showDiscount" :class="[moneyCellClass, highlightCellClass(isLineChanged(item.id))]">
-          {{ rowHasContent(item) ? money(item.netUnitPrice) : '' }}
+          {{ rowHasContent(item) && item.netUnitPrice ? item.netUnitPrice.toLocaleString(undefined, { maximumFractionDigits: 4 }) : '' }}
         </td>
         <td :class="[moneyCellClass, highlightCellClass(isLineChanged(item.id))]">
           {{ rowHasContent(item) ? money(item.extendedPrice) : '' }}

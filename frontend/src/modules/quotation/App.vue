@@ -685,7 +685,7 @@ function handleCustomerQuote(payload: {
   goTab('create')
 }
 
-async function handleDeleteQuote(id: string) {
+async function handleDeleteQuote(id: string, deletesFeishuFiles: boolean) {
   if (selectedQuotationId.value === id) {
     selectedQuotationId.value = null
     if (currentTab.value === 'details') {
@@ -693,7 +693,7 @@ async function handleDeleteQuote(id: string) {
     }
   }
   try {
-    await deleteQuotationApi(id)
+    await deleteQuotationApi(id, deletesFeishuFiles)
     const currentPage = quotationListQuery.value.page || 1
     const nextPage =
       quotations.value.length === 1 && currentPage > 1
@@ -725,6 +725,11 @@ async function handleViewQuoteDetails(id: string) {
 
 function handleOpenDetailDrawer(id: string) {
   drawerQuoteId.value = id
+}
+
+function handleCheckedArchive(id: string, remoteStatus: import('./types').ArchiveRemoteStatus) {
+  const quote = quotations.value.find((item) => item.id === id)
+  if (quote?.feishuArchive) quote.feishuArchive.remoteStatus = remoteStatus
 }
 
 function handleCloseDetailDrawer() {
@@ -1238,6 +1243,7 @@ function reloadPage() {
 
         <QuotationDetails
           v-if="currentTab === 'details' && activeQuote"
+          @archive-checked="handleCheckedArchive"
           :quote="activeQuote"
           :current-user="auth.currentUser"
           @back="handleBackToList"
@@ -1285,6 +1291,7 @@ function reloadPage() {
         :quote-id="drawerQuoteId"
         :current-user="auth.currentUser"
         @close="handleCloseDetailDrawer"
+        @archive-checked="handleCheckedArchive"
         @edit-quote="handleEditQuote"
         @update-quote-status="handleUpdateQuote"
       />
