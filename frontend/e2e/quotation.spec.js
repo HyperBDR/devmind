@@ -67,7 +67,10 @@ test.describe('Quotation desktop experience', () => {
 
     await page.goto('/quotation/dashboard')
 
-    await expect(page.getByRole('link', { name: 'Overview' })).toBeVisible()
+    await expect(
+      page.getByRole('link', { name: 'Overview', exact: true })
+        .and(page.locator('a[href="/quotation/dashboard"]')),
+    ).toBeVisible()
     await expect(page.getByRole('link', { name: 'Quotes' })).toBeVisible()
     await expect(page.getByRole('link', { name: 'New Quote' })).toBeVisible()
     await expect(page.getByRole('link', { name: 'Catalog' })).toBeVisible()
