@@ -8,6 +8,7 @@ import {
 } from '../utils/paginateQuotation'
 import oneProLogoUrl from '../assets/onepro-logo.png'
 import QuotationAcceptanceRows from './QuotationAcceptanceRows.vue'
+import QuotationPdfPages from './QuotationPdfPages.vue'
 import QuotationSectionTable from './QuotationSectionTable.vue'
 import {
   buildQuotationPreviewModel,
@@ -34,29 +35,23 @@ const props = withDefaults(
   },
 )
 
-const officialPdfUrl = ref('')
+const officialPdf = ref<Blob | null>(null)
 const officialPdfState = ref<'loading' | 'failed' | ''>('')
 
 watch(
   () => [props.quote.id, props.officialVersion] as const,
   async ([id, version], _previous, onCleanup) => {
-    officialPdfUrl.value = ''
+    officialPdf.value = null
     officialPdfState.value = ''
     if (!version) return
 
     const controller = new AbortController()
-    let url = ''
-    onCleanup(() => {
-      controller.abort()
-      if (url) URL.revokeObjectURL(url)
-    })
+    onCleanup(() => controller.abort())
     officialPdfState.value = 'loading'
     try {
       const pdf = await fetchQuotationPdfPreview(id, version, controller.signal)
       if (controller.signal.aborted) return
-      url = URL.createObjectURL(pdf)
-      officialPdfUrl.value = url
-      officialPdfState.value = ''
+      officialPdf.value = pdf
     } catch {
       if (!controller.signal.aborted) officialPdfState.value = 'failed'
     }
@@ -234,16 +229,15 @@ const moneyTotalCellClass =
         ? t('quotation.common.loading')
         : t('quotation.common.pdfExportUnavailable') }}
     </p>
-    <iframe
-      v-if="officialPdfUrl"
-      :src="`${officialPdfUrl}#view=FitH`"
-      :title="t('quotation.pages.details.documentTitle')"
-      class="block h-[75vh] w-full rounded-lg border border-dm-border bg-white"
-      data-quotation-official-pdf
+    <QuotationPdfPages
+      v-if="officialPdf"
+      :pdf="officialPdf"
+      @ready="officialPdfState = ''"
+      @failed="officialPdf = null; officialPdfState = 'failed'"
     />
     <div
       ref="output"
-      v-show="!officialPdfUrl"
+      v-show="!officialPdf"
       class="mx-auto space-y-4"
       :style="{ width: previewFrameWidth, zoom: fitScale }"
       data-quotation-pages

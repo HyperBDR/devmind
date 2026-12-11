@@ -42,7 +42,18 @@ assert.match(source, /paginateQuotation\(source\.value, staging/)
 assert.match(source, /signatureTop: props\.scale === 'compact' \? 79 : 81/)
 assert.match(source, /continuationTop: props\.scale === 'compact' \? 84 : 87/)
 assert.match(source, /minHeight: previewFrameMinHeight/)
-assert.match(source, /<iframe\s+v-if="officialPdfUrl"/)
+assert.match(source, /<QuotationPdfPages\s+v-if="officialPdf"\s+:pdf="officialPdf"/)
+assert.doesNotMatch(source, /<(?:iframe|object|embed)\b/)
+
+test('saved PDFs render on the page without a browser PDF viewer', () => {
+  const pages = fs.readFileSync(
+    new URL('../src/modules/quotation/components/QuotationPdfPages.vue', import.meta.url),
+    'utf8',
+  )
+  assert.match(pages, /pdfjs\.getDocument\(\{ data \}\)/)
+  assert.match(pages, /<canvas\b/)
+  assert.doesNotMatch(pages, /<(?:iframe|object|embed)\b/)
+})
 
 assert.match(modelSource, /softwareRows: fitTemplateRows\(softwareItems, 1, 'Software'\)/)
 assert.match(modelSource, /othersRows: fitTemplateRows\(othersItems, 1, 'Other'\)/)
