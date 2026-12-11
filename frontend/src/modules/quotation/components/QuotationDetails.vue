@@ -354,6 +354,9 @@ async function handleExportPdf(ids: string[]) {
   exportingFormat.value = 'pdf'
   try {
     await exportQuotationFile(props.quote.id, 'pdf', {
+      quotationVersion: props.quote.status === 'Draft'
+        ? undefined
+        : props.quote.versionCurrent || undefined,
       attachmentSelection: ids,
       onProgress: (job) => trackExportProgress(job.status),
     })
@@ -542,6 +545,9 @@ function setStatus(status: QuoteStatus) {
             :quote="quote"
             :current-user="currentUser"
             adaptive-spacing
+            :official-version="quote.status === 'Draft' || quote.status === 'Cancelled'
+              ? undefined
+              : quote.versionCurrent"
           />
         </div>
       </div>

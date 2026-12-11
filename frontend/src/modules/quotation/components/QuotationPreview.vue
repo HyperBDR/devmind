@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Quotation } from '../types'
+import { fetchQuotationPdfPreview } from '../api/exports'
 import {
   normalizeQuotationNoteSpacing,
   paginateQuotation,
@@ -22,6 +23,7 @@ const props = withDefaults(
     currentUser?: PreviewUser
     scale?: 'normal' | 'compact'
     adaptiveSpacing?: boolean
+    officialVersion?: number
     changedLineIds?: string[]
     changedHeaderKeys?: string[]
   }>(),
@@ -30,6 +32,36 @@ const props = withDefaults(
     changedLineIds: () => [],
     changedHeaderKeys: () => [],
   },
+)
+
+const officialPdfUrl = ref('')
+const officialPdfState = ref<'loading' | 'failed' | ''>('')
+
+watch(
+  () => [props.quote.id, props.officialVersion] as const,
+  async ([id, version], _previous, onCleanup) => {
+    officialPdfUrl.value = ''
+    officialPdfState.value = ''
+    if (!version) return
+
+    const controller = new AbortController()
+    let url = ''
+    onCleanup(() => {
+      controller.abort()
+      if (url) URL.revokeObjectURL(url)
+    })
+    officialPdfState.value = 'loading'
+    try {
+      const pdf = await fetchQuotationPdfPreview(id, version, controller.signal)
+      if (controller.signal.aborted) return
+      url = URL.createObjectURL(pdf)
+      officialPdfUrl.value = url
+      officialPdfState.value = ''
+    } catch {
+      if (!controller.signal.aborted) officialPdfState.value = 'failed'
+    }
+  },
+  { immediate: true },
 )
 
 const changedLineIdSet = computed(() => new Set(props.changedLineIds || []))
@@ -193,8 +225,25 @@ const moneyTotalCellClass =
 
 <template>
   <div ref="frameElement" class="min-w-0">
+    <p
+      v-if="officialPdfState"
+      role="status"
+      class="mb-2 text-sm text-dm-text-secondary"
+    >
+      {{ officialPdfState === 'loading'
+        ? t('quotation.common.loading')
+        : t('quotation.common.pdfExportUnavailable') }}
+    </p>
+    <iframe
+      v-if="officialPdfUrl"
+      :src="`${officialPdfUrl}#view=FitH`"
+      :title="t('quotation.pages.details.documentTitle')"
+      class="block h-[75vh] w-full rounded-lg border border-dm-border bg-white"
+      data-quotation-official-pdf
+    />
     <div
       ref="output"
+      v-show="!officialPdfUrl"
       class="mx-auto space-y-4"
       :style="{ width: previewFrameWidth, zoom: fitScale }"
       data-quotation-pages

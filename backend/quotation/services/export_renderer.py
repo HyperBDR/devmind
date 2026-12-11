@@ -49,7 +49,8 @@ from quotation.services.storage import (
 LEGACY_DEFAULT_TEMPLATE_NAME = "DevMind standard quotation"
 DEFAULT_TEMPLATE_NAME = "DevMind managed standard quotation"
 DEFAULT_TEMPLATE_VERSION = 2
-CURRENT_RENDERER_VERSION = "quotation-preview-xlsx-v15"
+CURRENT_RENDERER_VERSION = "quotation-preview-xlsx-v16"
+MANUAL_ADAPTIVE_RENDERER_VERSION = "quotation-preview-xlsx-v15"
 FIXED_SPACING_RENDERER_VERSION = "quotation-preview-xlsx-v14"
 PRE_FOOTER_PAGINATION_RENDERER_VERSION = "quotation-preview-xlsx-v13"
 PRE_VAT_LABEL_RENDERER_VERSION = "quotation-preview-xlsx-v12"
@@ -58,6 +59,7 @@ COMPACT_RENDERER_VERSION = "quotation-preview-xlsx-v10"
 LEGACY_RENDERER_VERSION = "quotation-preview-xlsx-v9"
 SUPPORTED_RENDERER_VERSIONS = {
     CURRENT_RENDERER_VERSION,
+    MANUAL_ADAPTIVE_RENDERER_VERSION,
     FIXED_SPACING_RENDERER_VERSION,
     PRE_FOOTER_PAGINATION_RENDERER_VERSION,
     PRE_VAT_LABEL_RENDERER_VERSION,
@@ -1064,7 +1066,10 @@ def render_quotation_xlsx(
     is_imported_quotation = snapshot.get("source_type") == "document_import"
     adaptive_spacing = (
         renderer_version == CURRENT_RENDERER_VERSION
-        and not is_imported_quotation
+        or (
+            renderer_version == MANUAL_ADAPTIVE_RENDERER_VERSION
+            and not is_imported_quotation
+        )
     )
     section_gaps = []
     normal_gap = 15
@@ -1496,6 +1501,7 @@ def render_quotation_xlsx(
     )
     uses_current_layout = renderer_version in {
         CURRENT_RENDERER_VERSION,
+        MANUAL_ADAPTIVE_RENDERER_VERSION,
         FIXED_SPACING_RENDERER_VERSION,
         PRE_FOOTER_PAGINATION_RENDERER_VERSION,
         PRE_VAT_LABEL_RENDERER_VERSION,
@@ -1511,6 +1517,7 @@ def render_quotation_xlsx(
         if (
             renderer_version in {
                 CURRENT_RENDERER_VERSION,
+                MANUAL_ADAPTIVE_RENDERER_VERSION,
                 FIXED_SPACING_RENDERER_VERSION,
                 PRE_FOOTER_PAGINATION_RENDERER_VERSION,
             }
@@ -1865,7 +1872,9 @@ def render_quotation_xlsx(
             break_before_row = last_note_row
         elif (
             renderer_version in {
-                CURRENT_RENDERER_VERSION, FIXED_SPACING_RENDERER_VERSION,
+                CURRENT_RENDERER_VERSION,
+                MANUAL_ADAPTIVE_RENDERER_VERSION,
+                FIXED_SPACING_RENDERER_VERSION,
             }
             and footer_height <= page_capacity
         ):

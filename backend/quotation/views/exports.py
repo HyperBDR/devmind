@@ -127,6 +127,7 @@ class ExportCreateSerializer(serializers.Serializer):
         min_value=1,
         required=False,
     )
+    preview = serializers.BooleanField(default=False)
     template_id = serializers.CharField(required=False, allow_blank=False)
     archive_to_feishu = serializers.BooleanField(
         required=False,
@@ -142,6 +143,19 @@ class ExportCreateSerializer(serializers.Serializer):
         required=False,
         default=list,
     )
+
+    def validate(self, attrs):
+        if attrs["preview"] and (
+            attrs["formats"] != ["pdf"]
+            or not attrs.get("quotation_version")
+            or attrs["archive_to_feishu"]
+            or attrs["archive_folder_token"]
+            or attrs["attachment_selection"]
+        ):
+            raise serializers.ValidationError(
+                {"preview": "Select one saved revision for PDF preview."}
+            )
+        return attrs
 
 
 def export_job_data(job: ExportJob) -> dict:
@@ -253,6 +267,7 @@ class QuotationExportCreateView(APIView):
                 attachment_selection=serializer.validated_data.get(
                     "attachment_selection", []
                 ),
+                preview=serializer.validated_data["preview"],
                 request=request,
             )
         except ExportRequestError as exc:

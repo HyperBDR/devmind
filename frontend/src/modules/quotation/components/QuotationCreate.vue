@@ -1264,6 +1264,21 @@ const previewQuote = computed<Quotation>(() => ({
   createdAt: props.editingQuote ? props.editingQuote.createdAt : `${quoteDate.value} 00:00:00`,
 }))
 
+const savedPreview = ref('')
+const previewContent = computed(() => JSON.stringify(previewQuote.value))
+watch(
+  () => [props.editingQuote?.id, props.editingQuote?.versionCurrent] as const,
+  () => { savedPreview.value = previewContent.value },
+  { immediate: true, flush: 'post' },
+)
+const officialPreviewVersion = computed(() =>
+  editingQuoteIsFormal.value
+    && props.editingQuote?.status !== 'Cancelled'
+    && savedPreview.value === previewContent.value
+    ? props.editingQuote?.versionCurrent
+    : undefined,
+)
+
 function validateForm(status: 'Draft' | 'Generated') {
   const tempErrors: Record<string, string> = {}
   const targetQuoteNo =
@@ -2619,8 +2634,8 @@ const itemErrorEntries = computed(() =>
             <QuotationPreview
               :quote="previewQuote"
               :current-user="currentUser"
-              :adaptive-spacing="draftLifecycleForm"
-              scale="compact"
+              adaptive-spacing
+              :official-version="officialPreviewVersion"
             />
           </div>
         </div>

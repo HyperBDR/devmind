@@ -37,6 +37,7 @@ from quotation.services.export_archive import (
 from quotation.services.export_renderer import (
     CURRENT_RENDERER_VERSION,
     FIXED_SPACING_RENDERER_VERSION,
+    MANUAL_ADAPTIVE_RENDERER_VERSION,
     SUPPORTED_RENDERER_VERSIONS,
     PdfConversionError,
     TemplateValidationError,
@@ -378,12 +379,22 @@ def render_export_job(job_id: str) -> dict:
         if excel_bytes is None:
             if (
                 "xlsx" in job.formats
-                and workbook_version == CURRENT_RENDERER_VERSION
-                and job.quotation.source_type
-                != QuotationSourceType.DOCUMENT_IMPORT
+                and (
+                    workbook_version == CURRENT_RENDERER_VERSION
+                    or (
+                        workbook_version == MANUAL_ADAPTIVE_RENDERER_VERSION
+                        and job.quotation.source_type
+                        != QuotationSourceType.DOCUMENT_IMPORT
+                    )
+                )
             ):
                 # Keep PDF continuation rows out of downloaded workbooks.
-                workbook_version = FIXED_SPACING_RENDERER_VERSION
+                workbook_version = (
+                    MANUAL_ADAPTIVE_RENDERER_VERSION
+                    if job.quotation.source_type
+                    == QuotationSourceType.DOCUMENT_IMPORT
+                    else FIXED_SPACING_RENDERER_VERSION
+                )
             excel_bytes = render_quotation_xlsx(
                 job.template,
                 job.quotation_version.snapshot_json,

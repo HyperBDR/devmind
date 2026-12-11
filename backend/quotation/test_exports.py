@@ -50,6 +50,7 @@ from quotation.services.export_pipeline import _record_export_audit
 from quotation.services.export_renderer import (
     CURRENT_RENDERER_VERSION,
     FIXED_SPACING_RENDERER_VERSION,
+    MANUAL_ADAPTIVE_RENDERER_VERSION,
     PREVIOUS_RENDERER_VERSION,
     PdfConversionBusyError,
     PdfConversionError,
@@ -116,6 +117,35 @@ class QuotationExportFixture(TestCase):
 
 
 class QuotationExportApiTests(QuotationExportFixture):
+
+    @patch("quotation.tasks.render_quotation_export_task.apply_async")
+    def test_saved_pdf_preview_reuses_the_download_and_cannot_formalize_drafts(
+        self, enqueue,
+    ):
+        url = f"/api/v1/quotation/quotations/{self.quotation.id}/exports"
+        payload = {"formats": ["pdf"], "quotation_version": 1}
+        Quotation.objects.filter(pk=self.quotation.pk).update(status="draft")
+        response = self.client.post(
+            url, {**payload, "preview": True}, format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.quotation.refresh_from_db()
+        self.assertEqual(self.quotation.status, "draft")
+        self.assertFalse(ExportJob.objects.exists())
+        Quotation.objects.filter(pk=self.quotation.pk).update(
+            status="generated",
+        )
+        enqueue.return_value.id = "preview-render"
+        with self.captureOnCommitCallbacks(execute=True):
+            preview = self.client.post(
+                url, {**payload, "preview": True}, format="json",
+            )
+            download = self.client.post(url, payload, format="json")
+        self.assertEqual(preview.status_code, 202)
+        self.assertEqual(download.status_code, 202)
+        self.assertEqual(preview.data["job_id"], download.data["job_id"])
+        self.assertEqual(self.quotation.versions.count(), 1)
+        enqueue.assert_called_once()
 
     @patch("quotation.services.export_jobs.current_app")
     @patch("quotation.tasks.render_quotation_export_task.apply_async")
@@ -1349,7 +1379,7 @@ class QuotationExportTaskTests(QuotationExportFixture):
         render_xlsx.assert_called_once_with(
             job.template,
             later_version.snapshot_json,
-            renderer_version=CURRENT_RENDERER_VERSION,
+            renderer_version=MANUAL_ADAPTIVE_RENDERER_VERSION,
         )
 
     @patch(

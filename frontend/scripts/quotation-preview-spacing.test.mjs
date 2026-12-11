@@ -42,7 +42,7 @@ assert.match(source, /paginateQuotation\(source\.value, staging/)
 assert.match(source, /signatureTop: props\.scale === 'compact' \? 79 : 81/)
 assert.match(source, /continuationTop: props\.scale === 'compact' \? 84 : 87/)
 assert.match(source, /minHeight: previewFrameMinHeight/)
-assert.doesNotMatch(source, /iframe|quotation-preview-pdf|previewPdf/)
+assert.match(source, /<iframe\s+v-if="officialPdfUrl"/)
 
 assert.match(modelSource, /softwareRows: fitTemplateRows\(softwareItems, 1, 'Software'\)/)
 assert.match(modelSource, /othersRows: fitTemplateRows\(othersItems, 1, 'Other'\)/)
@@ -63,9 +63,19 @@ test('current quote details use adaptive spacing for manual and imported quotes'
     new URL('../src/modules/quotation/components/QuotationDetails.vue', import.meta.url),
     'utf8',
   )
-  assert.match(details, /<QuotationPreview\s+:quote="quote"\s+:current-user="currentUser"\s+adaptive-spacing\s+\/>/)
+  assert.match(details, /<QuotationPreview\s+:quote="quote"\s+:current-user="currentUser"\s+adaptive-spacing\s+:official-version=/)
   assert.match(source, /\.quotation-adaptive \[data-preview-notes\] > td\s*\{\s*font-size: 8px;/)
   assert.match(source, /\.quotation-adaptive \[data-preview-notes-title\] > td\s*\{\s*font-size: 9px;/)
+})
+
+test('formal edits share the saved PDF until document content changes', () => {
+  const form = fs.readFileSync(
+    new URL('../src/modules/quotation/components/QuotationCreate.vue', import.meta.url),
+    'utf8',
+  )
+  assert.match(form, /savedPreview\.value === previewContent\.value/)
+  assert.match(form, /adaptive-spacing\s+:official-version="officialPreviewVersion"/)
+  assert.match(source, /fetchQuotationPdfPreview\(id, version, controller\.signal\)/)
 })
 
 test('the preview renders a notes title and box even without text', () => {
