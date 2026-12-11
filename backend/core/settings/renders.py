@@ -104,6 +104,11 @@ class CustomJSONRenderer(JSONRenderer):
                                   renderer_context)
 
         response = renderer_context.get('response')
+        if response.status_code in (
+            status.HTTP_204_NO_CONTENT, status.HTTP_205_RESET_CONTENT,
+            status.HTTP_304_NOT_MODIFIED,
+        ):
+            return b""
         is_success = (status.HTTP_200_OK <= response.status_code <
                      status.HTTP_300_MULTIPLE_CHOICES)
 

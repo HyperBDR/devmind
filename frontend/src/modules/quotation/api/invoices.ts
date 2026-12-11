@@ -38,6 +38,7 @@ export interface InvoiceItem {
   product_code: string
   product_name: string
   description: string
+  input_decimals?: Record<string, string>
   quantity: string
   unit_price: string
   discount_amount: string
@@ -76,6 +77,7 @@ export interface InvoiceRecord {
   region: string
   sales_owner: string
   tax_label: string
+  input_decimals?: Record<string, string>
   tax_rate: string
   subtotal_amount: string
   tax_amount: string
@@ -96,6 +98,12 @@ export interface InvoiceRecord {
   issuer_signature: string
   pdf_available: boolean
   feishu_url: string
+  feishu_archive?: {
+    document_id: string
+    status: 'queued' | 'upload_failed' | 'history_failed' | 'completed'
+    remote_status?: import('../types').ArchiveRemoteStatus | null
+    error_message: string
+  } | null
   created_by_email: string
   created_at: string
   updated_at: string
@@ -147,8 +155,8 @@ export interface InvoiceCreateItem {
   product_code?: string
   product_name: string
   description: string
-  quantity: number
-  unit_price: number
+  quantity: string | number
+  unit_price: string | number
 }
 
 export interface InvoiceCreatePayload {
@@ -319,6 +327,20 @@ export async function getInvoice(invoiceId: string): Promise<InvoiceRecord> {
   return responseData<InvoiceRecord>(response)
 }
 
+export async function checkInvoiceArchive(invoiceId: string) {
+  const response = await apiClient.post(
+    `/v1/invoice/invoices/${encodeURIComponent(invoiceId)}/feishu/check`,
+  )
+  return responseData<{ remote_status: import('../types').ArchiveRemoteStatus | null }>(response)
+}
+
+export async function getInvoiceArchiveDestination(seller: string, signal?: AbortSignal) {
+  const response = await apiClient.get('/v1/invoice/invoices/archive-destination', {
+    params: { seller }, signal,
+  })
+  return responseData<{ issuer: string | null; error_code: string }>(response)
+}
+
 export async function getInvoiceFormContext(
   page = 1,
 ): Promise<InvoiceFormContextResult> {
@@ -372,6 +394,18 @@ export async function uploadInvoiceToFeishu(
   const response = await apiClient.post(
     `/v1/invoice/invoices/${encodeURIComponent(invoiceId)}/feishu`,
     { folder_token: folderToken },
+  )
+  return responseData<InvoiceRecord>(response)
+}
+
+export async function retryInvoiceArchive(
+  invoiceId: string,
+  documentId: string,
+): Promise<InvoiceRecord> {
+  const id = encodeURIComponent(invoiceId)
+  const response = await apiClient.post(
+    `/v1/invoice/invoices/${id}/feishu/retry-archive`,
+    { document_id: documentId },
   )
   return responseData<InvoiceRecord>(response)
 }

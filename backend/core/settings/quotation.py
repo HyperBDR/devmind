@@ -13,6 +13,9 @@ QUOTATION_STORAGE = os.getenv(
 
 FEISHU_APP_ID = os.getenv("FEISHU_APP_ID", "")
 FEISHU_APP_SECRET = os.getenv("FEISHU_APP_SECRET", "")
+FEISHU_RELEASE_ARCHIVE_ENABLED = (
+    os.getenv("FEISHU_RELEASE_ARCHIVE_ENABLED", "false").lower() == "true"
+)
 FEISHU_BASE_URL = os.getenv(
     "FEISHU_BASE_URL",
     os.getenv("FEISHU_AUTH_BASE_URL", "https://open.feishu.cn"),

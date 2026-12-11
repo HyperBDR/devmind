@@ -12,7 +12,7 @@ const archiveApi = readFileSync(
 )
 
 test('Feishu file conflicts are resolved by the backend mount policy', () => {
-  assert.match(source, /archiveQuotationFile\(quote\.id, exportFormat/)
+  assert.doesNotMatch(source, /archiveQuotationFile\(/)
   assert.match(archiveApi, /archive_to_feishu: options\.archiveToFeishu \?\? false/)
   assert.doesNotMatch(source, /uploadConflict/)
   assert.doesNotMatch(source, /resolveUploadConflict/)

@@ -312,8 +312,11 @@ def _reusable_quotation_pdf(job: ExportJob) -> bytes | None:
         lifecycle_state=DocumentLifecycleState.ACTIVE,
         export_job__status__in=[
             ExportJobStatus.COMPLETED, ExportJobStatus.UPLOAD_FAILED,
+            ExportJobStatus.UPLOAD_QUEUED, ExportJobStatus.UPLOADING,
         ],
-    ).exclude(export_job_id=job.id).first()
+    ).exclude(export_job_id=job.id).order_by(
+        "-export_job__automatic_archive", "created_at", "id",
+    ).first()
     if asset is None:
         return None
     try:
@@ -369,7 +372,10 @@ def render_export_job(job_id: str) -> dict:
         )
 
     quotation_pdf = None
-    if job.attachment_selection and "pdf" in job.formats:
+    if "pdf" in job.formats and (
+        job.attachment_selection or job.automatic_archive
+        or job.quotation.source_type != QuotationSourceType.DOCUMENT_IMPORT
+    ):
         quotation_pdf = _reusable_quotation_pdf(job)
     excel_bytes = None
     workbook_version = job.renderer_version

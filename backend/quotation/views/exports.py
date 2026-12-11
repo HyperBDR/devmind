@@ -9,6 +9,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from quotation.access import (
+    UploadAuthorizationError,
     can_access_quotation,
     can_upload_to_folder,
     forbidden_response,
@@ -29,6 +30,10 @@ from quotation.models import (
     SyncJob,
     SyncJobStatus,
     SyncJobType,
+)
+from quotation.services.export_archive import (
+    ARCHIVE_UPLOAD_UNCONFIRMED,
+    automatic_quote_route,
 )
 from quotation.services.export_jobs import (
     export_worker_failed,
@@ -355,7 +360,18 @@ class ExportJobRetryUploadView(APIView):
                 )
             if not can_access_quotation(request.user, job.quotation):
                 return forbidden_response()
-            if not can_upload_to_folder(
+            if job.automatic_archive:
+                try:
+                    automatic_quote_route(quotation, request.user)
+                except UploadAuthorizationError:
+                    return upload_forbidden_response()
+                except LookupError:
+                    return Response(
+                        {"detail": "The quotation archive folder is missing."},
+                        status=409,
+                    )
+                job.requested_by = request.user
+            elif not can_upload_to_folder(
                 request.user,
                 job.archive_folder_token,
             ):
@@ -387,7 +403,8 @@ class ExportJobRetryUploadView(APIView):
                     status=409,
                 )
             job.status = ExportJobStatus.UPLOAD_QUEUED
-            job.error_code = ""
+            if job.error_code != ARCHIVE_UPLOAD_UNCONFIRMED:
+                job.error_code = ""
             job.error_message = ""
             job.finished_at = None
             job.save(
@@ -396,6 +413,7 @@ class ExportJobRetryUploadView(APIView):
                     "error_code",
                     "error_message",
                     "finished_at",
+                    "requested_by",
                     "updated_at",
                 ]
             )

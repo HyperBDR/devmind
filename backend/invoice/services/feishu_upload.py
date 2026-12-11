@@ -106,6 +106,10 @@ def upload_invoice_to_feishu(
         raise InvoiceFeishuUploadError(
             "Issue the invoice before uploading it to Feishu."
         )
+    if document.archive_revision_no is not None:
+        raise InvoiceFeishuUploadError(
+            "Use the automatic archive for this Invoice PDF."
+        )
     if document.feishu_file_token and document.feishu_url:
         return document, True
 

@@ -535,7 +535,8 @@ class Quotation(TimeStampedModel):
         choices=(("add", "Add"), ("subtract", "Subtract")),
         default="add",
     )
-    vat_rate = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    input_decimals = models.JSONField(default=dict, blank=True)
+    vat_rate = models.DecimalField(max_digits=7, decimal_places=4, default=0)
     hide_zero_vat_subtotal = models.BooleanField(default=False)
     vat_amount = models.DecimalField(
         max_digits=18, decimal_places=2, default=0
@@ -561,8 +562,8 @@ class Quotation(TimeStampedModel):
         default="",
     )
     custom_total_amount = models.DecimalField(
-        max_digits=18,
-        decimal_places=2,
+        max_digits=20,
+        decimal_places=4,
         default=0,
     )
     custom_total_currency = models.CharField(
@@ -679,15 +680,16 @@ class QuotationItem(TimeStampedModel):
     currency = models.CharField(max_length=3, default="USD")
     name = models.CharField(max_length=255, blank=True, null=True)
     description = models.TextField(blank=True, null=True)
-    qty = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    input_decimals = models.JSONField(default=dict, blank=True)
+    qty = models.DecimalField(max_digits=20, decimal_places=4, default=0)
     list_price = models.DecimalField(
-        max_digits=18, decimal_places=2, default=0
+        max_digits=20, decimal_places=4, default=0
     )
     discount_percent = models.DecimalField(
         max_digits=7, decimal_places=4, default=0
     )
     net_unit_price = models.DecimalField(
-        max_digits=18, decimal_places=2, default=0
+        max_digits=20, decimal_places=4, default=0
     )
     extended_price = models.DecimalField(
         max_digits=18, decimal_places=2, default=0
@@ -832,6 +834,7 @@ class ExportJob(TimeStampedModel):
     renderer_version = models.CharField(max_length=80)
     formats = models.JSONField(default=list)
     attachment_selection = models.JSONField(default=list, blank=True)
+    automatic_archive = models.BooleanField(default=False)
     archive_to_feishu = models.BooleanField(default=False)
     archive_folder_token = models.CharField(
         max_length=255,

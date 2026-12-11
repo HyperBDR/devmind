@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { validEnteredDecimal } from "../utils/enteredDecimals"
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import {
   Briefcase,
@@ -216,7 +217,7 @@ let createDraftSaveTimer: number | undefined
 function sanitizeVatRateInput(value: string): string {
   const numeric = value.replace(/[^\d.]/g, '')
   const [integer = '', ...decimalParts] = numeric.split('.')
-  const decimal = decimalParts.join('').slice(0, 2)
+  const decimal = decimalParts.join('')
   const hasDecimalPoint = numeric.includes('.')
   const normalizedInteger = integer || (hasDecimalPoint ? '0' : '')
   const normalized = hasDecimalPoint
@@ -613,16 +614,16 @@ function loadEditingQuoteIntoForm(editingQuote: Quotation) {
   paymentTermOption.value = loadedPaymentTermOption
   paymentTermsCustom.value =
     loadedPaymentTermOption === 'Others' ? editingQuote.paymentTerms || '' : ''
-  vatRateInput.value = formatVatRateForInput(editingQuote.vatRate)
+  vatRateInput.value = editingQuote.inputDecimals?.vat_rate ?? formatVatRateForInput(editingQuote.vatRate)
   taxLabel.value = resolveTaxLabel(editingQuote.taxLabel)
   taxCalculationMode.value = editingQuote.taxCalculationMode || 'add'
-  deductionAmountInput.value = editingQuote.deductionAmount
+  deductionAmountInput.value = editingQuote.inputDecimals?.deduction_amount ?? (editingQuote.deductionAmount
     ? String(editingQuote.deductionAmount)
-    : ''
+    : '')
   customTotalLabel.value = editingQuote.customTotalLabel || ''
-  customTotalAmountInput.value = editingQuote.customTotalAmount
+  customTotalAmountInput.value = editingQuote.inputDecimals?.custom_total_amount ?? (editingQuote.customTotalAmount
     ? String(editingQuote.customTotalAmount)
-    : ''
+    : '')
   customTotalCurrency.value = editingQuote.customTotalCurrency || 'USD'
   const todayInput = formatDateInput(new Date())
   quoteDate.value = draftLifecycleForm.value
@@ -679,16 +680,16 @@ function loadCopiedQuoteIntoForm(sourceQuote: Quotation) {
   paymentTermOption.value = loadedPaymentTermOption
   paymentTermsCustom.value =
     loadedPaymentTermOption === 'Others' ? sourceQuote.paymentTerms || '' : ''
-  vatRateInput.value = formatVatRateForInput(sourceQuote.vatRate)
+  vatRateInput.value = sourceQuote.inputDecimals?.vat_rate ?? formatVatRateForInput(sourceQuote.vatRate)
   taxLabel.value = resolveTaxLabel(sourceQuote.taxLabel)
   taxCalculationMode.value = sourceQuote.taxCalculationMode || 'add'
-  deductionAmountInput.value = sourceQuote.deductionAmount
+  deductionAmountInput.value = sourceQuote.inputDecimals?.deduction_amount ?? (sourceQuote.deductionAmount
     ? String(sourceQuote.deductionAmount)
-    : ''
+    : '')
   customTotalLabel.value = sourceQuote.customTotalLabel || ''
-  customTotalAmountInput.value = sourceQuote.customTotalAmount
+  customTotalAmountInput.value = sourceQuote.inputDecimals?.custom_total_amount ?? (sourceQuote.customTotalAmount
     ? String(sourceQuote.customTotalAmount)
-    : ''
+    : '')
   customTotalCurrency.value = sourceQuote.customTotalCurrency || 'USD'
   const todayInput = formatDateInput(new Date())
   quoteDate.value = todayInput
@@ -1059,6 +1060,7 @@ function syncQuoteCurrency(nextCurrency: LineItemCurrency) {
     }
     if (catalogPrice !== undefined || item.itemId) {
       nextItem.listPrice = catalogPrice ?? 0
+      nextItem.inputDecimals = { ...item.inputDecimals, list_price: String(nextItem.listPrice) }
     }
     const prices = calculateLineItemPrices(nextItem)
     return {
@@ -1067,6 +1069,27 @@ function syncQuoteCurrency(nextCurrency: LineItemCurrency) {
       extendedPrice: prices.extendedPrice,
     }
   })
+}
+
+function updateEnteredItem(
+  item: QuotationLineItem,
+  key: 'qty' | 'list_price' | 'discount_percent',
+  event: Event,
+) {
+  const raw = (event.target as HTMLInputElement).value
+  const field = { qty: 'qty', list_price: 'listPrice', discount_percent: 'discountPercent' } as const
+  handleRowChange(item.id, {
+    [field[key]]: Number(raw) || 0,
+    inputDecimals: { ...item.inputDecimals, [key]: raw },
+  })
+}
+
+function quoteInputDecimals() {
+  return {
+    vat_rate: vatRateInput.value,
+    deduction_amount: deductionAmountInput.value,
+    custom_total_amount: customTotalAmountInput.value,
+  }
 }
 
 function handleLineCurrencyChange(nextCurrency: LineItemCurrency) {
@@ -1093,6 +1116,7 @@ function handleRowChange(id: string, updatedFields: Partial<QuotationLineItem>) 
         description: '',
         listPrice: 0,
         discountPercent: 0,
+        inputDecimals: undefined,
         qty: 1,
         netUnitPrice: 0,
         extendedPrice: 0,
@@ -1253,6 +1277,7 @@ const previewQuote = computed<Quotation>(() => ({
   subtotalBeforeVat: subtotalBeforeVat.value,
   taxLabel: resolveTaxLabel(taxLabel.value),
   taxCalculationMode: taxCalculationMode.value,
+  inputDecimals: quoteInputDecimals(),
   vatRate: quotationTotals.value.vatRate,
   hideZeroVatSubtotal: props.editingQuote?.hideZeroVatSubtotal ?? true,
   vatAmount: vatAmount.value,
@@ -1304,6 +1329,7 @@ function validateForm(status: 'Draft' | 'Generated') {
     tempErrors.paymentTerms = t('quotation.pages.create.errors.paymentTermsCustomRequired')
   }
   if (
+    !validEnteredDecimal(vatRateInput.value) ||
     !Number.isFinite(parsedVatRate.value) ||
     parsedVatRate.value < 0 ||
     parsedVatRate.value > 100
@@ -1344,7 +1370,14 @@ function validateForm(status: 'Draft' | 'Generated') {
     tempErrors.issuerContactEmail = t('quotation.pages.create.errors.emailInvalid')
   }
 
+  if (![deductionAmountInput.value, customTotalAmountInput.value].every(validEnteredDecimal)) {
+    tempErrors.decimalPrecision = t('quotation.common.enteredDecimalInvalid')
+  }
   items.value.forEach((item, index) => {
+    if (!Object.values(item.inputDecimals ?? {}).every(validEnteredDecimal) ||
+        item.qty < 1 || item.discountPercent < 0 || item.discountPercent > 100) {
+      tempErrors[`itemDecimals-${index}`] = t('quotation.common.enteredDecimalInvalid')
+    }
     if (!(item.description || item.name).trim()) {
       tempErrors[`item-${index}`] = t('quotation.pages.create.errors.itemDescriptionRequired', {
         line: index + 1,
@@ -1414,6 +1447,7 @@ function handleSubmit(status: 'Draft' | 'Generated') {
     subtotalBeforeVat: subtotalBeforeVat.value,
   taxLabel: normalizedTaxLabel,
   taxCalculationMode: taxCalculationMode.value,
+  inputDecimals: quoteInputDecimals(),
   vatRate: quotationTotals.value.vatRate,
   vatAmount: vatAmount.value,
   deductionAmount: quotationTotals.value.deductionAmount,
@@ -2192,16 +2226,11 @@ const itemErrorEntries = computed(() =>
                       <input
                         type="number"
                         min="0"
-                        step="0.01"
-                        :value="item.listPrice || ''"
+                        step="0.0001"
+                        :value="item.inputDecimals?.list_price ?? (item.listPrice || '')"
                         placeholder="0.00"
                         class="w-full rounded-lg border border-dm-border bg-white py-2 pl-8 pr-2 font-mono text-dm-text focus:border-blue-500 focus:outline-hidden"
-                        @input="
-                          (e) =>
-                            handleRowChange(item.id, {
-                              listPrice: parseFloat((e.target as HTMLInputElement).value) || 0,
-                            })
-                        "
+                        @input="updateEnteredItem(item, 'list_price', $event)"
                       />
                     </div>
                     <p
@@ -2225,18 +2254,10 @@ const itemErrorEntries = computed(() =>
                       min="0"
                       max="100"
                       step="0.0001"
-                      :value="item.discountPercent || ''"
+                      :value="item.inputDecimals?.discount_percent ?? (item.discountPercent || '')"
                       placeholder="0"
                       class="w-full rounded-lg border border-dm-border bg-white p-2 font-mono text-dm-text focus:border-blue-500 focus:outline-hidden"
-                      @input="
-                        (e) => {
-                          const rawValue = parseFloat((e.target as HTMLInputElement).value)
-                          const discountPercent = Number.isFinite(rawValue)
-                            ? Math.min(100, Math.max(0, rawValue))
-                            : 0
-                          handleRowChange(item.id, { discountPercent })
-                        }
-                      "
+                      @input="updateEnteredItem(item, 'discount_percent', $event)"
                     />
                   </div>
 
@@ -2247,14 +2268,10 @@ const itemErrorEntries = computed(() =>
                     <input
                       type="number"
                       min="1"
-                      :value="item.qty || ''"
+                      step="0.0001"
+                      :value="item.inputDecimals?.qty ?? (item.qty || '')"
                       class="w-full rounded-lg border border-dm-border bg-white p-2 font-mono text-dm-text focus:outline-hidden"
-                      @input="
-                        (e) =>
-                          handleRowChange(item.id, {
-                            qty: Math.max(1, parseInt((e.target as HTMLInputElement).value) || 1),
-                          })
-                      "
+                      @input="updateEnteredItem(item, 'qty', $event)"
                     />
                   </div>
 
@@ -2355,8 +2372,8 @@ const itemErrorEntries = computed(() =>
                       data-testid="quote-vat-rate-input"
                       type="text"
                       inputmode="decimal"
-                      pattern="[0-9]*[.]?[0-9]{0,2}"
-                      maxlength="6"
+                      pattern="[0-9]*[.]?[0-9]{0,4}"
+                      maxlength="8"
                       :placeholder="t('quotation.pages.create.taxRatePlaceholder')"
                       class="w-full rounded-lg border bg-white p-2 font-mono text-dm-text placeholder:text-slate-300 focus:border-blue-500 focus:outline-hidden"
                       :class="errors.vatRate ? 'border-red-400 bg-red-50/20' : 'border-dm-border'"
@@ -2410,7 +2427,8 @@ const itemErrorEntries = computed(() =>
                 <input
                   v-model="deductionAmountInput"
                   data-testid="quote-deduction-amount-input"
-                  type="number"
+                  type="text"
+                  inputmode="decimal"
                   min="0"
                   :max="maxDeductionAmount"
                   step="0.01"
@@ -2449,7 +2467,8 @@ const itemErrorEntries = computed(() =>
                   </label>
                   <input
                     v-model="customTotalAmountInput"
-                    type="number"
+                    type="text"
+                    inputmode="decimal"
                     min="0"
                     step="0.01"
                     class="w-full rounded-lg border border-dm-border bg-white p-2 font-mono text-dm-text placeholder:text-slate-300 focus:border-blue-500 focus:outline-hidden"

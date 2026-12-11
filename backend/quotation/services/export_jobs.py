@@ -166,6 +166,7 @@ def create_export_job(
     template_id: str | None = None,
     archive_to_feishu: bool = False,
     archive_folder_token: str = "",
+    automatic_archive: bool = False,
     attachment_selection: list[str] | None = None,
     preview: bool = False,
     request=None,
@@ -182,11 +183,17 @@ def create_export_job(
             raise ExportRequestError(
                 "Only a saved formal quotation can be previewed."
             )
-        version = _resolve_version(
-            quotation=quotation,
-            version_no=quotation_version_no,
-            actor=actor,
-        )
+        if automatic_archive:
+            version = QuotationVersion.objects.get(
+                quotation=quotation,
+                version_no=quotation_version_no,
+            )
+        else:
+            version = _resolve_version(
+                quotation=quotation,
+                version_no=quotation_version_no,
+                actor=actor,
+            )
         template = _resolve_template(
             template_id=template_id,
             actor=actor,
@@ -203,6 +210,20 @@ def create_export_job(
                 raise ExportRequestError(
                     "one or more selected attachments are unavailable"
                 )
+        if (
+            not automatic_archive and not archive_to_feishu
+            and normalized_formats == ["pdf"] and not selected_attachments
+            and not archive_folder_token
+        ):
+            official = ExportJob.objects.filter(
+                quotation_version=version, template=template,
+                template_version=template.version, automatic_archive=True,
+            ).exclude(status=ExportJobStatus.RENDER_FAILED).first()
+            if official and not export_worker_failed(official):
+                if official.status not in {
+                    ExportJobStatus.COMPLETED, ExportJobStatus.UPLOAD_FAILED,
+                } or official.assets.filter(doc_type=DocumentType.PDF).exists():
+                    return official, False
         context = AUDIT_CONTEXT.get()
         request_id = getattr(request, "audit_request_id", "") or context.get(
             "request_id", ""
@@ -217,6 +238,8 @@ def create_export_job(
             archive_folder_token=archive_folder_token,
             attachment_selection=selected_attachments,
         )
+        if automatic_archive:
+            key = sha256(f"auto-pdf:{version.id}".encode()).hexdigest()
         job, created = ExportJob.objects.get_or_create(
             idempotency_key=key,
             defaults={
@@ -228,6 +251,7 @@ def create_export_job(
                 "renderer_version": renderer_version(),
                 "formats": normalized_formats,
                 "attachment_selection": selected_attachments,
+                "automatic_archive": automatic_archive,
                 "archive_to_feishu": archive_to_feishu,
                 "archive_folder_token": archive_folder_token,
                 "requested_by": actor,
