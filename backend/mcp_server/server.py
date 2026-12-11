@@ -18,7 +18,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from core.pdf_ocr import PdfOcrError, extract_pdf_text_with_ocr
 
 mcp = MCPServer(
-    "DevMind Quote Desk",
+    "DevMind Operations Desk",
     instructions=(
         "Read-only access to quotations, invoices, and source PDF content. "
         "Every tool call is restricted to the authorizing DevMind user's access. "

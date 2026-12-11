@@ -168,7 +168,7 @@ test('details drawer copy distinguishes local and imported quotations', () => {
   )
   assert.equal(
     quotationEnglishCopy.quotation.pages.list.drawerSubtitleLocal,
-    'Review this Quote Desk quote without leaving the list.',
+    'Review this Operations Desk quote without leaving the list.',
   )
   assert.equal(
     quotationChineseCopy.quotation.pages.list.drawerSubtitleImported,

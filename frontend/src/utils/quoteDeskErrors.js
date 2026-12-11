@@ -33,6 +33,19 @@ export function quoteDeskErrorMessage(status, path = '', detail = '') {
   const url = String(path || '').toLowerCase()
   const text = String(detail || '').toLowerCase()
 
+  if (/first-layer (?:operations|quote) desk access/.test(text)) {
+    if (/ordinary (?:operations|quote) desk role/.test(text)) {
+      return message(
+        '该用户须拥有报价工作台平台权限及普通用户角色。',
+        'The user needs Operations Desk access and an ordinary workspace role.',
+      )
+    }
+    return message(
+      '该用户须先获得报价工作台平台权限。',
+      'The user needs Operations Desk access first.',
+    )
+  }
+
   if (
     (text.includes('quote_no') || text.includes('invoice_no')) &&
     (text.includes('already exists') || text.includes('unique'))
@@ -143,7 +156,7 @@ export function quoteDeskErrorMessage(status, path = '', detail = '') {
     if (url.includes('/invoice/')) {
       return message(
         '当前账号没有发票查看权限，请联系管理员申请票据平台访问权限。',
-        'You don’t have permission to view invoices. Please contact your Quote Desk admin to request Invoice workspace access.',
+        'You don’t have permission to view invoices. Please contact your Operations Desk admin to request Invoice workspace access.',
       )
     }
     if (url.includes('upload') || text.includes('upload access')) {
@@ -154,13 +167,13 @@ export function quoteDeskErrorMessage(status, path = '', detail = '') {
     }
     if (url.includes('permission') || url.includes('membership')) {
       return message(
-        '只有 Quote Desk 管理员可以管理权限，请联系管理员处理。',
-        'Only Quote Desk admins can manage permissions.',
+        '只有报价工作台管理员可以管理权限，请联系管理员处理。',
+        'Only Operations Desk admins can manage permissions.',
       )
     }
     return message(
-      '当前账号没有访问该 Quote Desk 内容的权限，请联系管理员申请访问权限。',
-      'You don’t have permission to access this Quote Desk content. Please contact your administrator to request access.',
+      '当前账号没有访问该报价工作台内容的权限，请联系管理员申请访问权限。',
+      'You don’t have permission to access this Operations Desk content. Please contact your administrator to request access.',
     )
   }
   if (status === 404) {

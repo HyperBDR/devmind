@@ -7,7 +7,7 @@ from quotation.services.document_lifecycle import purge_archived_documents
 
 
 class Command(BaseCommand):
-    help = "Purge archived Quote Desk documents after their retention period."
+    help = "Purge expired Operations Desk document archives."
 
     def add_arguments(self, parser):
         parser.add_argument("--dry-run", action="store_true")

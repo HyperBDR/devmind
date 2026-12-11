@@ -1,7 +1,8 @@
 # DevMind MCP OAuth
 
-DevMind exposes a read-only MCP HTTP resource at `/mcp` and provides OAuth
-Authorization Code with PKCE (`S256`) and Dynamic Client Registration (DCR).
+DevMind Operations Desk exposes a read-only MCP HTTP resource at `/mcp` and
+provides OAuth Authorization Code with PKCE (`S256`) and Dynamic Client
+Registration (DCR).
 Each user signs into DevMind and approves the client. MCP tools use that
 DevMind user's existing permissions. OAuth clients supply their own redirect
 URIs during registration; DevMind validates and stores them.

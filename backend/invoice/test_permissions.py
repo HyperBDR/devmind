@@ -192,6 +192,10 @@ class InvoiceAccessPermissionTests(TestCase):
         response = client.get("/api/v1/invoice/access-permissions")
 
         self.assertEqual(response.status_code, 403)
+        self.assertEqual(
+            response.data["detail"],
+            "Only Operations Desk administrators can manage Invoice access.",
+        )
 
     def test_staff_user_has_invoice_access_without_platform_role(self):
         staff_user = User.objects.create_user(

@@ -39,6 +39,20 @@ const english = JSON.parse(
   ),
 )
 
+test('membership audit summaries use the workspace name in the active language', () => {
+  const zh = JSON.parse(readFileSync(
+    new URL('../src/modules/quotation/locales/zh-CN.json', import.meta.url),
+    'utf8',
+  ))
+  assert.match(
+    auditPage,
+    /target_type === 'quotation_membership'[\s\S]*?t\('quotation.pages.permissions.roleSuccess'\)/,
+  )
+  assert.match(zh.quotation.pages.permissions.roleSuccess, /报价工作台/)
+  assert.doesNotMatch(zh.quotation.pages.permissions.roleSuccess, /Operations Desk/)
+  assert.match(english.quotation.pages.permissions.roleSuccess, /Operations Desk/)
+})
+
 test('Audit Log is visible to Quote Desk users and remains read-only', () => {
   assert.match(sidebar, /to="\/quotation\/audit"/)
   assert.match(auditApi, /apiRequest<AuditEventPage>/)

@@ -57,8 +57,7 @@
     "dataOps": "Data Operations",
     "taskManagementConsole": "Task Console",
     "notificationConsole": "Notification Console",
-    "hyperbdrDashboard": "HyperMotion / HyperBDR Dashboard",
-    "quotationManagement": "Quote Desk"
+    "hyperbdrDashboard": "HyperMotion / HyperBDR Dashboard"
   },
   "llm": {
     "menuTitle": "Models",

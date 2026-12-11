@@ -13,7 +13,7 @@ class HealthView(APIView):
 
 
 class StorageMetricsView(APIView):
-    """Return low-cardinality Quote Desk provider RED metrics."""
+    """Return low-cardinality Operations Desk provider RED metrics."""
 
     permission_classes = [IsAuthenticated]
 

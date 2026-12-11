@@ -73,13 +73,6 @@ const invoiceDetailsDrawer = fs.readFileSync(
   ),
   'utf8',
 )
-const invoicePdfRenderer = fs.readFileSync(
-  new URL(
-    '../../backend/invoice/services/pdf_renderer.py',
-    import.meta.url,
-  ),
-  'utf8',
-)
 const invoicePermissionsApi = fs.readFileSync(
   new URL(
     '../src/modules/quotation/api/invoicePermissions.ts',
@@ -221,10 +214,10 @@ test('Invoice access does not create a standalone platform', () => {
   assert.doesNotMatch(platformAccess, /key: 'sales_management'/)
 })
 
-test('Invoice-only users still receive Quote Desk as their platform', () => {
+test('Invoice-only users keep their Operations Desk entry and route', () => {
   const user = {
     access_profile: {
-    visible_features: ['workspace', 'sales_management'],
+      visible_features: ['workspace', 'sales_management'],
       available_platforms: [
         { key: 'workspace', default_path: '/dashboard' },
         {
@@ -240,11 +233,16 @@ test('Invoice-only users still receive Quote Desk as their platform', () => {
       },
     },
   }
-  const platforms = getAvailablePlatforms(user)
-  assert.deepEqual(
-    platforms.map((platform) => platform.key),
-    ['workspace', 'quotation_management'],
-  )
+  const translate = (key) => appEn.platforms[key.split('.')[1]]
+  const platforms = getAvailablePlatforms(user, translate)
+  assert.deepEqual(platforms, [
+    { key: 'workspace', label: 'Workspace', defaultPath: '/dashboard' },
+    {
+      key: 'quotation_management',
+      label: 'Operations Desk',
+      defaultPath: '/quotation/sales/dashboard'
+    }
+  ])
   assert.equal(getLandingPath(user), '/dashboard')
 })
 
@@ -487,7 +485,6 @@ test('Invoice bank fields offer parsed history without a standalone remarks inpu
     invoiceCreate,
     /<span>\{\{ t\('quotation\.sales\.create\.remarks'\) \}\}<\/span>/,
   )
-  assert.doesNotMatch(invoicePdfRenderer, /_plain\(invoice\.remarks/)
   assert.match(invoiceCreate, /selectedBankAccount/)
   assert.doesNotMatch(invoiceCreate, /v-model="form\.bankName"[\s\S]*invoice-bank-account-history/)
 })

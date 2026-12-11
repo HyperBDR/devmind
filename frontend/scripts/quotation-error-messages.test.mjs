@@ -39,3 +39,39 @@ test('apiRequest formats serializer field errors before fallback text', () => {
     'This number is already in use. Please enter a unique number.',
   )
 })
+
+test('English permission errors use the Operations Desk name', () => {
+  for (const path of [
+    '/api/v1/quotation/memberships',
+    '/api/v1/quotation/quotations',
+    '/api/v1/invoice/invoices'
+  ]) {
+    assert.match(quoteDeskErrorMessage(403, path), /Operations Desk/, path)
+  }
+})
+
+test('Chinese permission errors keep the Chinese platform name', (t) => {
+  t.mock.method(localStorage, 'getItem', () => 'zh-CN')
+
+  assert.equal(
+    quoteDeskErrorMessage(403, '/api/v1/quotation/memberships'),
+    '只有报价工作台管理员可以管理权限，请联系管理员处理。'
+  )
+  assert.equal(
+    quoteDeskErrorMessage(403, '/api/v1/quotation/quotations'),
+    '当前账号没有访问该报价工作台内容的权限，请联系管理员申请访问权限。'
+  )
+})
+
+test('Chinese validation errors localize both current and historical names', (t) => {
+  t.mock.method(localStorage, 'getItem', () => 'zh-CN')
+  for (const name of ['Operations Desk', 'Quote Desk']) {
+    for (const role of ['', ` and an ordinary ${name} role`]) {
+      const detail = `User must have first-layer ${name} access${role}.`
+      const message = quoteDeskErrorMessage(400, '/v1/quotation/memberships', detail)
+      assert.match(message, /报价工作台/)
+      assert.doesNotMatch(message, /Operations Desk|Quote Desk/)
+      assert.equal(message.includes('普通用户角色'), Boolean(role))
+    }
+  }
+})

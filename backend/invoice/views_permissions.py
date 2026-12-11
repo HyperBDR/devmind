@@ -15,13 +15,13 @@ from quotation.services.permission_service import parse_expires_at
 
 
 def _require_admin(user) -> None:
-    """Require an administrator of the existing Quote Desk workspace."""
+    """Require an Operations Desk administrator."""
     has_quote_access = (
         "quotation_management" in get_effective_feature_keys(user)
     )
     if not has_quote_access or not is_quotation_platform_admin(user):
         raise PermissionDenied(
-            "Only Quote Desk administrators can manage Invoice access."
+            "Only Operations Desk administrators can manage Invoice access."
         )
 
 
@@ -111,7 +111,7 @@ def _parse_role(value, *, default=None) -> str:
 
 
 class InvoiceAccessGrantView(APIView):
-    """List and grant Invoice access from Quote Desk authorization."""
+    """List and grant Invoice access from Operations Desk authorization."""
 
     permission_classes = [IsAuthenticated]
 
