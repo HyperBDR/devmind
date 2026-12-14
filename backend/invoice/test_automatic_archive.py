@@ -164,15 +164,20 @@ class InvoiceAutomaticArchiveTests(TestCase):
             self.assertEqual(document.archive_status, "completed")
         self.assertEqual(provider.return_value.upload.call_count, 2)
 
+    def test_release_defaults_archive_hk_invoice(self):
+        self.assert_release_default_archive("OnePro Cloud Limited", "hk")
+
+    def test_release_defaults_archive_sg_invoice(self):
+        self.assert_release_default_archive("OnePro Cloud Pte. Ltd.", "sg")
+
     @override_settings(
         FEISHU_RELEASE_ARCHIVE_ENABLED=True, INVOICE_FEISHU_ISSUERS="{}",
     )
     @patch("quotation.services.storage_control.FeishuStorageProvider")
-    def test_release_defaults_archive_and_revise_for_regular_user(self, provider):
+    def assert_release_default_archive(self, seller, issuer, provider):
         from invoice.models import InvoiceAccessGrant, InvoiceAccessRole
         from quotation.services.release_archive import (
             RELEASE_FOLDERS,
-            RELEASE_HK_SELLER,
             initialize_release_archive,
         )
 
@@ -185,47 +190,68 @@ class InvoiceAutomaticArchiveTests(TestCase):
             display_name="Existing Feishu", app_id="test", app_secret="test",
             is_default=True,
         )
-        initialize_release_archive()
-        latest = RELEASE_FOLDERS["invoice:hk:latest"][0]
-        history = RELEASE_FOLDERS["invoice:hk:history"][0]
+        self.assertEqual(initialize_release_archive(), [])
+        latest = RELEASE_FOLDERS[f"invoice:{issuer}:latest"][0]
+        history = RELEASE_FOLDERS[f"invoice:{issuer}:history"][0]
         storage = provider.return_value
-        storage.upload.side_effect = [
-            {"file_token": "release-first"}, {"file_token": "release-second"},
-        ]
-        files = {latest: {"release-first"}, history: set()}
+        files = {latest: set(), history: set()}
+        upload_tokens = iter(("release-first", "release-second"))
+
+        def upload(mount, *, folder_token, **kwargs):
+            self.assertEqual(mount.scope_key, f"invoice:{issuer}:latest")
+            self.assertEqual(folder_token, latest)
+            self.assertTrue(kwargs["content"].startswith(b"%PDF"))
+            token = next(upload_tokens)
+            files[folder_token].add(token)
+            return {"file_token": token}
 
         def list_files(*, access_token, folder_token):
             return [{"token": token} for token in files[folder_token]]
 
         def move(_access_token, *, file_token, folder_token):
+            self.assertEqual(files[latest], {"release-first", "release-second"})
+            self.assertEqual(file_token, "release-first")
+            self.assertEqual(folder_token, history)
             files[latest].remove(file_token)
             files[folder_token].add(file_token)
 
+        storage.upload.side_effect = upload
         storage._folder_files.side_effect = list_files
         storage.client.move_file.side_effect = move
 
-        invoice_id = self.create_invoice("ARCH-RELEASE", RELEASE_HK_SELLER)
-        first = InvoiceDocument.objects.get(invoice_id=invoice_id)
-        archive_invoice_pdf_task.run(first.id, self.user.pk)
-        first.refresh_from_db()
-        self.assertEqual(first.archive_status, "completed")
-        self.assertEqual(first.feishu_folder_token, latest)
+        def run_queued_archive(*, args, queue):
+            self.assertEqual(queue, "quotation_sync")
+            archive_invoice_pdf_task.run(*args)
 
-        revised = self.client.patch(
-            f"/api/v1/invoice/invoices/{invoice_id}",
-            {"customer_name": "Revised buyer"}, format="json",
-        )
-        self.assertEqual(revised.status_code, 200, revised.data)
+        with patch.object(
+            archive_invoice_pdf_task, "apply_async",
+            side_effect=run_queued_archive,
+        ) as enqueue:
+            with self.captureOnCommitCallbacks(execute=True):
+                invoice_id = self.create_invoice("ARCH-RELEASE", seller)
+            first = InvoiceDocument.objects.get(invoice_id=invoice_id)
+            self.assertEqual(first.archive_issuer, issuer)
+            self.assertEqual(first.archive_status, "completed")
+            self.assertEqual(first.feishu_folder_token, latest)
+            storage.client.move_file.assert_not_called()
+
+            with self.captureOnCommitCallbacks(execute=True):
+                revised = self.client.patch(
+                    f"/api/v1/invoice/invoices/{invoice_id}",
+                    {"customer_name": "Revised buyer"}, format="json",
+                )
+            self.assertEqual(revised.status_code, 200, revised.data)
+            self.assertEqual(enqueue.call_count, 2)
+
         second = InvoiceDocument.objects.get(
             invoice_id=invoice_id, status="active",
         )
-        files[latest].add("release-second")
-        archive_invoice_pdf_task.run(second.id, self.user.pk)
-        second.refresh_from_db()
         first.refresh_from_db()
+        self.assertEqual(second.archive_issuer, issuer)
         self.assertEqual(second.archive_status, "completed")
         self.assertEqual(second.feishu_folder_token, latest)
         self.assertEqual(first.feishu_folder_token, history)
+        self.assertEqual(files[latest], {"release-second"})
         self.assertEqual(files[history], {"release-first"})
 
     @override_settings(INVOICE_FEISHU_ISSUERS='{"HK Seller": "hk"}')

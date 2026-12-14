@@ -89,6 +89,13 @@ class ReleaseArchiveTests(TestCase):
             {"issuer": "hk", "error_code": ""},
         )
         self.assertEqual(
+            preview_archive_destination(" onepro cloud PTE. LTD. ", owner),
+            {"issuer": "sg", "error_code": ""},
+        )
+        self.assertFalse(
+            routes.filter(scope_key__startswith="invoice:my:").exists(),
+        )
+        self.assertEqual(
             preview_archive_destination("Unknown MY Seller", owner),
             {"issuer": None, "error_code": "archive_issuer_missing"},
         )

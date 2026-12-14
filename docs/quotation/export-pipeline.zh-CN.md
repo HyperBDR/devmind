@@ -43,15 +43,15 @@
 | `quotation:auto-pdf` | 报价单固定目录 |
 | `invoice:hk:latest` | 香港主体最新版 |
 | `invoice:hk:history` | 香港主体历史版 |
-| `invoice:my:latest` | 马来西亚主体最新版 |
-| `invoice:my:history` | 马来西亚主体历史版 |
+| `invoice:sg:latest` | 新加坡主体最新版 |
+| `invoice:sg:history` | 新加坡主体历史版 |
 
-发版默认识别票面 Seller `OnePro Cloud Limited` 为香港主体。马来西亚
-目录已初始化，但不猜测卖方名称。`INVOICE_FEISHU_ISSUERS` 可按票面全称
-显式补充或覆盖映射，例如：
+发版默认按票面 Seller 将 `OnePro Cloud Limited` 归到香港（`hk`），
+将 `OnePro Cloud Pte. Ltd.` 归到新加坡（`sg`）。
+`INVOICE_FEISHU_ISSUERS` 可按票面全称显式补充或覆盖映射，例如：
 
 ```bash
-INVOICE_FEISHU_ISSUERS='{"Example HK Limited":"hk","Example Malaysia Sdn Bhd":"my"}'
+INVOICE_FEISHU_ISSUERS='{"Example HK Limited":"hk","Example Singapore Pte. Ltd.":"sg"}'
 ```
 
 只做首尾空格和大小写归一后精确匹配。缺失或重复挂载不会回退到默认目录。

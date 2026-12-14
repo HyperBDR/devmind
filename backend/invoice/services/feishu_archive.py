@@ -36,7 +36,7 @@ from quotation.services.feishu_client import (
     FeishuUploadUnconfirmed,
 )
 from quotation.services.release_archive import (
-    RELEASE_HK_SELLER,
+    RELEASE_INVOICE_ISSUERS,
     is_release_archive_mount,
 )
 from quotation.services.storage_control import (
@@ -71,11 +71,10 @@ def _issuer_for_seller(seller):
             issuer for name, issuer in mapping.items()
             if name.strip().casefold() == normalized
         ]
-        if (
-            not matches and settings.FEISHU_RELEASE_ARCHIVE_ENABLED
-            and normalized == RELEASE_HK_SELLER.casefold()
-        ):
-            return "hk"
+        if not matches and settings.FEISHU_RELEASE_ARCHIVE_ENABLED:
+            default_issuer = RELEASE_INVOICE_ISSUERS.get(normalized)
+            if default_issuer:
+                return default_issuer
         if len(matches) == 1 and isinstance(matches[0], str):
             if re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,39}", matches[0]):
                 return matches[0]

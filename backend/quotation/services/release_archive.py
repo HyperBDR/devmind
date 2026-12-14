@@ -17,10 +17,13 @@ RELEASE_FOLDERS = {
     "quotation:auto-pdf": ("GC7LfWWu2l0S4KdkLhoc1ZL3nUg", "Quotation PDFs"),
     "invoice:hk:latest": ("Kr16fXcfIlnKcrd6XYzcEpwAnnd", "HK Invoice Latest"),
     "invoice:hk:history": ("QIjcf98H3lqa0gd3NkRcbXvJnjh", "HK Invoice History"),
-    "invoice:my:latest": ("AP5PfFxE6lwY8Md6cErcP4vrnHb", "MY Invoice Latest"),
-    "invoice:my:history": ("F2zvfarHzlDoD0dYv17cAopcnlb", "MY Invoice History"),
+    "invoice:sg:latest": ("AP5PfFxE6lwY8Md6cErcP4vrnHb", "SG Invoice Latest"),
+    "invoice:sg:history": ("F2zvfarHzlDoD0dYv17cAopcnlb", "SG Invoice History"),
 }
-RELEASE_HK_SELLER = "OnePro Cloud Limited"
+RELEASE_INVOICE_ISSUERS = {
+    "onepro cloud limited": "hk",
+    "onepro cloud pte. ltd.": "sg",
+}
 
 
 def is_release_archive_mount(mount):
@@ -84,7 +87,7 @@ def initialize_release_archive():
     for manual_scope, scopes in (
         ("", ("quotation:auto-pdf",)),
         ("invoice", ("invoice:hk:latest", "invoice:hk:history")),
-        ("invoice", ("invoice:my:latest", "invoice:my:history")),
+        ("invoice", ("invoice:sg:latest", "invoice:sg:history")),
     ):
         configured = mounts.filter(
             scope_key__in=scopes, document_type=DocumentType.PDF,
