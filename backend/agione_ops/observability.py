@@ -105,6 +105,7 @@ def set_fields(**fields):
             if name == "operation":
                 observation.operation = value if value in {
                     "dashboard", "trend", "analysis", "customers", "profile",
+                    "dashboard_core", "dashboard_comparison", "finance_status",
                     "finance", "schema", "requests", "evidence",
                 } else "UNKNOWN"
             elif name == "data_version":

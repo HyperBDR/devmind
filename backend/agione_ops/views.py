@@ -56,6 +56,7 @@ def run_payload(run):
         "connection_id": str(run.connection_id),
         "status": run.status,
         "phase": run.phase,
+        "queued_at": run.created_at,
         "processed_count": run.processed_count,
         "total_count": run.total_count,
         "heartbeat_at": run.heartbeat_at,
@@ -80,7 +81,7 @@ class LocalAPIView(APIView):
         from agione_ops import observability
 
         measured = request.path.rstrip("/").endswith((
-            "snapshot/query", "live/query", "dashboard/query",
+            "snapshot/query", "live/query", "dashboard/query", "finance/status",
         ))
         if not measured:
             return super().dispatch(request, *args, **kwargs)
@@ -882,6 +883,22 @@ class FinanceRefreshAPIView(LocalAPIView):
         return Response({"state": finance["refreshState"]}, status=202)
 
 
+class FinanceStatusAPIView(LocalAPIView):
+    """Observe finance progress without loading snapshot analytics."""
+
+    def get(self, request, connection_id):
+        from agione_ops.native_finance_refresh import finance_status
+        from agione_ops.observability import set_fields
+
+        set_fields(operation="finance_status")
+        connection = get_connection_for(
+            request.user, connection_id, "view_business",
+        )
+        if connection.source_kind != "native":
+            raise AgioneOpsError("SOURCE_KIND_FORBIDDEN", status_code=403)
+        return Response(finance_status(connection, request.user))
+
+
 class ConnectionVerifyAPIView(LocalAPIView):
     """Identity verification is an explicit action, never a GET side effect."""
 
@@ -938,6 +955,7 @@ class SyncRunCreateAPIView(LocalAPIView):
                 "A valid Idempotency-Key header is required."
             )
         window = serializer.validated_data["window"]
+        requested_end = window["end_exclusive"]
         rules = NotificationRules.objects.filter(
             connection=connection,
             user=request.user,
@@ -950,27 +968,16 @@ class SyncRunCreateAPIView(LocalAPIView):
             from django.utils import timezone
 
             window = extend_manual_window(window, timezone.now())
-        try:
-            run, created = submit_sync(
-                connection,
-                request.user,
-                window_start=window["start"],
-                window_end=window["end_exclusive"],
-                timezone=window["timezone"],
-                idempotency_key=key,
-            )
-        except AgioneOpsError as exc:
-            if exc.code != "CONNECTION_BUSY":
-                raise
-            active = SyncRun.objects.filter(
-                pk=connection.active_run_id,
-                connection=connection,
-            ).first()
-            if active is None:
-                raise
-            payload = run_payload(active)
-            payload["errorCode"] = "CONNECTION_BUSY"
-            return Response(payload, status=409)
+        run, created = submit_sync(
+            connection,
+            request.user,
+            window_start=window["start"],
+            window_end=window["end_exclusive"],
+            timezone=window["timezone"],
+            idempotency_key=key,
+            reuse_active=True,
+            requested_end=requested_end,
+        )
         run.refresh_from_db()
         return Response(run_payload(run), status=202 if created else 200)
 
@@ -1046,5 +1053,6 @@ class DashboardQueryAPIView(LocalAPIView):
                 window_end=serializer.validated_data.get("window", {}).get(
                     "end_exclusive"
                 ),
+                core_only=request.query_params.get("core") == "1",
             )
         )

@@ -93,7 +93,10 @@ function financeMarkup(finance, { starting = false, locale = 'zh-CN' } = {}) {
   const distribution = (finance.balanceDistributions || []).find(item => item.unit === 'Credit') || finance.balanceDistributions?.[0]
   const summary = (finance.periodSummaries || []).find(item => item.period === finance.requestedMonth) || finance.periodSummaries?.at(-1)
   const live = finance.mode === 'live'
-  const times = live ? readTime(finance.fetchedAt || finance.latestReadAt, locale) : finance.oldestReadAt === finance.latestReadAt ? readTime(finance.latestReadAt, locale) : `${readTime(finance.oldestReadAt, locale)} — ${readTime(finance.latestReadAt, locale)}`
+  const latest = finance.latestReadAt || finance.fetchedAt
+  const times = live || !finance.oldestReadAt || finance.oldestReadAt === latest
+    ? readTime(live ? finance.fetchedAt || latest : latest, locale)
+    : `${readTime(finance.oldestReadAt, locale)} — ${readTime(latest, locale)}`
   const warning = finance.staleCustomers > 0
   const balanceOnly = finance.balanceSnapshotOnly === true
   const available = finance.available !== false && (!!distribution || !!summary || !!finance.balances?.length || !!finance.cycles?.length)
@@ -106,6 +109,8 @@ function financeMarkup(finance, { starting = false, locale = 'zh-CN' } = {}) {
     : finance.refreshState === 'failed'
       ? (finance.refreshError === 'SOURCE_TIMEOUT' ? (available ? '财务接口超时 · 保留上次数据' : '财务接口超时 · 暂无可用数据') : balanceOnly ? '账期更新失败 · 显示余额快照' : available ? '财务更新失败 · 保留上次数据' : '财务更新失败')
       : live ? (!available ? (finance.reason || '本次上游未返回财务数据') : '本次上游读取结果') : !available ? (finance.reason || '已有缓存不可用') : warning ? '来源快照待更新' : '已采集财务 · 非实时'
+  const safeError = finance.refreshState === 'failed' &&
+    /^[A-Z_0-9]{1,80}$/.test(finance.refreshError || '') ? ` (${finance.refreshError})` : ''
   const readOnly = finance.readOnly !== false
   const pending = ['stale', 'queued', 'running', 'retrying'].includes(
     finance.refreshState
@@ -114,5 +119,5 @@ function financeMarkup(finance, { starting = false, locale = 'zh-CN' } = {}) {
     : finance.refreshState === 'failed' ? '更新失败，请点击页面上方刷新数据重试。'
       : /^[A-Z_0-9]+$/.test(finance.reason || '')
         ? '没有可用的已授权财务数据。' : finance.reason || '缺失数据不补零。'
-  return `<section class="panel dashboard-finance" data-panel="dashboard-finance" aria-label="财务与额度"><div class="df-head"><div class="df-head-main"><h2>财务与额度 <span class="df-scope">${available ? (live ? '已授权直连范围' : finance.partial ? '部分采集完成' : '全量采集完成') : '暂不可用'}</span></h2><p>${e(financeMessage(finance))}</p></div><div class="df-head-period">${available ? coverageView(summary, finance) : ''}<div class="df-actions"><span class="df-badge ${warning ? 'is-warning' : ''}" role="status">${e(status)}</span></div></div></div><div class="df-body"><section class="df-balance-section"><div class="df-section-head"><div><h3>可用余额分层</h3><p>按客户的 USER_AVAILABLE 账户合计判断</p></div><button type="button" data-view="portrait">查看客户账户 →</button></div>${available ? distributionView(distribution, finance) : `<div class="df-finance-empty"><strong>财务快照不可用</strong><span>${e(emptyReason)}</span></div>`}</section><section class="df-period-section"><div class="df-section-head"><div><h3>${e(summary?.period || finance.requestedMonth || '当前')} 账期摘要</h3><p>平台 Credit 快照，不等同于实际收款与收入</p></div><button type="button" data-view="aggregate">分析客户消耗 →</button></div>${available ? summaryView(summary, finance) : '<div class="df-finance-empty"><strong>账期摘要不可用</strong><span>未返回可用的已缓存账期数据。</span></div>'}</section></div><div class="df-footer"><span>${live ? '读取于' : '采集于'} ${e(times)} · 北京时间</span><span>财务覆盖 ${e(finance.coveredCustomers ?? '—')} / ${e(finance.totalCustomers ?? '—')} 位客户${finance.coverageBasis === 'pinned_confirmed_finance' ? ' · 固定版本已确认范围' : ''}</span></div></section>`
+  return `<section class="panel dashboard-finance" data-panel="dashboard-finance" aria-label="财务与额度"><div class="df-head"><div class="df-head-main"><h2>财务与额度 <span class="df-scope">${available ? (live ? '已授权直连范围' : finance.partial ? '部分采集完成' : '全量采集完成') : '暂不可用'}</span></h2><p>${e(financeMessage(finance))}</p></div><div class="df-head-period">${available ? coverageView(summary, finance) : ''}<div class="df-actions"><span class="df-badge ${warning ? 'is-warning' : ''}" role="status">${e(status + safeError)}</span></div></div></div><div class="df-body"><section class="df-balance-section"><div class="df-section-head"><div><h3>可用余额分层</h3><p>按客户的 USER_AVAILABLE 账户合计判断</p></div><button type="button" data-view="portrait">查看客户账户 →</button></div>${available ? distributionView(distribution, finance) : `<div class="df-finance-empty"><strong>财务快照不可用</strong><span>${e(emptyReason)}</span></div>`}</section><section class="df-period-section"><div class="df-section-head"><div><h3>${e(summary?.period || finance.requestedMonth || '当前')} 账期摘要</h3><p>平台 Credit 快照，不等同于实际收款与收入</p></div><button type="button" data-view="aggregate">分析客户消耗 →</button></div>${available ? summaryView(summary, finance) : '<div class="df-finance-empty"><strong>账期摘要不可用</strong><span>未返回可用的已缓存账期数据。</span></div>'}</section></div><div class="df-footer"><span>${live ? '读取于' : '采集于'} ${e(times)} · 北京时间</span><span>财务覆盖 ${e(finance.coveredCustomers ?? '—')} / ${e(finance.totalCustomers ?? '—')} 位客户${finance.coverageBasis === 'pinned_confirmed_finance' ? ' · 固定版本已确认范围' : ''}</span></div></section>`
 }

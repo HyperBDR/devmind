@@ -64,6 +64,8 @@ def query_dashboard(
     version_id=None,
     window_start=None,
     window_end=None,
+    *,
+    core_only=False,
 ):
     """Read only local published data after current connection authorization."""
 
@@ -77,6 +79,7 @@ def query_dashboard(
 
         return dashboard_frame(
             connection, user, version_id, window_start, window_end,
+            core_only=core_only,
         )
     if (window_start is None) != (window_end is None):
         raise AgioneOpsError("WINDOW_PAIR_REQUIRED")

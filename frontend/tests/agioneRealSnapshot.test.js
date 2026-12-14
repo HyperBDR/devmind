@@ -355,7 +355,7 @@ test('original Demo source exposes truthful read-only controls and metadata', ()
     page,
     /if \(readOnly\.value\)\s*return controller\.refresh\(\)/
   )
-  assert.match(page, /v-if="state\.run && !readOnly"/)
+  assert.match(page, /v-if="state\.syncing \|\| \(state\.run && !readOnly\)"/)
   assert.match(page, /workspace\.setWindow\(queryWindow\)/)
   assert.match(page, /navigateWorkspace\('aggregate'\)/)
   assert.match(page, /navigateWorkspace\('portrait'\)/)
