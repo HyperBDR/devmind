@@ -9,6 +9,8 @@ from django.db.models import Q
 from django.utils import timezone
 from rest_framework import serializers
 
+from quotation.decimal_inputs import EnteredDecimalField, remember_decimal_inputs
+
 from quotation.audit import quotation_audit_label
 from quotation.models import (
     AuditEvent,
@@ -346,6 +348,7 @@ class QuotationItemSerializer(serializers.ModelSerializer):
             "qty",
             "list_price",
             "discount_percent",
+            "input_decimals",
             "net_unit_price",
             "extended_price",
         ]
@@ -396,19 +399,19 @@ class QuotationItemWriteSerializer(serializers.Serializer):
         allow_blank=True,
         max_length=settings.QUOTATION_MAX_ITEM_DESCRIPTION_LENGTH,
     )
-    qty = serializers.DecimalField(
-        max_digits=18,
-        decimal_places=2,
+    qty = EnteredDecimalField(
+        max_digits=20,
+        decimal_places=4,
         min_value=Decimal("1"),
         default=Decimal("1"),
     )
-    list_price = serializers.DecimalField(
-        max_digits=18,
-        decimal_places=2,
+    list_price = EnteredDecimalField(
+        max_digits=20,
+        decimal_places=4,
         min_value=Decimal("0"),
         default=Decimal("0"),
     )
-    discount_percent = serializers.DecimalField(
+    discount_percent = EnteredDecimalField(
         max_digits=7,
         decimal_places=4,
         min_value=Decimal("0"),
@@ -416,8 +419,8 @@ class QuotationItemWriteSerializer(serializers.Serializer):
         default=Decimal("0"),
     )
     net_unit_price = serializers.DecimalField(
-        max_digits=18,
-        decimal_places=2,
+        max_digits=20,
+        decimal_places=4,
         required=False,
     )
     extended_price = serializers.DecimalField(
@@ -430,6 +433,7 @@ class QuotationItemWriteSerializer(serializers.Serializer):
         list_serializer_class = QuotationItemListSerializer
 
     def validate(self, attrs):
+        remember_decimal_inputs(attrs, ("qty", "list_price", "discount_percent"))
         list_price = attrs.get("list_price", Decimal("0"))
         discount = attrs.get("discount_percent", Decimal("0"))
         qty = attrs.get("qty", Decimal("1"))
@@ -448,9 +452,11 @@ class QuotationItemWriteSerializer(serializers.Serializer):
                     }
                 )
             return attrs
+        # Preserve sub-cent input without changing the existing cent-priced quote rule.
+        unit_scale = Decimal("0.0001") if list_price.normalize().as_tuple().exponent < -2 else Decimal("0.01")
         net_unit_price = (
             list_price * (Decimal("1") - discount / Decimal("100"))
-        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        ).quantize(unit_scale, rounding=ROUND_HALF_UP)
         attrs["net_unit_price"] = net_unit_price
         extended_price = net_unit_price * qty
         if extended_price > MAX_QUOTATION_AMOUNT:
@@ -548,6 +554,7 @@ class QuotationListSerializer(serializers.ModelSerializer):
     """Serialize only fields required by the paginated list."""
 
     display_quote_no = serializers.SerializerMethodField()
+    feishu_archive = serializers.DictField(allow_null=True, read_only=True)
     item_count = serializers.IntegerField(read_only=True)
     latest_excel_document_id = serializers.CharField(
         allow_null=True,
@@ -599,6 +606,7 @@ class QuotationListSerializer(serializers.ModelSerializer):
             "item_count",
             "latest_excel_document_id",
             "latest_pdf_document_id",
+            "feishu_archive",
         ]
         read_only_fields = fields
 
@@ -848,6 +856,7 @@ class QuotationSerializer(serializers.ModelSerializer):
             "tax_label",
             "tax_calculation_mode",
             "vat_rate",
+            "input_decimals",
             "hide_zero_vat_subtotal",
             "vat_amount",
             "deduction_amount",
@@ -965,9 +974,9 @@ class QuotationCreateSerializer(serializers.Serializer):
         default="VAT",
         max_length=Quotation._meta.get_field("tax_label").max_length,
     )
-    vat_rate = serializers.DecimalField(
-        max_digits=5,
-        decimal_places=2,
+    vat_rate = EnteredDecimalField(
+        max_digits=7,
+        decimal_places=4,
         min_value=Decimal("0"),
         max_value=Decimal("100"),
         required=False,
@@ -978,9 +987,9 @@ class QuotationCreateSerializer(serializers.Serializer):
         required=False,
         default="add",
     )
-    deduction_amount = serializers.DecimalField(
-        max_digits=18,
-        decimal_places=2,
+    deduction_amount = EnteredDecimalField(
+        max_digits=20,
+        decimal_places=4,
         min_value=Decimal("0"),
         required=False,
         default=Decimal("0"),
@@ -991,9 +1000,9 @@ class QuotationCreateSerializer(serializers.Serializer):
         default="",
         max_length=120,
     )
-    custom_total_amount = serializers.DecimalField(
-        max_digits=18,
-        decimal_places=2,
+    custom_total_amount = EnteredDecimalField(
+        max_digits=20,
+        decimal_places=4,
         min_value=Decimal("0"),
         required=False,
         default=Decimal("0"),
@@ -1099,6 +1108,7 @@ class QuotationCreateSerializer(serializers.Serializer):
                 {"expire_date": "Expiry date cannot be before quote date."}
             )
         _validate_total_amounts(attrs)
+        remember_decimal_inputs(attrs, ("vat_rate", "deduction_amount", "custom_total_amount"))
         return attrs
 
 
@@ -1151,9 +1161,9 @@ class QuotationUpdateSerializer(serializers.Serializer):
         required=False,
         max_length=Quotation._meta.get_field("tax_label").max_length,
     )
-    vat_rate = serializers.DecimalField(
-        max_digits=5,
-        decimal_places=2,
+    vat_rate = EnteredDecimalField(
+        max_digits=7,
+        decimal_places=4,
         min_value=Decimal("0"),
         max_value=Decimal("100"),
         required=False,
@@ -1162,9 +1172,9 @@ class QuotationUpdateSerializer(serializers.Serializer):
         choices=("add", "subtract"),
         required=False,
     )
-    deduction_amount = serializers.DecimalField(
-        max_digits=18,
-        decimal_places=2,
+    deduction_amount = EnteredDecimalField(
+        max_digits=20,
+        decimal_places=4,
         min_value=Decimal("0"),
         required=False,
     )
@@ -1173,9 +1183,9 @@ class QuotationUpdateSerializer(serializers.Serializer):
         allow_blank=True,
         max_length=120,
     )
-    custom_total_amount = serializers.DecimalField(
-        max_digits=18,
-        decimal_places=2,
+    custom_total_amount = EnteredDecimalField(
+        max_digits=20,
+        decimal_places=4,
         min_value=Decimal("0"),
         required=False,
     )
@@ -1262,6 +1272,10 @@ class QuotationUpdateSerializer(serializers.Serializer):
                 {"expire_date": "Expiry date cannot be before quote date."}
             )
         _validate_total_amounts(attrs, quotation)
+        remember_decimal_inputs(
+            attrs, ("vat_rate", "deduction_amount", "custom_total_amount"),
+            getattr(quotation, "input_decimals", None),
+        )
         return attrs
 
 

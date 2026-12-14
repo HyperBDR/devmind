@@ -23,6 +23,7 @@ export interface QuotationLineItem {
   name: string;
   description?: string;
   currency?: LineItemCurrency;
+  inputDecimals?: Record<string, string>;
   listPrice: number;
   discountPercent: number; // 0 - 100
   qty: number;
@@ -68,6 +69,7 @@ export interface QuoteVersion {
   subtotalBeforeVat: number;
   taxLabel?: string;
   taxCalculationMode?: TaxCalculationMode;
+  inputDecimals?: Record<string, string>;
   vatRate: number;
   hideZeroVatSubtotal?: boolean;
   vatAmount: number;
@@ -130,6 +132,7 @@ export interface Quotation {
   subtotalBeforeVat: number;
   taxLabel?: string;
   taxCalculationMode?: TaxCalculationMode;
+  inputDecimals?: Record<string, string>;
   vatRate: number;
   hideZeroVatSubtotal?: boolean;
   vatAmount: number;
@@ -161,10 +164,18 @@ export interface Quotation {
   feishuPdfDocumentId?: string;
   feishuPdfPath?: string;
   feishuPdfUploadedAt?: string;
+  feishuArchive?: {
+    remoteStatus?: ArchiveRemoteStatus | null;
+    jobId: string;
+    status: import('./api/exports').QuotationExportStatus;
+    errorMessage: string;
+  };
 
   // Version history
   versions?: QuoteVersion[];
 }
+
+export type ArchiveRemoteStatus = "present" | "missing" | "unknown";
 
 export interface Product {
   id: string;

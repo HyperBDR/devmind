@@ -125,7 +125,7 @@ services:
       - ./.env.dev
     environment:
       WORKSPACE_ROOT: /opt/backend
-      CELERY_QUEUES: backend,quotation_sync,quotation_excel,quotation_pdf,quotation_render
+      CELERY_QUEUES: backend,quotation_sync,quotation_excel,quotation_pdf,quotation_render,document_archive
       CELERY_MAX_TASKS_PER_CHILD: "50"
       CELERY_MAX_MEMORY_PER_CHILD: "768000"
       CELERY_LOG_FILE: /var/log/celery/worker.log

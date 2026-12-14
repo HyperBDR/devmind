@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useDocumentListLayout } from "../composables/useDocumentListLayout"
+import { getQuotationDeleteImpact } from "../api/quotations"
 import {
   computed,
   nextTick,
@@ -18,17 +20,10 @@ import {
   RotateCcw,
   Search,
   Trash2,
-  UploadCloud,
   X,
 } from 'lucide-vue-next'
+import { checkFeishuFileAccess } from '../api/feishu'
 import {
-  checkFeishuFileAccess,
-  isFeishuFolderItem,
-  listFeishuFolder,
-} from '../api/feishu'
-import { getAccessRequestContext } from '../api/accessRequests'
-import {
-  archiveQuotationFile,
   exportQuotationFile,
   quotationPdfExportError,
   retryQuotationUpload,
@@ -36,6 +31,7 @@ import {
   type QuotationExportStatus,
 } from '../api/exports'
 import { downloadImportedDocument } from '../api/documents'
+import DocumentDeleteDialog from './DocumentDeleteDialog.vue'
 import PublicAttachmentPicker from './PublicAttachmentPicker.vue'
 import type { QuotationListParams } from '../api/quotations'
 import type { Quotation } from '../types'
@@ -53,7 +49,6 @@ import {
   getCurrencyShortLabel,
   getCurrencySymbol,
 } from '../utils/quotationPreviewModel'
-import FeishuFolderPickerModal from './FeishuFolderPickerModal.vue'
 import FormSelect from './FormSelect.vue'
 import BaseDatePicker from '@/components/ui/BaseDatePicker.vue'
 import { useQuotationI18n } from '../composables/useQuotationI18n'
@@ -86,7 +81,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   viewQuote: [id: string]
   openDetailDrawer: [id: string]
-  deleteQuote: [id: string]
+  deleteQuote: [id: string, deletesFeishuFiles: boolean]
   updateQuoteStatus: [id: string, updatedFields: Partial<Quotation>, notes?: string]
   feishuUploadDone: [id: string]
   reconcileFeishuLinks: []
@@ -178,9 +173,9 @@ const columnConfig = {
     align: 'left',
   },
   total: {
-    defaultWidth: 120,
-    minWidth: 108,
-    maxWidth: 280,
+    defaultWidth: 168,
+    minWidth: 168,
+    maxWidth: 320,
     labelKey: 'quotation.pages.list.tableTotal',
     align: 'right',
   },
@@ -209,7 +204,8 @@ const columnConfig = {
 
 type ResizableColumnKey = keyof typeof columnConfig
 
-const ACTIONS_COLUMN_WIDTH = 152
+const listTable = ref<HTMLTableElement | null>(null)
+const { amountWidth, actionsWidth, availableWidth } = useDocumentListLayout(listTable)
 const COLUMN_RESIZE_STEP = 16
 
 const columnWidths = ref<Record<ResizableColumnKey, number>>({
@@ -251,11 +247,16 @@ const visibleColumns = computed(() =>
     visibleColumnKeys.value.includes(column.key),
   ),
 )
+function columnWidth(key: ResizableColumnKey) {
+  return key === 'total'
+    ? Math.max(columnWidths.value.total, amountWidth.value)
+    : columnWidths.value[key]
+}
 const visibleTableWidth = computed(
   () =>
     visibleColumns.value.reduce(
-      (total, column) => total + columnWidths.value[column.key],
-      ACTIONS_COLUMN_WIDTH,
+      (total, column) => total + columnWidth(column.key),
+      actionsWidth.value,
     ),
 )
 const hasCustomColumnWidth = computed(() =>
@@ -266,7 +267,8 @@ const hasCustomColumnWidth = computed(() =>
 const tableUsesHorizontalScroll = computed(
   () =>
     visibleColumnKeys.value.length > defaultColumnKeys.length
-    || hasCustomColumnWidth.value,
+    || hasCustomColumnWidth.value
+    || availableWidth.value < visibleTableWidth.value,
 )
 
 watch(
@@ -275,10 +277,14 @@ watch(
   { deep: true },
 )
 
+const stickyActions = computed(() =>
+  tableUsesHorizontalScroll.value && availableWidth.value >= actionsWidth.value + amountWidth.value + 48,
+)
+
 function tableColumnWidth(key: ResizableColumnKey | 'actions'): string {
   const width = key === 'actions'
-    ? ACTIONS_COLUMN_WIDTH
-    : columnWidths.value[key]
+    ? actionsWidth.value
+    : columnWidth(key)
   return tableUsesHorizontalScroll.value
     ? `${width}px`
     : `${(width / visibleTableWidth.value) * 100}%`
@@ -301,22 +307,25 @@ const selectedSalesperson = ref(props.initialSalesperson || 'ALL')
 const selectedSource = ref(props.initialSource || 'ALL')
 const createdFrom = ref(props.initialCreatedFrom || '')
 const createdTo = ref(props.initialCreatedTo || '')
-const uploadAccessLoading = ref(false)
-const hasUploadAccess = ref(false)
-const uploadUnavailable = computed(
-  () => uploadAccessLoading.value || !hasUploadAccess.value,
-)
 const deleteConfirmId = ref<string | null>(null)
+const deleteImpact = ref<boolean | null>(null)
+const deleteImpactFailed = ref(false)
+let deleteImpactRequest = 0
+
+async function openDeleteConfirmation(id: string) {
+  const request = ++deleteImpactRequest
+  deleteConfirmId.value = id
+  deleteImpact.value = null
+  deleteImpactFailed.value = false
+  try {
+    const impact = await getQuotationDeleteImpact(id)
+    if (request === deleteImpactRequest) deleteImpact.value = impact.deletes_feishu_files
+  } catch {
+    if (request === deleteImpactRequest) deleteImpactFailed.value = true
+  }
+}
 const uploadingQuoteId = ref<string | null>(null)
 const exportProgressByQuote = ref<Record<string, QuotationExportStatus>>({})
-const failedUploadByQuote = ref<
-  Record<string, { jobId: string; format: FeishuUploadFormat }>
->({})
-const folderPickerOpen = ref(false)
-const pendingFeishuUpload = ref<{
-  quote: Quotation
-  format: FeishuUploadFormat
-} | null>(null)
 const attachmentPickerOpen = ref(false)
 const pendingAttachmentDownload = ref<{
   quote: Quotation
@@ -324,7 +333,6 @@ const pendingAttachmentDownload = ref<{
 } | null>(null)
 const actionMenu = ref<{
   quoteId: string
-  type: 'upload' | 'download'
   top: number
   left: number
 } | null>(null)
@@ -409,25 +417,6 @@ function handlePageVisible() {
   if (document.visibilityState !== 'visible') return
   scheduleFeishuLinkReconcile()
   void verifyPendingFeishuOpen()
-  void loadUploadAccess()
-}
-
-async function loadUploadAccess() {
-  if (uploadAccessLoading.value) return
-  uploadAccessLoading.value = true
-  try {
-    const context = await getAccessRequestContext(true)
-    if (context.is_admin) {
-      hasUploadAccess.value = true
-      return
-    }
-    const listing = await listFeishuFolder(undefined, 'upload')
-    hasUploadAccess.value = listing.files.some(isFeishuFolderItem)
-  } catch {
-    hasUploadAccess.value = false
-  } finally {
-    uploadAccessLoading.value = false
-  }
 }
 
 const ACTION_MENU_WIDTH = 240
@@ -443,15 +432,8 @@ function closeActionMenu() {
   actionMenu.value = null
 }
 
-function toggleActionMenu(
-  quote: Quotation,
-  type: 'upload' | 'download',
-  event: MouseEvent,
-) {
-  if (
-    actionMenu.value?.quoteId === quote.id &&
-    actionMenu.value.type === type
-  ) {
+function toggleActionMenu(quote: Quotation, event: MouseEvent) {
+  if (actionMenu.value?.quoteId === quote.id) {
     closeActionMenu()
     return
   }
@@ -465,7 +447,6 @@ function toggleActionMenu(
 
   actionMenu.value = {
     quoteId: quote.id,
-    type,
     top: Math.max(8, top),
     left: Math.max(8, rect.right - ACTION_MENU_WIDTH),
   }
@@ -483,10 +464,17 @@ function handleDownloadClick(quote: Quotation, event: MouseEvent) {
     void handleDownloadOriginal(quote)
     return
   }
-  toggleActionMenu(quote, 'download', event)
+  toggleActionMenu(quote, event)
 }
 
 const quoteToDelete = computed(() => props.quotations.find((q) => q.id === deleteConfirmId.value))
+
+function confirmDelete() {
+  if (!quoteToDelete.value || deleteImpact.value === null) return
+  emit('deleteQuote', quoteToDelete.value.id, deleteImpact.value)
+  deleteConfirmId.value = null
+}
+
 
 function handleOutsideClick(event: MouseEvent) {
   const target = event.target as HTMLElement | null
@@ -529,7 +517,7 @@ function startColumnResize(key: ResizableColumnKey, event: PointerEvent) {
     key,
     pointerId: event.pointerId,
     startX: event.clientX,
-    startWidth: columnWidths.value[key],
+    startWidth: columnWidth(key),
     handle,
     previousCursor: document.body.style.cursor,
     previousUserSelect: document.body.style.userSelect,
@@ -549,7 +537,7 @@ function handleColumnResize(event: PointerEvent) {
 }
 
 function resizeColumnBy(key: ResizableColumnKey, delta: number) {
-  setColumnWidth(key, columnWidths.value[key] + delta)
+  setColumnWidth(key, columnWidth(key) + delta)
 }
 
 function isNestedRowAction(target: EventTarget | null): boolean {
@@ -586,7 +574,6 @@ onMounted(async () => {
   window.addEventListener('resize', closeActionMenu)
   document.addEventListener('visibilitychange', handlePageVisible)
   window.addEventListener('focus', handlePageVisible)
-  void loadUploadAccess()
   await nextTick()
   suppressFilterWatch = false
 })
@@ -623,23 +610,6 @@ function exportProgressLabel(quoteId: string): string {
   return status
     ? t(`quotation.common.exportStatuses.${status}`)
     : ''
-}
-
-function openFeishuUploadPicker(quote: Quotation, format: FeishuUploadFormat) {
-  if (quote.status === 'Cancelled' || !hasUploadAccess.value) {
-    return
-  }
-  closeActionMenu()
-  pendingFeishuUpload.value = { quote, format }
-  folderPickerOpen.value = true
-}
-
-function handleFeishuFolderSelected(folder: { token: string; name: string }) {
-  const pending = pendingFeishuUpload.value
-  folderPickerOpen.value = false
-  pendingFeishuUpload.value = null
-  if (!pending) return
-  void handleUploadToFeishu(pending.quote, pending.format, folder.token)
 }
 
 function feishuDocumentId(
@@ -829,79 +799,19 @@ async function handleAttachmentDownload(ids: string[]) {
   }
 }
 
-async function handleUploadToFeishu(
-  quote: Quotation,
-  format: FeishuUploadFormat = 'excel',
-  folderToken = '',
-) {
-  if (quote.status === 'Cancelled') return
-  uploadingQuoteId.value = quote.id
-  try {
-    const exportFormat = format === 'excel' ? 'xlsx' : 'pdf'
-    const job = await archiveQuotationFile(quote.id, exportFormat, {
-      onProgress: (progressJob) => {
-        updateExportProgress(quote.id, progressJob.status)
-      },
-      archiveFolderToken: folderToken,
-    })
-    if (job.status === 'upload_failed') {
-      failedUploadByQuote.value[quote.id] = {
-        jobId: job.job_id,
-        format,
-      }
-      emit(
-        'toast',
-        job.error_message || t('quotation.pages.list.toastUploadFailed'),
-        'error',
-      )
-      return
-    }
-    const uploadedAsset = job.assets.find(
-      (asset) => asset.format === exportFormat,
-    )
-    if (uploadedAsset) {
-      emit('updateQuoteStatus', quote.id, {
-        ...(format === 'excel'
-          ? { feishuExcelDocumentId: uploadedAsset.id }
-          : { feishuPdfDocumentId: uploadedAsset.id }),
-      })
-    }
-    delete failedUploadByQuote.value[quote.id]
-    emit('feishuUploadDone', quote.id)
-    emit(
-      'toast',
-      format === 'excel'
-        ? t('quotation.pages.list.toastExcelUploaded', {
-            quoteNo: quote.quoteNo,
-          })
-        : t('quotation.pages.list.toastPdfUploaded', {
-            quoteNo: quote.quoteNo,
-          }),
-      'success',
-    )
-  } catch (err: unknown) {
-    emit(
-      'toast',
-      err instanceof Error ? err.message : t('quotation.pages.list.toastUploadFailed'),
-      'error',
-    )
-  } finally {
-    uploadingQuoteId.value = null
-  }
-}
-
 async function retryFailedUpload(quote: Quotation) {
-  const failedUpload = failedUploadByQuote.value[quote.id]
-  if (!failedUpload) return
+  const archive = quote.feishuArchive
+  if (archive?.status !== 'upload_failed') return
   uploadingQuoteId.value = quote.id
   try {
-    const created = await retryQuotationUpload(failedUpload.jobId)
+    const created = await retryQuotationUpload(archive.jobId)
     const job = await waitForQuotationExport(created.job_id, {
       onProgress: (progressJob) => {
         updateExportProgress(quote.id, progressJob.status)
       },
     })
-    if (job.status === 'upload_failed') {
+    if (job.status !== 'completed') {
+      emit('feishuUploadDone', quote.id)
       emit(
         'toast',
         job.error_message || t('quotation.pages.list.toastUploadFailed'),
@@ -909,17 +819,6 @@ async function retryFailedUpload(quote: Quotation) {
       )
       return
     }
-    const uploadedAsset = job.assets.find(
-      (asset) => asset.format === failedUpload.format,
-    )
-    if (uploadedAsset) {
-      emit('updateQuoteStatus', quote.id, {
-        ...(failedUpload.format === 'excel'
-          ? { feishuExcelDocumentId: uploadedAsset.id }
-          : { feishuPdfDocumentId: uploadedAsset.id }),
-      })
-    }
-    delete failedUploadByQuote.value[quote.id]
     emit('feishuUploadDone', quote.id)
     emit(
       'toast',
@@ -937,6 +836,7 @@ async function retryFailedUpload(quote: Quotation) {
       'error',
     )
   } finally {
+    delete exportProgressByQuote.value[quote.id]
     uploadingQuoteId.value = null
   }
 }
@@ -1240,6 +1140,7 @@ function displayQuoteDate(quote: Quotation): string {
           data-quotation-table-scroller
         >
         <table
+          ref="listTable"
           class="min-w-full table-fixed border-collapse text-left"
           :class="{ 'h-full': pageSize === 10 && quotations.length === 10 }"
           :style="tableUsesHorizontalScroll
@@ -1285,7 +1186,7 @@ function displayQuoteDate(quote: Quotation): string {
                   "
                   :aria-valuemin="column.minWidth"
                   :aria-valuemax="column.maxWidth"
-                  :aria-valuenow="columnWidths[column.key]"
+                  :aria-valuenow="columnWidth(column.key)"
                   :title="t('quotation.pages.list.resizeColumnHint')"
                   tabindex="0"
                   class="group absolute right-0 top-0 z-10 flex h-full w-3 touch-none select-none items-center justify-center cursor-col-resize focus:outline-hidden focus:ring-2 focus:ring-inset focus:ring-blue-400"
@@ -1309,8 +1210,8 @@ function displayQuoteDate(quote: Quotation): string {
                 </span>
               </th>
               <th
-                class="bg-[#fafafa] px-3 py-1.5 text-center"
-                :class="tableUsesHorizontalScroll
+                class="dm-document-actions-cell bg-[#fafafa] px-3 py-1.5 text-right"
+                :class="stickyActions
                   ? 'sticky right-0 z-20 shadow-[-6px_0_8px_-8px_rgba(15,23,42,0.35)]'
                   : ''"
               >
@@ -1372,6 +1273,17 @@ function displayQuoteDate(quote: Quotation): string {
                 >
                   {{ exportProgressLabel(quote.id) }}
                 </p>
+                <p
+                  v-else-if="quote.feishuArchive"
+                  class="mt-1 text-xs text-dm-text-secondary"
+                  :title="quote.feishuArchive.errorMessage"
+                >
+                  {{
+                    quote.feishuArchive.status === 'completed'
+                      ? t(`quotation.common.feishuArchiveRemote.${quote.feishuArchive.remoteStatus || 'present'}`)
+                      : t(`quotation.common.exportStatuses.${quote.feishuArchive.status}`)
+                  }}
+                </p>
               </td>
               <td v-if="visibleColumnKeys.includes('project')" class="px-3 py-1">
                 <div class="min-w-0">
@@ -1410,7 +1322,7 @@ function displayQuoteDate(quote: Quotation): string {
                 v-if="visibleColumnKeys.includes('total')"
                 class="px-3 py-1 text-right font-medium tabular-nums text-dm-text"
               >
-                {{ displayTotal(quote) }}
+                <span class="dm-document-amount">{{ displayTotal(quote) }}</span>
               </td>
               <td
                 v-if="visibleColumnKeys.includes('currency')"
@@ -1442,12 +1354,12 @@ function displayQuoteDate(quote: Quotation): string {
                 {{ displayQuoteDate(quote) }}
               </td>
               <td
-                class="px-3 py-1"
-                :class="tableUsesHorizontalScroll
+                class="dm-document-actions-cell px-3 py-1"
+                :class="stickyActions
                   ? 'sticky right-0 z-10 bg-white shadow-[-6px_0_8px_-8px_rgba(15,23,42,0.25)] group-hover:bg-[#fafafa]'
                   : ''"
               >
-                <div class="flex items-center justify-center gap-1.5">
+                <div class="dm-document-actions">
                   <button
                     v-if="quote.sourceType !== 'document_import'"
                     :title="
@@ -1476,32 +1388,6 @@ function displayQuoteDate(quote: Quotation): string {
                     <Copy class="h-4 w-4" />
                   </button>
 
-                  <div
-                    v-if="quote.sourceType !== 'document_import'"
-                    class="relative"
-                    data-action-menu
-                  >
-                    <button
-                      :title="
-                        quote.status === 'Cancelled'
-                          ? t('quotation.pages.list.uploadDisabled')
-                          : t('quotation.pages.list.uploadFeishu')
-                      "
-                      :disabled="quote.status === 'Cancelled' || uploadingQuoteId === quote.id || uploadUnavailable"
-                      :class="`p-1 rounded-sm transition duration-100 ${
-                        quote.status === 'Cancelled' || uploadingQuoteId === quote.id || uploadUnavailable
-                          ? 'text-slate-300 cursor-not-allowed'
-                          : 'text-dm-text-tertiary hover:text-indigo-600 hover:bg-indigo-50 cursor-pointer'
-                      }`"
-                      @click="
-                        quote.status !== 'Cancelled' &&
-                          toggleActionMenu(quote, 'upload', $event)
-                      "
-                    >
-                      <UploadCloud class="w-4 h-4" />
-                    </button>
-                  </div>
-
                   <div class="relative" data-action-menu>
                     <button
                       :title="
@@ -1524,10 +1410,11 @@ function displayQuoteDate(quote: Quotation): string {
                   </div>
 
                   <button
-                    v-if="failedUploadByQuote[quote.id]"
+                    v-if="quote.feishuArchive?.status === 'upload_failed'"
                     type="button"
-                    :title="t('quotation.pages.list.retryUpload')"
-                    :disabled="uploadingQuoteId === quote.id || uploadUnavailable"
+                    :aria-label="t('quotation.pages.list.retryUpload')"
+                    :title="quote.feishuArchive.errorMessage || t('quotation.pages.list.retryUpload')"
+                    :disabled="uploadingQuoteId === quote.id || quote.status === 'Cancelled'"
                     class="cursor-pointer rounded-sm p-1 text-amber-600 transition duration-100 hover:bg-amber-50 hover:text-amber-700 disabled:cursor-not-allowed disabled:text-slate-300"
                     @click="void retryFailedUpload(quote)"
                   >
@@ -1574,7 +1461,7 @@ function displayQuoteDate(quote: Quotation): string {
                     v-if="quote.sourceType !== 'document_import'"
                     :title="t('quotation.pages.list.deleteQuote')"
                     class="p-1 text-dm-text-tertiary hover:text-red-500 hover:bg-red-50 rounded-sm transition duration-100 cursor-pointer"
-                    @click="deleteConfirmId = quote.id"
+                    @click="openDeleteConfirmation(quote.id)"
                   >
                     <Trash2 class="w-4 h-4" />
                   </button>
@@ -1657,68 +1544,21 @@ function displayQuoteDate(quote: Quotation): string {
       </div>
     </div>
 
-    <div
-      v-if="deleteConfirmId && quoteToDelete"
-      class="fixed inset-0 z-50 flex items-center justify-center p-4 dm-modal-overlay backdrop-blur-[2px]"
-    >
-      <div class="bg-white rounded-xl border border-dm-border-light p-6 shadow-2xl max-w-sm w-full space-y-4">
-        <div class="flex items-start gap-3">
-          <div class="w-10 h-10 bg-red-50 rounded-full flex items-center justify-center shrink-0">
-            <Trash2 class="w-5 h-5 text-red-600" />
-          </div>
-          <div class="space-y-1">
-            <h3 class="text-sm font-bold text-dm-text">
-              {{ t('quotation.pages.list.deleteModalTitle') }}
-            </h3>
-            <p class="text-sm text-dm-text-tertiary leading-relaxed">
-              {{ t('quotation.pages.list.deleteModalDesc') }}
-            </p>
-          </div>
-        </div>
-
-        <div
-          class="bg-[#fafafa] p-3.5 rounded-lg border border-dm-border-light text-sm text-dm-text-secondary space-y-2 font-medium"
-        >
-          <div class="flex justify-between">
-            <span class="text-dm-text-tertiary">{{ t('quotation.pages.list.deleteModalQuoteNo') }}</span>
-            <span class="font-mono text-dm-text font-bold">{{ quoteToDelete.quoteNo }}</span>
-          </div>
-          <div class="flex justify-between">
-            <span class="text-dm-text-tertiary">{{ t('quotation.pages.list.deleteModalCompany') }}</span>
-            <span class="text-dm-text text-right truncate max-w-[180px]">{{
-              quoteToDelete.clientCompany
-            }}</span>
-          </div>
-          <div class="flex justify-between">
-            <span class="text-dm-text-tertiary">{{ t('quotation.pages.list.deleteModalTotal') }}</span>
-            <span class="font-bold text-dm-text font-mono">
-              {{ currencySymbol(quoteToDelete.currency)
-              }}{{ quoteToDelete.grandTotal.toLocaleString() }}
-            </span>
-          </div>
-        </div>
-
-        <div class="flex items-center justify-end gap-2.5 pt-2">
-          <button
-            type="button"
-            class="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-dm-text text-sm font-semibold rounded-lg border border-dm-border transition duration-150 cursor-pointer"
-            @click="deleteConfirmId = null"
-          >
-            {{ t('quotation.common.cancel') }}
-          </button>
-          <button
-            type="button"
-            class="px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-sm font-semibold rounded-lg shadow-sm transition duration-150 cursor-pointer"
-            @click="
-              emit('deleteQuote', quoteToDelete.id);
-              deleteConfirmId = null
-            "
-          >
-            {{ t('quotation.actions.confirmDelete') }}
-          </button>
-        </div>
-      </div>
-    </div>
+    <DocumentDeleteDialog
+      v-if="quoteToDelete"
+      :title="t('quotation.pages.list.deleteModalTitle')"
+      :description="t(`quotation.pages.list.${deleteImpactFailed ? 'deleteImpactFailed'
+        : deleteImpact === null ? 'deleteImpactLoading'
+        : deleteImpact ? 'deleteImpactRemote' : 'deleteImpactLocal'}`)"
+      :details="[
+        { label: t('quotation.pages.list.deleteModalQuoteNo'), value: quoteToDelete.quoteNo, mono: true },
+        { label: t('quotation.pages.list.deleteModalCompany'), value: quoteToDelete.clientCompany || '—' },
+        { label: t('quotation.pages.list.deleteModalTotal'), value: displayTotal(quoteToDelete), mono: true },
+      ]"
+      :confirm-disabled="deleteImpact === null"
+      @cancel="deleteConfirmId = null"
+      @confirm="confirmDelete"
+    />
     <Teleport to="body">
       <div
         v-if="actionMenu && actionMenuQuote"
@@ -1729,104 +1569,76 @@ function displayQuoteDate(quote: Quotation): string {
           left: `${actionMenu.left}px`,
         }"
       >
-        <template v-if="actionMenu.type === 'upload'">
-          <button
-            type="button"
-            class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-dm-text hover:bg-indigo-50 hover:text-indigo-700"
-            @click="openFeishuUploadPicker(actionMenuQuote, 'excel')"
-          >
-            <FileSpreadsheet class="h-3.5 w-3.5" />
-            {{ t('quotation.actions.uploadExcel') }}
-          </button>
-          <button
-            type="button"
-            class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-dm-text hover:bg-indigo-50 hover:text-indigo-700"
-            @click="openFeishuUploadPicker(actionMenuQuote, 'pdf')"
-          >
-            <ExternalLink class="h-3.5 w-3.5" />
-            {{ t('quotation.actions.uploadPdf') }}
-          </button>
+        <template v-if="actionMenuQuote.sourceType === 'document_import'">
+          <template v-if="actionMenuQuote.availableVersions?.length">
+            <p class="px-3 py-1 text-xs font-semibold text-dm-text-tertiary">
+              {{ t('quotation.pages.list.downloadGeneratedRevision') }}
+            </p>
+            <div
+              v-for="version in actionMenuQuote.availableVersions"
+              :key="version.versionNo"
+              class="px-3 py-2"
+            >
+              <p class="mb-1 text-xs text-dm-text-secondary">
+                {{
+                  t('quotation.pages.list.downloadRevision', {
+                    version: version.versionNo,
+                  })
+                }}
+              </p>
+              <div class="grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  class="flex items-center justify-center gap-1.5 rounded px-2 py-1.5 text-xs text-dm-text hover:bg-emerald-50 hover:text-emerald-700"
+                  @click="
+                    handleDownloadLocal(
+                      actionMenuQuote,
+                      'excel',
+                      version.versionNo,
+                    )
+                  "
+                >
+                  <FileSpreadsheet class="h-3.5 w-3.5" />
+                  {{ t('quotation.actions.downloadExcel') }}
+                </button>
+                <button
+                  type="button"
+                  class="flex items-center justify-center gap-1.5 rounded px-2 py-1.5 text-xs text-dm-text hover:bg-emerald-50 hover:text-emerald-700"
+                  @click="
+                    handleDownloadLocal(
+                      actionMenuQuote,
+                      'pdf',
+                      version.versionNo,
+                    )
+                  "
+                >
+                  <FileText class="h-3.5 w-3.5" />
+                  {{ t('quotation.actions.downloadPdf') }}
+                </button>
+              </div>
+            </div>
+          </template>
         </template>
         <template v-else>
-          <template v-if="actionMenuQuote.sourceType === 'document_import'">
-            <template v-if="actionMenuQuote.availableVersions?.length">
-              <p class="px-3 py-1 text-xs font-semibold text-dm-text-tertiary">
-                {{ t('quotation.pages.list.downloadGeneratedRevision') }}
-              </p>
-              <div
-                v-for="version in actionMenuQuote.availableVersions"
-                :key="version.versionNo"
-                class="px-3 py-2"
-              >
-                <p class="mb-1 text-xs text-dm-text-secondary">
-                  {{
-                    t('quotation.pages.list.downloadRevision', {
-                      version: version.versionNo,
-                    })
-                  }}
-                </p>
-                <div class="grid grid-cols-2 gap-1">
-                  <button
-                    type="button"
-                    class="flex items-center justify-center gap-1.5 rounded px-2 py-1.5 text-xs text-dm-text hover:bg-emerald-50 hover:text-emerald-700"
-                    @click="
-                      handleDownloadLocal(
-                        actionMenuQuote,
-                        'excel',
-                        version.versionNo,
-                      )
-                    "
-                  >
-                    <FileSpreadsheet class="h-3.5 w-3.5" />
-                    {{ t('quotation.actions.downloadExcel') }}
-                  </button>
-                  <button
-                    type="button"
-                    class="flex items-center justify-center gap-1.5 rounded px-2 py-1.5 text-xs text-dm-text hover:bg-emerald-50 hover:text-emerald-700"
-                    @click="
-                      handleDownloadLocal(
-                        actionMenuQuote,
-                        'pdf',
-                        version.versionNo,
-                      )
-                    "
-                  >
-                    <FileText class="h-3.5 w-3.5" />
-                    {{ t('quotation.actions.downloadPdf') }}
-                  </button>
-                </div>
-              </div>
-            </template>
-          </template>
-          <template v-else>
-            <button
-              type="button"
-              class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-dm-text hover:bg-emerald-50 hover:text-emerald-700"
-              @click="handleDownloadLocal(actionMenuQuote, 'excel')"
-            >
-              <FileSpreadsheet class="h-3.5 w-3.5" />
-              {{ t('quotation.actions.downloadExcel') }}
-            </button>
-            <button
-              type="button"
-              class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-dm-text hover:bg-emerald-50 hover:text-emerald-700"
-              @click="handleDownloadLocal(actionMenuQuote, 'pdf')"
-            >
-              <ExternalLink class="h-3.5 w-3.5" />
-              {{ t('quotation.actions.downloadPdf') }}
-            </button>
-          </template>
+          <button
+            type="button"
+            class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-dm-text hover:bg-emerald-50 hover:text-emerald-700"
+            @click="handleDownloadLocal(actionMenuQuote, 'excel')"
+          >
+            <FileSpreadsheet class="h-3.5 w-3.5" />
+            {{ t('quotation.actions.downloadExcel') }}
+          </button>
+          <button
+            type="button"
+            class="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-dm-text hover:bg-emerald-50 hover:text-emerald-700"
+            @click="handleDownloadLocal(actionMenuQuote, 'pdf')"
+          >
+            <ExternalLink class="h-3.5 w-3.5" />
+            {{ t('quotation.actions.downloadPdf') }}
+          </button>
         </template>
       </div>
     </Teleport>
-
-    <FeishuFolderPickerModal
-      :open="folderPickerOpen"
-      intent="upload"
-      @update:open="folderPickerOpen = $event"
-      @select="handleFeishuFolderSelected"
-      @toast="(message, type) => emit('toast', message, type)"
-    />
 
     <PublicAttachmentPicker
       :open="attachmentPickerOpen"

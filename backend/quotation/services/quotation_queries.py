@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from django.core.cache import cache
 from django.db.models import (
     Case,
     CharField,
@@ -14,11 +15,14 @@ from django.db.models import (
 )
 from django.db.models.functions import Lower, Replace, Trim
 
+from quotation.services.archive_verification import archive_check_key
+
 from quotation.models import (
     DocumentAsset,
     DocumentParseResult,
     DocumentParseStatus,
     DocumentReplica,
+    ExportJob,
     Quotation,
     QuotationSourceType,
     QuotationVersion,
@@ -160,13 +164,14 @@ def annotate_quotation_list(
 def attach_quotation_document_summaries(
     quotations: list[Quotation],
 ) -> None:
-    """Attach document summary attributes with one fixed batch query."""
+    """Attach document and automatic archive summaries in batches."""
     for quotation in quotations:
         quotation.latest_excel_document_id = None
         quotation.latest_pdf_document_id = None
         quotation.source_document_type = None
         quotation.source_document = None
         quotation.available_versions = []
+        quotation.feishu_archive = None
     if not quotations:
         return
 
@@ -205,6 +210,21 @@ def attach_quotation_document_summaries(
         .order_by("quotation_id", "-created_at", "-id")
     )
     quotations_by_id = {quote.pk: quote for quote in quotations}
+    jobs = ExportJob.objects.filter(
+        quotation_id__in=quotation_ids, automatic_archive=True,
+    ).only("id", "quotation_id", "status", "error_code", "error_message")
+    jobs = list(jobs)
+    checks = cache.get_many([archive_check_key("quote", job.pk) for job in jobs])
+    for job in jobs:
+        quotation = quotations_by_id[job.quotation_id]
+        if quotation.feishu_archive is None:
+            quotation.feishu_archive = {
+                "job_id": job.pk,
+                "status": job.status,
+                "error_code": job.error_code,
+                "error_message": job.error_message,
+                "remote_status": checks.get(archive_check_key("quote", job.pk)),
+            }
     for document in documents:
         quotation = quotations_by_id[document.quotation_id]
         if (

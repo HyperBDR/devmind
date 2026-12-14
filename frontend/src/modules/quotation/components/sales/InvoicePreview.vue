@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatEnteredDecimal } from "../../utils/enteredDecimals"
 import { computed } from 'vue'
 
 import oneProLogo from '../../assets/onepro-logo.png'
@@ -9,6 +10,8 @@ export interface InvoicePreviewItem {
   description: string
   quantity: number
   unitPrice: number
+  enteredQuantity?: string
+  enteredUnitPrice?: string
 }
 
 export interface InvoicePreviewData {
@@ -32,6 +35,7 @@ export interface InvoicePreviewData {
   paymentTerms: string
   taxLabel?: string
   taxRate?: number
+  enteredTaxRate?: string
   subtotalAmount?: number
   taxAmount?: number
   totalAmount?: number
@@ -66,7 +70,10 @@ const pages = computed(() => {
 })
 
 const totals = computed(() => calculateInvoiceTotals(
-  props.invoice.items.filter((item) => item.description.trim()), props.invoice.taxRate || 0,
+  props.invoice.items.filter((item) => item.description.trim()).map(item => ({
+    quantity: item.enteredQuantity || item.quantity,
+    unitPrice: item.enteredUnitPrice || item.unitPrice,
+  })), props.invoice.enteredTaxRate || props.invoice.taxRate || 0,
 ))
 const subtotal = computed(() => props.invoice.subtotalAmount ?? totals.value.subtotal)
 const taxAmount = computed(() => props.invoice.taxAmount ?? totals.value.tax)
@@ -194,7 +201,7 @@ function formatAmount(value: number): string {
             <tr v-for="(item, itemIndex) in pageItems" :key="item.id">
               <td>{{ pageIndex * ITEMS_PER_PAGE + itemIndex + 1 }}</td>
               <td>{{ item.description || '—' }}</td>
-              <td>{{ item.quantity }}</td>
+              <td>{{ item.enteredQuantity || item.quantity }}</td>
               <td>{{ displayDate(invoice.invoiceDate) }}</td>
             </tr>
             <tr v-if="pageItems.length === 0">
@@ -317,9 +324,9 @@ function formatAmount(value: number): string {
           <tr v-for="(item, itemIndex) in pageItems" :key="item.id">
             <td>{{ pageIndex * ITEMS_PER_PAGE + itemIndex + 1 }}</td>
             <td>{{ item.description || '—' }}</td>
-            <td>{{ item.quantity }}</td>
-            <td>{{ formatAmount(item.unitPrice) }}</td>
-            <td>{{ formatAmount(item.quantity * item.unitPrice) }}</td>
+            <td>{{ item.enteredQuantity || item.quantity }}</td>
+            <td>{{ item.enteredUnitPrice ? `${currencyPrefix(invoice.currency)} ${formatEnteredDecimal(item.enteredUnitPrice)}` : formatAmount(item.unitPrice) }}</td>
+            <td>{{ formatAmount(calculateInvoiceTotals([{ quantity: item.enteredQuantity || item.quantity, unitPrice: item.enteredUnitPrice || item.unitPrice }], 0).subtotal) }}</td>
           </tr>
           <tr v-if="pageItems.length === 0">
             <td>1</td>
@@ -337,7 +344,7 @@ function formatAmount(value: number): string {
           <strong>{{ formatAmount(subtotal) }}</strong>
         </div>
         <div v-if="invoice.taxLabel && invoice.taxRate" class="invoice-total-row">
-          <span>{{ invoice.taxLabel }} ({{ invoice.taxRate }}%):</span>
+          <span>{{ invoice.taxLabel }} ({{ invoice.enteredTaxRate || invoice.taxRate }}%):</span>
           <strong>{{ formatAmount(taxAmount) }}</strong>
         </div>
         <div class="invoice-total-row">

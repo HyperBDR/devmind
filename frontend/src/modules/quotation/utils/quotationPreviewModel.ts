@@ -49,6 +49,7 @@ export interface QuotationPreviewModel {
   subtotalBeforeVat: number;
   taxLabel: string;
   taxCalculationMode: 'add' | 'subtract';
+  inputDecimals?: Record<string, string>;
   vatRate: number;
   hideZeroVatSubtotal: boolean;
   vatAmount: number;
@@ -210,6 +211,7 @@ export function buildQuotationPreviewModel(quote: Quotation, options: BuildOptio
       quote.subtotalBeforeVat ?? quote.softwareSubtotal + quote.othersSubtotal,
     taxLabel: resolveTaxLabel(quote.taxLabel),
     taxCalculationMode: quote.taxCalculationMode || 'add',
+    inputDecimals: quote.inputDecimals,
     vatRate: quote.vatRate ?? 0,
     hideZeroVatSubtotal: quote.hideZeroVatSubtotal === true,
     vatAmount: quote.vatAmount ?? 0,

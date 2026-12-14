@@ -58,7 +58,6 @@ interface CreateQuotationExportResponse {
 interface QuotationExportProgressOptions {
   onProgress?: (job: QuotationExportJob) => void
   quotationVersion?: number
-  archiveFolderToken?: string
   attachmentSelection?: string[]
 }
 
@@ -129,6 +128,7 @@ export async function waitForQuotationExport(
     pollMs?: number
     onProgress?: (job: QuotationExportJob) => void
     signal?: AbortSignal
+    readyFormat?: QuotationExportFormat
   } = {},
 ): Promise<QuotationExportJob> {
   const deadline = Date.now() + (options.timeoutMs ?? 600_000)
@@ -141,7 +141,9 @@ export async function waitForQuotationExport(
     signal?.throwIfAborted()
     const job = await getQuotationExport(jobId, signal)
     options.onProgress?.(job)
-    if (TERMINAL_STATUSES.has(job.status)) return job
+    if (TERMINAL_STATUSES.has(job.status) || (
+      options.readyFormat && job.assets.some((asset) => asset.format === options.readyFormat)
+    )) return job
     await delay(pollMs)
   }
   throw new ApiError('Quotation export is still processing', 408)
@@ -193,6 +195,7 @@ export async function fetchQuotationPdfPreview(
   const job = await waitForQuotationExport(created.job_id, {
     signal,
     timeoutMs: 60_000,
+    readyFormat: "pdf",
     pollMs: 750,
   })
   const asset = job.assets.find((candidate) => candidate.format === 'pdf')
@@ -213,6 +216,7 @@ export async function exportQuotationFile(
   })
   const job = await waitForQuotationExport(created.job_id, {
     ...options,
+    readyFormat: options.attachmentSelection?.length ? undefined : format,
     timeoutMs: options.attachmentSelection?.length ? 180_000 : undefined,
   })
   if (job.status === 'render_failed') {
@@ -255,21 +259,4 @@ export function quotationPdfExportError(
     return t('quotation.common.pdfExportUnavailable')
   }
   return error instanceof Error ? error.message : t('quotation.common.exportStatuses.render_failed')
-}
-
-export async function archiveQuotationFile(
-  quotationId: string,
-  format: QuotationExportFormat,
-  options: QuotationExportProgressOptions = {},
-): Promise<QuotationExportJob> {
-  const created = await createQuotationExport(quotationId, [format], {
-    archiveToFeishu: true,
-    archiveFolderToken: options.archiveFolderToken,
-  })
-  const job = await waitForQuotationExport(created.job_id, options)
-  if (job.status === 'render_failed') {
-    throw new ApiError(job.error_message || 'Quotation rendering failed', 422)
-  }
-  if (job.status === 'upload_failed') return job
-  return job
 }

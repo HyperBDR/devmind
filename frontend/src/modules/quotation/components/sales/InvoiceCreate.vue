@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { validEnteredDecimal } from "../../utils/enteredDecimals"
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
   Building2,
   CreditCard,
@@ -27,6 +28,7 @@ import {
   createInvoice,
   getInvoice,
   getInvoiceFormContext,
+  getInvoiceArchiveDestination,
   InvoiceNumberingMode,
   InvoiceStatus,
   type InvoiceCreatePayload,
@@ -57,8 +59,8 @@ interface EditableInvoiceItem {
   id: string
   productName: string
   description: string
-  quantity: number
-  unitPrice: number
+  quantity: number | string
+  unitPrice: number | string
 }
 
 interface InvoiceItemHistory {
@@ -167,7 +169,7 @@ const form = reactive({
   purchaseOrderNo: '',
   paymentTerms: 'CIA',
   taxLabel: '',
-  taxRate: 0,
+  taxRate: "" as number | string,
   additionalNotes: DEFAULT_ADDITIONAL_NOTES,
   remarks: '',
   bankAccountName: '',
@@ -444,7 +446,7 @@ function handleItemDescriptionSelect(
   if (!history) return
   item.productName = history.item.product_name
   item.description = history.item.description
-  item.unitPrice = Number(history.item.unit_price)
+  item.unitPrice = history.item.input_decimals?.unit_price ?? Number(history.item.unit_price)
 }
 
 function handleProductLineChange(value: string) {
@@ -530,6 +532,7 @@ const previewInvoice = computed<InvoicePreviewData>(() => ({
   paymentTerms: form.paymentTerms,
   taxLabel: form.taxLabel,
   taxRate: Number(form.taxRate) || 0,
+  enteredTaxRate: String(form.taxRate || ""),
   additionalNotes: form.additionalNotes,
   remarks: form.remarks,
   bankAccountName: form.bankAccountName,
@@ -548,15 +551,15 @@ const previewInvoice = computed<InvoicePreviewData>(() => ({
     description: item.description,
     quantity: Number(item.quantity || 0),
     unitPrice: Number(item.unitPrice || 0),
+    enteredQuantity: String(item.quantity),
+    enteredUnitPrice: String(item.unitPrice),
   })),
 }))
 
-const totalAmount = computed(() => form.taxLabel && Number(form.taxRate) > 0
-  ? calculateInvoiceTotals(
-    form.items.filter((item) => item.description.trim()),
-    Number(form.taxRate) || 0,
-  ).total
-  : form.items.reduce((sum, item) => sum + Number(item.quantity) * Number(item.unitPrice), 0))
+const totalAmount = computed(() => {
+  const rate = form.taxLabel ? form.taxRate : 0
+  return calculateInvoiceTotals(form.items.filter(item => item.description.trim()), rate).total
+})
 const taxSummary = computed(() => calculateInvoiceTotals(
   form.items.filter((item) => item.description.trim()), Number(form.taxRate) || 0,
 ))
@@ -615,8 +618,8 @@ function payload(status: WritableInvoiceStatus): InvoiceCreatePayload {
       line_no: index + 1,
       product_name: item.productName.trim() || item.description.trim(),
       description: item.description.trim(),
-      quantity: Number(item.quantity),
-      unit_price: Number(item.unitPrice),
+      quantity: String(item.quantity),
+      unit_price: String(item.unitPrice || 0),
     }))
   return {
     ...(copyInvoiceId.value ? { copy_from_id: copyInvoiceId.value } : {}),
@@ -669,7 +672,7 @@ function validateForm(status: WritableInvoiceStatus): boolean {
     error.value = t('quotation.sales.create.invoiceTaxLabelInvalid')
     return false
   }
-  if (Number(form.taxRate) < 0 || Number(form.taxRate) > 100 ||
+  if (!validEnteredDecimal(form.taxRate) || Number(form.taxRate) < 0 || Number(form.taxRate) > 100 ||
       (Number(form.taxRate) > 0 && !form.taxLabel.trim())) {
     error.value = t('quotation.sales.create.invoiceTaxInvalid')
     return false
@@ -682,6 +685,10 @@ function validateForm(status: WritableInvoiceStatus): boolean {
     return false
   }
   const completeItems = form.items.filter((item) => item.description.trim())
+  if (completeItems.some(item => !validEnteredDecimal(item.quantity) || !validEnteredDecimal(item.unitPrice))) {
+    error.value = t('quotation.common.enteredDecimalInvalid')
+    return false
+  }
   if (status === InvoiceStatus.ISSUED && completeItems.length === 0) {
     error.value = t('quotation.sales.create.itemRequired')
     return false
@@ -736,7 +743,7 @@ function populateForm(invoice: InvoiceRecord) {
   form.purchaseOrderNo = invoice.purchase_order_no
   form.paymentTerms = normalizePaymentTerm(invoice.payment_terms)
   form.taxLabel = invoice.tax_label || ''
-  form.taxRate = Number(invoice.tax_rate) || 0
+  form.taxRate = invoice.input_decimals?.tax_rate ?? (Number(invoice.tax_rate) || 0)
   form.additionalNotes = invoice.additional_notes
   form.remarks = invoice.remarks
   selectedBankAccount.value = invoice.bank_name || invoice.bank_account_name
@@ -757,8 +764,8 @@ function populateForm(invoice: InvoiceRecord) {
         id: item.id,
         productName: item.product_name,
         description: item.description,
-        quantity: Number(item.quantity),
-        unitPrice: Number(item.unit_price),
+        quantity: item.input_decimals?.quantity ?? Number(item.quantity),
+        unitPrice: item.input_decimals?.unit_price ?? Number(item.unit_price),
       }))
     : [newItem()]
 }
@@ -813,6 +820,32 @@ async function initializeForm() {
   await loadCopy()
 }
 
+const archiveDestination = ref<Awaited<ReturnType<typeof getInvoiceArchiveDestination>> | null>(null)
+const archiveDestinationUnavailable = ref(false)
+const canIssue = computed(() => userStore.userHasInvoiceCapability('issue'))
+const issuerLabel = computed(() => {
+  const issuer = archiveDestination.value?.issuer
+  if (issuer === 'hk' || issuer === 'my') return t(`quotation.sales.archiveIssuer.${issuer}`)
+  return issuer || ''
+})
+watch([() => form.sellerName.trim(), canIssue], ([seller, allowed], _, onCleanup) => {
+  archiveDestination.value = null
+  archiveDestinationUnavailable.value = false
+  if (!seller || !allowed) return
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => {
+    void getInvoiceArchiveDestination(seller, controller.signal).then((result) => {
+      if (!controller.signal.aborted) archiveDestination.value = result
+    }).catch(() => {
+      if (!controller.signal.aborted) archiveDestinationUnavailable.value = true
+    })
+  }, 250)
+  onCleanup(() => {
+    window.clearTimeout(timer)
+    controller.abort()
+  })
+}, { immediate: true })
+
 async function submit(status: InvoiceStatus) {
   if (submitting.value) return
   error.value = ''
@@ -825,9 +858,17 @@ async function submit(status: InvoiceStatus) {
   if (!validateForm(effectiveStatus)) return
   submitting.value = true
   try {
+    const invoicePayload = payload(effectiveStatus)
+    if (effectiveStatus !== InvoiceStatus.DRAFT) {
+      const destination = await getInvoiceArchiveDestination(invoicePayload.seller_name)
+        .catch(() => null)
+      if (!destination?.issuer && !window.confirm(t(destination
+        ? 'quotation.sales.archiveIssueWithoutRoute'
+        : 'quotation.sales.archiveIssueUnverified'))) return
+    }
     const invoice = isEditing.value
-      ? await updateInvoice(editingInvoiceId.value, payload(effectiveStatus))
-      : await createInvoice(payload(effectiveStatus))
+      ? await updateInvoice(editingInvoiceId.value, invoicePayload)
+      : await createInvoice(invoicePayload)
     if (effectiveStatus !== InvoiceStatus.DRAFT) {
       await router.push(`/quotation/sales/invoices/${invoice.id}`)
     } else {
@@ -1061,6 +1102,17 @@ onMounted(initializeForm)
             <label class="invoice-field sm:col-span-2">
               <span>{{ t('quotation.sales.create.companyName') }}</span>
               <input v-model="form.sellerName" class="dm-input" type="text" />
+              <span
+                v-if="archiveDestination || archiveDestinationUnavailable"
+                class="mt-1 block text-xs"
+                :class="issuerLabel ? 'text-dm-text-secondary' : 'text-amber-700'"
+                role="status"
+              >
+                {{ issuerLabel
+                  ? t('quotation.sales.archiveDestination', { issuer: issuerLabel })
+                  : t(archiveDestinationUnavailable ? 'quotation.sales.archiveCheckUnavailable'
+                    : 'quotation.sales.archiveNoDestination') }}
+              </span>
             </label>
             <label class="invoice-field sm:col-span-2">
               <span>{{ t('quotation.sales.create.address') }}</span>
@@ -1271,27 +1323,27 @@ onMounted(initializeForm)
                 <label class="invoice-field">
                   <span>{{ t('quotation.sales.create.quantity') }}</span>
                   <input
-                    v-model.number="item.quantity"
+                    v-model="item.quantity"
                     class="dm-input"
                     min="0.0001"
                     step="0.0001"
-                    type="number"
+                    type="text" inputmode="decimal"
                   />
                 </label>
                 <label class="invoice-field">
                   <span>{{ t('quotation.sales.create.unitPrice') }}</span>
                   <input
-                    v-model.number="item.unitPrice"
+                    v-model="item.unitPrice"
                     class="dm-input"
                     min="0"
                     step="0.0001"
-                    type="number"
+                    type="text" inputmode="decimal"
                   />
                 </label>
                 <p class="sm:col-span-2 text-right text-xs font-semibold text-dm-text">
                   {{ t('quotation.sales.create.extendedPrice') }}:
                   {{ form.currency }}
-                  {{ formatEditorAmount(item.quantity * item.unitPrice) }}
+                  {{ formatEditorAmount(Number(item.quantity) * Number(item.unitPrice)) }}
                 </p>
               </div>
             </div>
@@ -1330,7 +1382,7 @@ onMounted(initializeForm)
             </label>
             <label class="invoice-field">
               <span>{{ t('quotation.sales.create.invoiceTaxRate') }}</span>
-              <input v-model.number="form.taxRate" class="dm-input" type="number" min="0" max="100" step="0.0001" />
+              <input v-model="form.taxRate" class="dm-input" type="text" inputmode="decimal" min="0" max="100" step="0.0001" />
             </label>
           </div>
           <dl v-if="Number(form.taxRate) > 0" class="space-y-1 text-sm">

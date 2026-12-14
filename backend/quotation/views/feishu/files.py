@@ -32,6 +32,7 @@ from quotation.models import (
     FeishuSyncState,
     FeishuSyncStatus,
     StorageConnection,
+    StorageMount,
     SyncJob,
     SyncJobStatus,
     SyncJobType,
@@ -780,9 +781,17 @@ class FeishuFolderSyncView(APIView):
                 ]
             )
 
+        auto_archive_folders = set(
+            StorageMount.objects.filter(
+                scope_key="quotation:auto-pdf", document_type=DocumentType.PDF,
+            ).values_list("root_folder_token", flat=True)
+        )
         while pending_folders:
             current_folder = pending_folders.popleft()
-            if current_folder in visited_folders:
+            if (
+                current_folder in visited_folders
+                or current_folder in auto_archive_folders
+            ):
                 continue
             visited_folders.add(current_folder)
             page_token = None

@@ -6,6 +6,8 @@ from datetime import timedelta
 from hashlib import sha256
 from types import SimpleNamespace
 
+import httpx
+from billiard.exceptions import SoftTimeLimitExceeded
 from django.conf import settings
 from django.db import DatabaseError, transaction
 from django.utils import timezone
@@ -30,6 +32,7 @@ from quotation.services.feishu_client import (
     FeishuAPIError,
     FeishuClient,
     FeishuDownloadTooLargeError,
+    FeishuUploadUnconfirmed,
 )
 from quotation.services.feishu_service import (
     feishu_file_not_found,
@@ -232,28 +235,30 @@ class FeishuStorageProvider:
         file_name: str,
         content: bytes,
         folder_token: str = "",
+        exact_name: bool = False,
+        reconcile_only: bool = False,
     ) -> dict:
         access_token = self.access_token()
         target_folder = folder_token or mount.root_folder_token
         files = self._folder_files(
             access_token=access_token,
             folder_token=target_folder,
+            require_complete=exact_name,
         )
-        existing = next(
-            (
-                item
-                for item in files
-                if item.get("name") == file_name
-                and item.get("token")
-                and not is_folder_drive_item(item)
-            ),
-            None,
-        )
+        matches = [
+            item for item in files
+            if item.get("name") == file_name
+            and item.get("token")
+            and not is_folder_drive_item(item)
+        ]
+        if exact_name and len(matches) > 1:
+            raise FeishuAPIError("Ambiguous archive file name")
+        existing = matches[0] if matches else None
         existing_type = str((existing or {}).get("type") or "").lower()
         if (
             existing is not None
             and existing_type in {"file", "drive#file"}
-            and mount.conflict_policy == "reuse"
+            and (exact_name or mount.conflict_policy == "reuse")
         ):
             token = str(existing.get("token") or "")
             remote_size = item_size_bytes(existing)
@@ -276,6 +281,10 @@ class FeishuStorageProvider:
                         "reused": True,
                     }
         upload_name = file_name
+        if reconcile_only:
+            raise FeishuUploadUnconfirmed("Verify the previous PDF upload.")
+        if exact_name and existing is not None:
+            raise FeishuAPIError("A different file has this archive name")
         if existing is not None:
             existing_names = {
                 str(item.get("name"))
@@ -286,18 +295,36 @@ class FeishuStorageProvider:
                 file_name,
                 existing_names,
             )
-        return self.client.upload_file(
-            access_token,
-            folder_token=target_folder,
-            file_name=upload_name,
-            content=content,
-        )
+        try:
+            uploaded = self.client.upload_file(
+                access_token,
+                folder_token=target_folder,
+                file_name=upload_name,
+                content=content,
+            )
+        except (
+            httpx.TransportError, FeishuAPIError, SoftTimeLimitExceeded,
+        ) as exc:
+            if exact_name and not (
+                isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+                or isinstance(exc, FeishuAPIError) and exc.code is not None
+            ):
+                raise FeishuUploadUnconfirmed(
+                    "Verify the previous PDF upload."
+                ) from exc
+            raise
+        if exact_name and not (
+            uploaded.get("file_token") or uploaded.get("token")
+        ):
+            raise FeishuUploadUnconfirmed("Verify the previous PDF upload.")
+        return uploaded
 
     def _folder_files(
         self,
         *,
         access_token: str,
         folder_token: str,
+        require_complete: bool = False,
     ) -> list[dict]:
         files = []
         page_token = None
@@ -314,6 +341,10 @@ class FeishuStorageProvider:
                 break
             page_token = str(data.get("next_page_token") or "").strip()
             if not page_token or page_token in visited_page_tokens:
+                if require_complete:
+                    raise FeishuAPIError(
+                        "Could not verify the archive listing"
+                    )
                 break
             visited_page_tokens.add(page_token)
         return files
@@ -350,12 +381,33 @@ class StorageRouter:
         scope_key: str = "",
         purpose: str = StorageMountPurpose.QUOTATION_ARCHIVE,
         document_type: str = "",
+        exact: bool = False,
     ) -> StorageRoute:
         queryset = StorageMount.objects.select_related("connection").filter(
             enabled=True,
             purpose=purpose,
             connection__status=StorageConnectionStatus.ACTIVE,
         )
+        if exact:
+            queryset = queryset.filter(
+                scope_key=scope_key, document_type=document_type,
+            )
+            try:
+                mount = queryset.get()
+            except (
+                StorageMount.DoesNotExist,
+                StorageMount.MultipleObjectsReturned,
+            ) as exc:
+                raise LookupError(
+                    "Expected one enabled archive destination"
+                ) from exc
+            if not mount.root_folder_token.strip():
+                raise LookupError("Archive folder is missing")
+            return StorageRoute(
+                connection=mount.connection,
+                mount=mount,
+                provider=FeishuStorageProvider(mount.connection),
+            )
         if scope_key:
             scoped = queryset.filter(scope_key=scope_key)
             if scoped.exists():
@@ -473,6 +525,8 @@ def create_replica(
     asset: DocumentAsset,
     route: StorageRoute,
     folder_token: str = "",
+    exact_name: bool = False,
+    reconcile_only: bool = False,
 ) -> DocumentReplica:
     """Create or retry one idempotent managed remote document replica."""
     content = resolve_document_path(asset.storage_key).read_bytes()
@@ -532,11 +586,17 @@ def create_replica(
         sync_job_id=job.id,
     )
     try:
+        upload_options = {}
+        if exact_name:
+            upload_options.update(
+                exact_name=True, reconcile_only=reconcile_only,
+            )
         uploaded = route.provider.upload(
             route.mount,
             file_name=asset.file_name,
             content=content,
             folder_token=target_folder,
+            **upload_options,
         )
         token = str(uploaded.get("file_token") or uploaded.get("token") or "")
         if not token:
@@ -859,6 +919,41 @@ def delete_owned_replicas_after_commit(replicas) -> None:
                 )
 
     transaction.on_commit(enqueue_cleanup, robust=True)
+
+
+def quotation_delete_has_remote_effect(quotation_id: str) -> bool:
+    """Predict cleanup using the same ownership/reference rules as the task."""
+    from invoice.models import InvoiceDocument
+
+    replicas = DocumentReplica.objects.filter(asset__quotation_id=quotation_id)
+    legacy = DocumentAsset.objects.filter(quotation_id=quotation_id)
+    tokens = set(legacy.exclude(feishu_file_token="").values_list(
+        "feishu_file_token", flat=True,
+    ))
+    owned = set()
+    for token, metadata in replicas.exclude(remote_file_token="").values_list(
+        "remote_file_token", "metadata",
+    ):
+        tokens.add(token)
+        if (metadata or {}).get("remote_file_owned"):
+            owned.add(token)
+    owned.update(RemoteFileCleanup.objects.filter(
+        remote_file_token__in=tokens, owned=True,
+    ).values_list("remote_file_token", flat=True))
+    if not owned:
+        return False
+    shared = set(DocumentReplica.objects.filter(
+        remote_file_token__in=owned, revoked_at__isnull=True,
+    ).exclude(asset__quotation_id=quotation_id).values_list(
+        "remote_file_token", flat=True,
+    ))
+    shared.update(DocumentAsset.objects.filter(
+        feishu_file_token__in=owned,
+    ).exclude(quotation_id=quotation_id).values_list("feishu_file_token", flat=True))
+    shared.update(InvoiceDocument.objects.filter(
+        feishu_file_token__in=owned,
+    ).values_list("feishu_file_token", flat=True))
+    return bool(owned - shared)
 
 
 def delete_remote_file_if_unreferenced(

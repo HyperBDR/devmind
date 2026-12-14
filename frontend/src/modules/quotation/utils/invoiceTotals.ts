@@ -1,7 +1,13 @@
 export function calculateInvoiceTotals(
-  items: { quantity: number; unitPrice: number }[], taxRate: number,
+  items: { quantity: number | string; unitPrice: number | string }[], taxRate: number | string,
 ) {
-  const scaled = (value: number) => BigInt(Math.round(Number(value) * 10000))
+  const scaled = (value: number | string) => {
+    const match = /^(\d*)(?:\.(\d{0,4}))?$/.exec(String(value))
+    if (match && (match[1] || match[2])) {
+      return BigInt((match[1] || '0') + (match[2] || '').padEnd(4, '0'))
+    }
+    return Number.isFinite(Number(value)) ? BigInt(Math.round(Number(value) * 10000)) : 0n
+  }
   const rate = scaled(taxRate)
   let subtotal = 0n
   let tax = 0n

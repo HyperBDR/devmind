@@ -1,6 +1,7 @@
 import type { Quotation, QuotationLineItem, QuoteVersion } from '../types';
 import type { LineItemDescriptionHistory } from '../utils/descriptionCatalog';
 import { apiRequest } from './client';
+import type { QuotationExportStatus } from './exports';
 
 interface ApiQuotationItem {
   id?: string;
@@ -50,6 +51,7 @@ interface ApiQuotation {
   expire_date: string;
   tax_label: string;
   tax_calculation_mode?: 'add' | 'subtract';
+  input_decimals?: Record<string, string>;
   vat_rate: number | string;
   hide_zero_vat_subtotal?: boolean;
   vat_amount: number | string;
@@ -128,6 +130,12 @@ interface ApiQuotationListItem {
   item_count: number;
   latest_excel_document_id?: string | null;
   latest_pdf_document_id?: string | null;
+  feishu_archive?: {
+    remote_status?: import("../types").ArchiveRemoteStatus | null;
+    job_id: string;
+    status: QuotationExportStatus;
+    error_message: string;
+  } | null;
 }
 
 interface ApiQuotationFormContextItem {
@@ -251,6 +259,7 @@ function mapApiItem(item: ApiQuotationItem | Record<string, unknown>): Quotation
     )
       ? String(row.currency).toUpperCase() as QuotationLineItem['currency']
       : undefined,
+    inputDecimals: row.input_decimals as QuotationLineItem['inputDecimals'],
     listPrice: toNumber(row.list_price ?? row.listPrice),
     discountPercent: toNumber(row.discount_percent ?? row.discountPercent),
     qty: toNumber(row.qty),
@@ -363,6 +372,7 @@ function mapApiVersion(version: ApiQuotationVersion): QuoteVersion {
       String(version.status || snap.status || 'draft'),
     ),
     notes: version.notes || '',
+    inputDecimals: snap.input_decimals as Quotation['inputDecimals'],
     items,
     projectName: snapText(snap, 'project_name', 'projectName'),
     clientCompany: snapText(snap, 'client_company', 'clientCompany'),
@@ -483,6 +493,7 @@ export function mapApiQuotation(api: ApiQuotation): Quotation {
     subtotalBeforeVat: toNumber(api.subtotal_before_vat),
     taxLabel: api.tax_label,
     taxCalculationMode: api.tax_calculation_mode || 'add',
+    inputDecimals: api.input_decimals,
     vatRate: toNumber(api.vat_rate),
     hideZeroVatSubtotal: api.hide_zero_vat_subtotal === true,
     vatAmount: toNumber(api.vat_amount),
@@ -558,6 +569,14 @@ function mapApiQuotationListItem(api: ApiQuotationListItem): Quotation {
     feishuExcelDocumentId:
       api.latest_excel_document_id || undefined,
     feishuPdfDocumentId: api.latest_pdf_document_id || undefined,
+    feishuArchive: api.feishu_archive
+      ? {
+          jobId: api.feishu_archive.job_id,
+          remoteStatus: api.feishu_archive.remote_status,
+          status: api.feishu_archive.status,
+          errorMessage: api.feishu_archive.error_message,
+        }
+      : undefined,
   };
 }
 
@@ -616,10 +635,10 @@ export function mapQuotationToCreatePayload(quote: Quotation) {
     expire_date: quote.expireDate,
     tax_label: quote.taxLabel || 'VAT',
     tax_calculation_mode: quote.taxCalculationMode || 'add',
-    vat_rate: quote.vatRate ?? 0,
-    deduction_amount: quote.deductionAmount ?? 0,
+    vat_rate: quote.inputDecimals?.vat_rate || (quote.vatRate ?? 0),
+    deduction_amount: quote.inputDecimals?.deduction_amount || (quote.deductionAmount ?? 0),
     custom_total_label: quote.customTotalLabel || '',
-    custom_total_amount: quote.customTotalAmount ?? 0,
+    custom_total_amount: quote.inputDecimals?.custom_total_amount || (quote.customTotalAmount ?? 0),
     custom_total_currency: quote.customTotalCurrency || 'USD',
     remarks_disclaimer: quote.remarksDisclaimer || '',
     issuer_company_name: quote.issuerCompanyName || 'OnePro Cloud Limited',
@@ -642,9 +661,9 @@ export function mapQuotationToCreatePayload(quote: Quotation) {
       currency: item.currency || quote.currency || 'USD',
       name: item.name || null,
       description: item.description || null,
-      qty: item.qty,
-      list_price: item.listPrice,
-      discount_percent: item.discountPercent,
+      qty: item.inputDecimals?.qty || item.qty,
+      list_price: item.inputDecimals?.list_price || item.listPrice,
+      discount_percent: item.inputDecimals?.discount_percent || item.discountPercent,
       net_unit_price: item.netUnitPrice,
       extended_price: item.extendedPrice,
     })),
@@ -790,8 +809,24 @@ export async function generateQuotation(
   return mapApiQuotation(generated);
 }
 
-export async function deleteQuotation(quoteId: string): Promise<void> {
-  await apiRequest<void>(`/quotations/${quoteId}`, {
+export function checkQuotationArchive(quoteId: string) {
+  return apiRequest<{ remote_status: import('../types').ArchiveRemoteStatus | null }>(
+    `/quotations/${encodeURIComponent(quoteId)}/feishu-archive`,
+    { method: 'POST' },
+  )
+}
+
+export function getQuotationDeleteImpact(quoteId: string) {
+  return apiRequest<{ deletes_feishu_files: boolean }>(
+    `/quotations/${encodeURIComponent(quoteId)}/feishu-archive`,
+  )
+}
+
+export async function deleteQuotation(quoteId: string, deletesFeishuFiles?: boolean): Promise<void> {
+  const query = deletesFeishuFiles === undefined
+    ? ''
+    : `?deletes_feishu_files=${deletesFeishuFiles}`
+  await apiRequest<void>(`/quotations/${encodeURIComponent(quoteId)}${query}`, {
     method: 'DELETE',
   });
 }

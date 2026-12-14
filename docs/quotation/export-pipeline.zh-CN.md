@@ -10,7 +10,7 @@
 2. `backend-worker` 从 `quotation_render` 队列读取任务，使用 `openpyxl`
    填充命名区域，并在独立 LibreOffice profile 中转换 PDF。
 3. 所有请求格式都成功后，XLSX/PDF 才会保存为独立 `DocumentAsset`。
-4. 启用归档时，数据库提交后再把每个资产投递到 `quotation_sync` 队列。
+4. 手动指定归档时，数据库提交后再把每个资产投递到 `quotation_sync` 队列。
 5. 同步任务通过 `StorageRouter` 解析固定 `StorageMount`，上传飞书并更新
    `DocumentReplica`。上传失败不会重新渲染，也不会删除本地资产。
 
@@ -27,12 +27,58 @@
 `upload_failed`。`upload_failed` 可调用
 `POST /api/v1/quotation/exports/{job_id}/retry-upload` 单独重试。
 
+## 正式 PDF 自动归档（#442 / #443）
+
+报价单首次正式生成时自动创建 PDF 导出任务；Invoice 首次开票或正式修订
+后直接归档已保存的该版 PDF。草稿、预览、下载和迁移都不会触发自动上传。
+报价列表不再提供手动飞书上传按钮；查看、下载和失败重试保留。
+
+发票自动归档、报价单自动归档的渲染和上传都使用 `document_archive` 队列。
+切换版本时旧 Worker 只消费原有队列，新 Worker 启动后接收积压的归档任务。
+自定义 Worker 队列列表也需加入 `document_archive`。
+
+正式 Compose 部署默认在运行时初始化这五个归档挂载，优先复用原有的
+飞书手动上传连接，并保留已有挂载，不覆盖、不补传旧单据。只使用线上已有的
+飞书凭据。开发 Compose 默认不启用此功能；独立环境可用
+`FEISHU_RELEASE_ARCHIVE_ENABLED=false` 关闭发版默认配置。
+
+| `scope_key` | 目标目录 |
+|---|---|
+| `quotation:auto-pdf` | 报价单固定目录 |
+| `invoice:hk:latest` | 香港主体最新版 |
+| `invoice:hk:history` | 香港主体历史版 |
+| `invoice:sg:latest` | 新加坡主体最新版 |
+| `invoice:sg:history` | 新加坡主体历史版 |
+
+发版默认按票面 Seller 将 `OnePro Cloud Limited` 归到香港（`hk`），
+将 `OnePro Cloud Pte. Ltd.` 归到新加坡（`sg`）。
+`INVOICE_FEISHU_ISSUERS` 可按票面全称显式补充或覆盖映射，例如：
+
+```bash
+INVOICE_FEISHU_ISSUERS='{"Example HK Limited":"hk","Example Singapore Pte. Ltd.":"sg"}'
+```
+
+只做首尾空格和大小写归一后精确匹配。缺失或重复挂载不会回退到默认目录。
+同一主体的最新版和历史版必须是不同文件夹、使用同一飞书连接。
+发版指定目录是系统自动归档的固定出口：有原有单据操作权限的用户无需
+单独取得这些目录的系统上传授权，手动上传和自定义目录权限保持不变。
+测试单据仍需验证线上连接对目标目录有读取、上传、移动权限；部署初始化
+不访问飞书。专用输出目录不会被定时任务当作导入源。
+
+Invoice 先确认新版文件已上传并登记文件 ID，再移动该单据有明确关联的
+已上传旧版；更换卖方时，旧版仍移动到原卖方的历史目录。不覆盖或删除
+旧 PDF，也不扫描存量、不做批量补传。失败后从列表重试：
+新版未上传时重试原 PDF；新版已上传时只补做历史移动。上传结果不明时
+重试会先核对原目录中是否有相同 PDF，不会盲目传第二份。旧版上传回执丢失
+时，由新版归档任务在原主体目录核对旧 PDF；匹配后补记文件 ID，再移入旧版
+历史目录。找不到匹配文件时保持待归档，不上传或移动未经确认的旧文件。
+
 ## 部署
 
 统一的 Backend Worker 使用 Docker target `backend-render`，其中包含
 Excel/PDF 解析依赖、LibreOffice Calc、Noto CJK 和 Liberation 字体，并
 同时消费 `backend`、`quotation_sync`、`quotation_excel`、
-`quotation_pdf` 和 `quotation_render` 队列。API 与调度器镜像不安装
+`quotation_pdf`、`quotation_render` 和 `document_archive` 队列。API 与调度器镜像不安装
 LibreOffice。OCR 仍由可选的独立 Worker 处理。
 
 renderer 版本由代码实现固定，并自动参与导出幂等键，不能通过环境变量

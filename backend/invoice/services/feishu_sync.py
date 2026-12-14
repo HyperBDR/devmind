@@ -19,6 +19,7 @@ from invoice.models import (
 from invoice.parsing.pdf_parser import PARSER_VERSION
 from invoice.services.documents import invoice_storage
 from invoice.services.imports import parse_and_create_invoice
+from quotation.models import StorageMount
 from quotation.services.feishu_client import (
     FeishuAPIError,
     FeishuClient,
@@ -125,6 +126,11 @@ def sync_invoice_feishu_folder(*, actor=None, client=None) -> dict:
     """Download and parse PDFs using only Feishu read operations."""
     resolved_client, access_token = _read_context(client)
     root_token = configured_folder_token()
+    archive_folders = set(
+        StorageMount.objects.filter(
+            scope_key__startswith="invoice:", document_type="pdf",
+        ).values_list("root_folder_token", flat=True)
+    )
     pending_folders = deque([(root_token, "")])
     visited_folders: set[str] = set()
     counts = {
@@ -137,7 +143,7 @@ def sync_invoice_feishu_folder(*, actor=None, client=None) -> dict:
 
     while pending_folders:
         folder_token, region_hint = pending_folders.popleft()
-        if folder_token in visited_folders:
+        if folder_token in visited_folders or folder_token in archive_folders:
             continue
         visited_folders.add(folder_token)
         page_token = None
@@ -173,6 +179,9 @@ def sync_invoice_feishu_folder(*, actor=None, client=None) -> dict:
                     feishu_file_token=file_token
                 ).first()
                 if existing is not None:
+                    if existing.purpose == InvoiceDocumentPurpose.ISSUED:
+                        counts["reused_count"] += 1
+                        continue
                     current_result = existing.parse_results.filter(
                         parser_version=PARSER_VERSION,
                     ).first()

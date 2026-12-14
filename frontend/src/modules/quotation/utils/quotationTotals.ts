@@ -44,14 +44,17 @@ export function formatVatRateForInput(value?: number): string {
 
 export function normalizeVatRate(value: number): number {
   if (!Number.isFinite(value)) return 0;
-  return Math.min(100, Math.max(0, roundMoney(value)));
+  return Math.min(100, Math.max(0, value));
 }
 
 export function calculateLineItemPrices(input: LinePriceInput): CalculatedLinePrices {
   const listPrice = Math.max(0, Number(input.listPrice) || 0);
   const discountPercent = Math.min(100, Math.max(0, Number(input.discountPercent) || 0));
   const qty = Math.max(1, Number(input.qty) || 1);
-  const netUnitPrice = roundMoney(listPrice * (1 - discountPercent / 100));
+  const unrounded = listPrice * (1 - discountPercent / 100);
+  const netUnitPrice = listPrice === roundMoney(listPrice)
+    ? roundMoney(unrounded)
+    : Math.round((unrounded + Number.EPSILON) * 10000) / 10000;
 
   return {
     netUnitPrice,

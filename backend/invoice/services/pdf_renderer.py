@@ -6,6 +6,8 @@ import base64
 import binascii
 import re
 import textwrap
+from quotation.decimal_inputs import entered_value
+
 from decimal import Decimal
 from functools import lru_cache
 from io import BytesIO
@@ -451,8 +453,12 @@ def _draw_items(page, invoice, items, start: int, shift: float,
             else [
                 start + offset + 1,
                 item.description or item.product_name,
-                _quantity(item.quantity),
-                _amount(item.unit_price, invoice.currency),
+                entered_value(item, "quantity", item.quantity) or _quantity(item.quantity),
+                (
+                    f"{CURRENCY_PREFIXES.get(invoice.currency, invoice.currency)} {original_price}"
+                    if (original_price := entered_value(item, "unit_price", item.unit_price, grouped=True)) is not None
+                    else _amount(item.unit_price, invoice.currency)
+                ),
                 _amount(item.net_amount, invoice.currency),
             ]
         )
@@ -693,7 +699,7 @@ def _draw_final_page(page, invoice, item_bottom: float) -> None:
     if getattr(invoice, "tax_label", "") and invoice.tax_rate:
         rows = [
             ("Subtotal before tax:", invoice.subtotal_amount),
-            (f"{invoice.tax_label} ({format(invoice.tax_rate.normalize(), 'f')}%):", invoice.tax_amount),
+            (f"{invoice.tax_label} ({entered_value(invoice, 'tax_rate', invoice.tax_rate) or format(invoice.tax_rate.normalize(), 'f')}%):", invoice.tax_amount),
             ("Total:", invoice.total_amount),
         ]
         for label, amount in rows:

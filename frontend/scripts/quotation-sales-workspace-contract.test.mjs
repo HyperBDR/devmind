@@ -510,7 +510,7 @@ test('Invoice list reuses 10, 20 and 50 row pagination', () => {
 test('Invoice list columns support pointer and keyboard resizing', () => {
   assert.match(invoiceList, /const columnWidths = ref/)
   assert.match(invoiceList, /<colgroup>/)
-  assert.match(invoiceList, /width: '100%'/)
+  assert.match(invoiceList, /width: textColumnsWidth \? '100%'/)
   assert.match(invoiceList, /minWidth: `\$\{invoiceTableWidth\}px`/)
   assert.match(invoiceList, /data-column-resizer/)
   assert.match(invoiceList, /startColumnResize/)
@@ -570,11 +570,28 @@ test('Invoice list filters sales records through backend query parameters', () =
   assert.doesNotMatch(invoiceList, /filteredInvoices/)
 })
 
+test('Invoice list defaults to five fields plus the permanent Actions column', () => {
+  const defaults = invoiceList.match(/const defaultInvoiceColumns: InvoiceColumnKey\[\] = \[([^\]]*)\]/)?.[1]
+  assert.deepEqual(
+    [...(defaults || '').matchAll(/'([^']+)'/g)].map((match) => match[1]),
+    ['invoiceNo', 'customer', 'contactPerson', 'source', 'total'],
+  )
+  assert.match(invoiceList, /visibleInvoiceColumns = \[\.\.\.defaultInvoiceColumns\]/)
+})
+
+test('Spare invoice table width expands text, not source, amounts or actions', () => {
+  assert.match(invoiceList, /key !== 'total' && key !== 'source'/)
+  assert.match(invoiceList, /if \(!isStretchableColumn\(key\) \|\| !textColumnsWidth.value\) return width/)
+  assert.match(invoiceList, /availableWidth.value - invoiceTableWidth.value/)
+  assert.match(invoiceList, /displayColumnWidth\(column.key\)/)
+  assert.match(invoiceList, /width: `\$\{actionsWidth\}px`/)
+})
+
 test('Invoice numeric and action headers align with their cells', () => {
   assert.match(invoiceList, /column\.key === 'total'/)
   assert.match(
     invoiceList,
-    /<th class="!text-right">\{\{ t\('quotation\.sales\.actions'\) \}\}<\/th>/,
+    /<th class="dm-document-actions-cell !text-right">\{\{ t\('quotation\.sales\.actions'\) \}\}<\/th>/,
   )
 })
 

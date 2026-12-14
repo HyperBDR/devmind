@@ -85,6 +85,10 @@ class FeishuDownloadTooLargeError(FeishuAPIError):
     """Raised before a remote file can exceed its download memory budget."""
 
 
+class FeishuUploadUnconfirmed(FeishuAPIError):
+    """The archive must reconcile before sending another copy."""
+
+
 @dataclass
 class FeishuTokenBundle:
     access_token: str
@@ -671,6 +675,22 @@ class FeishuClient:
                     payload=payload,
                 )
             return payload.get("data") or {}
+
+    def move_file(
+        self,
+        user_access_token: str,
+        *,
+        file_token: str,
+        folder_token: str,
+    ) -> dict[str, Any]:
+        """Move this PDF without replacing it or changing its identity."""
+        payload = self._request(
+            "POST",
+            f"/open-apis/drive/v1/files/{quote(file_token, safe='')}/move",
+            token=user_access_token,
+            json_body={"type": "file", "folder_token": folder_token},
+        )
+        return payload.get("data") or {}
 
     def delete_file(self, user_access_token: str, file_token: str) -> None:
         self._request(

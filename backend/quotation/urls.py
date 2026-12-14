@@ -64,6 +64,7 @@ from quotation.views.notes import (
     QuotationNoteListCreateView,
 )
 from quotation.views.quotations import (
+    QuotationArchiveCheckView,
     QuotationDetailView,
     QuotationFormContextView,
     QuotationGenerateView,
@@ -142,6 +143,10 @@ urlpatterns = [
     path(
         "quotations/<str:quotation_id>/notes/<str:note_id>",
         QuotationNoteDetailView.as_view(),
+    ),
+    path(
+        "quotations/<str:quotation_id>/feishu-archive",
+        QuotationArchiveCheckView.as_view(),
     ),
     path(
         "quotations/<str:quotation_id>/generate",

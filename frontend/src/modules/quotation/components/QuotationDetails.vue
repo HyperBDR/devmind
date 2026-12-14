@@ -14,9 +14,9 @@ import {
   Settings,
   XCircle,
 } from 'lucide-vue-next'
-import type { Quotation, QuoteStatus, QuoteVersion } from '../types'
+import type { ArchiveRemoteStatus, Quotation, QuoteStatus, QuoteVersion } from '../types'
 import { listAuditEvents, type AuditEvent } from '../api/audit'
-import { getQuotationVersion } from '../api/quotations'
+import { checkQuotationArchive, getQuotationVersion } from '../api/quotations'
 import {
   exportQuotationFile,
   quotationPdfExportError,
@@ -47,9 +47,28 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   back: []
+  archiveChecked: [id: string, status: ArchiveRemoteStatus]
   updateQuoteStatus: [id: string, updatedFields: Partial<Quotation>, notes?: string]
   editQuote: [id: string]
 }>()
+
+const archiveStatus = ref<ArchiveRemoteStatus | null>(null)
+watch(() => props.quote.id, async (id, _, onCleanup) => {
+  let active = true
+  onCleanup(() => { active = false })
+  archiveStatus.value = null
+  if (props.quote.status === 'Draft' || props.quote.sourceType === 'document_import') return
+  try {
+    const { remote_status } = await checkQuotationArchive(id)
+    if (!active) return
+    archiveStatus.value = remote_status
+    if (remote_status) emit('archiveChecked', id, remote_status)
+  } catch {
+    if (active && props.quote.feishuArchive?.status === 'completed') {
+      archiveStatus.value = 'unknown'
+    }
+  }
+}, { immediate: true })
 
 const selectedVersionForModal = ref<QuoteVersion | null>(null)
 const activityEvents = ref<AuditEvent[]>([])
@@ -178,6 +197,10 @@ const snapshotQuote = computed((): Quotation | null => {
     subtotalBeforeVat: ver.subtotalBeforeVat,
     taxLabel: ver.taxLabel || props.quote.taxLabel,
     vatRate: ver.vatRate,
+    inputDecimals: ver.inputDecimals,
+    customTotalLabel: ver.customTotalLabel,
+    customTotalAmount: ver.customTotalAmount,
+    customTotalCurrency: ver.customTotalCurrency,
     hideZeroVatSubtotal: ver.hideZeroVatSubtotal,
     vatAmount: ver.vatAmount,
     deductionAmount: ver.deductionAmount,
@@ -418,6 +441,9 @@ function setStatus(status: QuoteStatus) {
           </h1>
           <p class="mt-1 text-sm text-dm-text-tertiary">
             {{ t('quotation.pages.details.headerSubtitle') }}
+          </p>
+          <p v-if="archiveStatus" class="mt-1 text-sm text-dm-text-secondary" role="status">
+            {{ t(`quotation.common.feishuArchiveRemote.${archiveStatus}`) }}
           </p>
         </div>
 

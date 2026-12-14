@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatEnteredDecimal } from "../utils/enteredDecimals"
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Quotation } from '../types'
 import { fetchQuotationPdfPreview } from '../api/exports'
@@ -529,7 +530,7 @@ const moneyTotalCellClass =
             :colspan="totalsLabelSpan"
             class="whitespace-normal break-words border border-slate-300 px-1.5 py-1 text-right font-semibold leading-tight align-middle"
           >
-            {{ model.taxLabel }} Amount ({{ model.vatRate }}%):
+            {{ model.taxLabel }} Amount ({{ model.inputDecimals?.vat_rate || model.vatRate }}%):
           </td>
           <td :class="moneyTotalCellClass">
             {{ money(model.vatAmount) }}
@@ -544,7 +545,7 @@ const moneyTotalCellClass =
             {{ t('quotation.pages.create.deductionAmount') }}:
           </td>
           <td :class="moneyTotalCellClass">
-            {{ money(model.deductionAmount) }}
+            {{ model.inputDecimals?.deduction_amount ? formatEnteredDecimal(model.inputDecimals.deduction_amount) : money(model.deductionAmount) }}
           </td>
         </tr>
         <tr v-if="model.customTotalLabel?.trim() || model.customTotalAmount">
@@ -561,7 +562,7 @@ const moneyTotalCellClass =
           </td>
           <td class="whitespace-nowrap border border-slate-300 px-1.5 py-1 text-right font-semibold tabular-nums align-middle">
             {{
-              customMoney(model.customTotalAmount || 0) || '\u00a0'
+              (model.inputDecimals?.custom_total_amount ? formatEnteredDecimal(model.inputDecimals.custom_total_amount) : customMoney(model.customTotalAmount || 0)) || '\u00a0'
             }}
           </td>
         </tr>
