@@ -174,6 +174,8 @@ class RequestsSerializer(PageSerializer):
 
 PAYLOADS = {
     "dashboard": StrictSerializer,
+    "dashboard_core": StrictSerializer,
+    "dashboard_comparison": StrictSerializer,
     "schema": SchemaSerializer,
     "analysis": AnalysisSerializer,
     "trend": TrendSerializer,

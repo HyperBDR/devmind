@@ -203,7 +203,7 @@ test('local native mode remembers one connection per signed-in user', async () =
   assert.deepEqual(requested, ['native-2', 'native-1'])
 })
 
-test('switching back displays an account-isolated dashboard while revalidating', async () => {
+test('switching back waits for reauthorization before showing cached data', async () => {
   const late = deferred()
   let reads = 0
   const api = {
@@ -231,7 +231,7 @@ test('switching back displays an account-isolated dashboard while revalidating',
   await c.load()
   await c.selectConnection('native-2')
   const pending = c.selectConnection('native-1')
-  assert.equal(c.snapshot().dashboard.dataVersion, 'version-native-1')
+  assert.equal(c.snapshot().dashboard, null)
   assert.equal(c.snapshot().loading, true)
   c.reset('user:2')
   assert.equal(c.snapshot().dashboard, null)

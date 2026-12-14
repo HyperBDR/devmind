@@ -190,14 +190,14 @@
             </div>
           </div>
           <div
-            v-if="state.run && !readOnly"
+            v-if="state.syncing || (state.run && !readOnly)"
             class="callout"
             role="status"
             aria-live="polite"
           >
-            <b>{{ t(`agione.status.${state.run.status}`) }}</b>
-            <p>
-              {{ state.run.phase }} ·
+            <b>{{ t(`agione.status.${state.run?.status || 'queued'}`) }}</b>
+            <p v-if="state.run && state.run.status !== 'queued'">
+              {{ t(`agione.syncPhase.${state.run.phase}`) }} ·
               {{ formatNumber(state.run.processedCount) }} /
               {{
                 state.run.totalCount == null
@@ -504,7 +504,7 @@
             </div>
             <div v-if="readOnly && work.error" class="callout" role="alert">
               <p>{{ t(work.error.includes('(DATA_VERSION_EXPIRED)') ? 'agione.errors.snapshotExpired' : work.error.includes('(SNAPSHOT_DIRECTORY_CHANGED)') ? 'agione.errors.snapshotDirectoryChanged' : work.error.includes('(QUERY_IN_PROGRESS)') ? 'agione.errors.queryBusy' : 'agione.errors.networkError') }}</p>
-              <button @click="work.error.includes('(DATA_VERSION_EXPIRED)') ? controller.loadWindow(state.startDate, state.endDate) : workspace.load()">{{ t('agione.retryPage') }}</button>
+              <button @click="work.error.includes('(DATA_VERSION_EXPIRED)') ? controller.loadWindow(state.startDate, state.endDate) : work.dataVersion ? workspace.load() : controller.refresh()">{{ t('agione.retryPage') }}</button>
             </div>
             <div v-if="readOnly && work.loading" class="loading" role="status">
               {{ t('agione.workspaceLoading') }}
@@ -549,7 +549,7 @@
                   workspace.openGroupDrawer(item.row, item.customerId, item.origin)
               "
             />
-            <FocusWorkspace v-if="readOnly && work.view === 'focus' && !work.loading && !work.error && work.dashboard" :state="work" :previous-loading="state.previousLoading || previousChecking || previousAfterCurrent" @customer="openWorkspaceCustomer" @requests="id=>workspace.openRequests({},1,id)" @analyze-model="analyzeModel" @clear="clearScope" @diagnosis="diagnosis=$event" @view="navigateWorkspace" @previous="retryPreviousComparison" />
+            <FocusWorkspace v-if="readOnly && work.view === 'focus' && !work.loading && !work.error && work.dashboard" :state="work" :previous-loading="state.previousLoading || previousChecking || previousAfterCurrent || work.dashboard.comparison?.state === 'PENDING'" @customer="openWorkspaceCustomer" @requests="id=>workspace.openRequests({},1,id)" @analyze-model="analyzeModel" @clear="clearScope" @diagnosis="diagnosis=$event" @view="navigateWorkspace" @previous="retryPreviousComparison" />
             </div>
             <template
               v-if="
@@ -1225,6 +1225,7 @@ const workspace = createAgioneWorkspaceController(agioneOpsApi, (next) => {
 })
 const work = ref(workspace.snapshot())
 const classificationOpen = ref(false)
+watch(classificationOpen, open => workspace.setFinanceVisible(!open))
 const workspaceTitle = computed(
   () =>
     classificationOpen.value ? t('agione.tenant.title') :
@@ -1425,7 +1426,8 @@ async function retryPreviousComparison() {
   }
 }
 watch(() => state.value.syncing, (syncing, before) => {
-  if (before && !syncing && !state.value.previousLoading && !state.value.error && work.value.connectionId)
+  if (!work.value.progressive && before && !syncing &&
+      !state.value.previousLoading && !state.value.error && work.value.connectionId)
     void workspace.load()
 })
 watch(() => [state.value.syncing, state.value.loading], ([syncing, loading]) => {
@@ -1435,7 +1437,8 @@ watch(() => [state.value.syncing, state.value.loading], ([syncing, loading]) => 
     void retryPreviousComparison()
 })
 watch(() => state.value.previousLoading, (loading, before) => {
-  if (before && !loading && !state.value.error && work.value.connectionId)
+  if (!work.value.progressive && before && !loading &&
+      !state.value.error && work.value.connectionId)
     void workspace.reload()
 }, { flush: 'sync' })
 watch(() => state.value.connectionId, () => { pendingRange.value = null })

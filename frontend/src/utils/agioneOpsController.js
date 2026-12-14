@@ -164,6 +164,7 @@ export function createAgioneController(api, onChange = () => {}, options = {}) {
   let disposed = false
   let previousRun = false
   let restoredCustom = false
+  let dashboardRequest = null
   const dashboardCache = new Map()
 
   function publish(patch) {
@@ -179,10 +180,16 @@ export function createAgioneController(api, onChange = () => {}, options = {}) {
     timer = null
   }
 
+  function cancelRefresh() {
+    dashboardRequest?.abort?.abort()
+    dashboardRequest = null
+  }
+
   function reset(sessionKey = '') {
     revision += 1
     queryRevision += 1
     stopPolling()
+    cancelRefresh()
     dashboardCache.clear()
     session = sessionKey
     state = initial(now())
@@ -202,7 +209,20 @@ export function createAgioneController(api, onChange = () => {}, options = {}) {
     if (!disposed) onChange(state)
   }
 
-  async function refresh(dataVersion) {
+  function refresh(dataVersion) {
+    if (!session || !state.connectionId || disposed) return
+    const key = JSON.stringify([revision, dataVersion, state.startDate, state.endDate])
+    if (dashboardRequest?.key === key) return dashboardRequest.promise
+    cancelRefresh()
+    const entry = { key, abort: new AbortController() }
+    dashboardRequest = entry
+    entry.promise = readDashboard(dataVersion, entry.abort.signal).finally(() => {
+      if (dashboardRequest === entry) dashboardRequest = null
+    })
+    return entry.promise
+  }
+
+  async function readDashboard(dataVersion, signal) {
     if (!session || !state.connectionId || disposed) return
     const version = revision
     const query = ++queryRevision
@@ -211,7 +231,7 @@ export function createAgioneController(api, onChange = () => {}, options = {}) {
     try {
       if (localNative && state.sourceKind === 'native') {
         const data = unwrap(await api.dashboard(id, dataVersion,
-          syncWindow(state.startDate, state.endDate, now())))
+          syncWindow(state.startDate, state.endDate, now()), { core: true, signal }))
         if (!current(version) || query !== queryRevision) return
         if (!['ready', 'not_collected'].includes(data?.state))
           throw new Error('invalidResponse')
@@ -221,8 +241,10 @@ export function createAgioneController(api, onChange = () => {}, options = {}) {
         )) throw new Error('invalidResponse')
         if (data.window) snapshotWindowDates(data)
         const missing = data.state === 'not_collected' || data.coverage?.partial === true
-        publish({ dashboard: data.state === 'not_collected' && state.dashboard?.state === 'ready'
-          ? state.dashboard : data, windowMissing: missing,
+        const old = state.dashboard
+        const retain = data.state === 'not_collected' && old?.state === 'ready' &&
+          (!old.authorizationScope || old.authorizationScope === data.authorizationScope)
+        publish({ dashboard: retain ? old : data, windowMissing: missing,
           loading: false, run: null, syncing: false })
         if (data.state === 'ready')
           dashboardCache.set(`${session}:${id}`, data)
@@ -310,13 +332,15 @@ export function createAgioneController(api, onChange = () => {}, options = {}) {
     revision += 1
     queryRevision += 1
     stopPolling()
+    cancelRefresh()
     const selected = state.connections.find((connection) => connection.id === id)
     const isNative = selected.sourceKind === 'native'
     const isLive = isNative && !localNative
     const readOnly = isNative || selected.sourceKind === 'demo_snapshot'
     const configured = isNative ? selected.readyForLive !== false &&
       selected.hasCredentials !== false : true
-    const cached = dashboardCache.get(`${session}:${id}`) || null
+    const cached = !isNative || id === state.connectionId
+      ? dashboardCache.get(`${session}:${id}`) || null : null
     publish({
       connectionId: id,
       sourceKind: selected.sourceKind || '',
@@ -352,6 +376,7 @@ export function createAgioneController(api, onChange = () => {}, options = {}) {
     const loadSession = session
     queryRevision += 1
     stopPolling()
+    cancelRefresh()
     publish({
       connections: [],
       connectionId: '',
@@ -453,6 +478,7 @@ export function createAgioneController(api, onChange = () => {}, options = {}) {
     revision += 1
     queryRevision += 1
     stopPolling()
+    cancelRefresh()
     publish({
       startDate,
       endDate,
@@ -483,11 +509,11 @@ export function createAgioneController(api, onChange = () => {}, options = {}) {
     }
     publish({ run: data })
     if (data.status === 'succeeded') {
-      publish({ syncing: false })
       if (!data.dataVersion) throw new Error('invalidResponse')
       await refresh(previousRun ? undefined : data.dataVersion)
+      if (!polling(version, poll)) return true
       previousRun = false
-      publish({ previousLoading: false })
+      publish({ previousLoading: false, syncing: false })
       return true
     }
     if (TERMINAL.has(data.status)) {
@@ -524,6 +550,7 @@ export function createAgioneController(api, onChange = () => {}, options = {}) {
       if (!polling(version, poll)) return
       stopPolling()
       const failure = safeError(error)
+      if (failure.error === 'accessDenied') dashboardCache.delete(`${session}:${id}`)
       publish({
         syncing: false, previousLoading: false,
         ...failure,
@@ -571,7 +598,8 @@ export function createAgioneController(api, onChange = () => {}, options = {}) {
       const activeRun = error?.response?.status === 409
         ? error.response.data?.data
         : null
-      if (!previousRun && activeRun?.runId && ACTIVE.has(activeRun.status)) {
+      if (!(localNative && state.sourceKind === 'native') &&
+          !previousRun && activeRun?.runId && ACTIVE.has(activeRun.status)) {
         publish({ run: activeRun, syncing: true, error: '', errorCode: '' })
         timer = schedule(
           () => pollRun(id, activeRun.runId, version, poll),
@@ -580,6 +608,7 @@ export function createAgioneController(api, onChange = () => {}, options = {}) {
         return
       }
       const failure = safeError(error)
+      if (failure.error === 'accessDenied') dashboardCache.delete(`${session}:${id}`)
       publish({
         syncing: false, previousLoading: false,
         ...failure,
@@ -613,7 +642,8 @@ export function createAgioneController(api, onChange = () => {}, options = {}) {
   }
 
   function resume() {
-    if (state.readOnly) return refresh()
+    if (state.readOnly && !(localNative && state.sourceKind === 'native'))
+      return refresh()
     if (!session || !state.run || !ACTIVE.has(state.run.status)) return
     stopPolling()
     publish({ syncing: true, error: '', errorCode: '' })

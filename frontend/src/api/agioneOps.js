@@ -57,13 +57,20 @@ export const agioneOpsApi = {
   refreshFinance(id) {
     return apiClient.post(`${connectionPath(id)}/finance/refresh/`, {})
   },
+  financeStatus(id, config = {}) {
+    return apiClient.get(`${connectionPath(id)}/finance/status/`, config)
+  },
   liveQuery(id, body, config = {}) {
     return apiClient.post(`${connectionPath(id)}/live/query/`, body, config)
   },
-  dashboard(id, dataVersion, window) {
+  dashboard(id, dataVersion, window, { core = false, signal } = {}) {
     return apiClient.post(
       `${connectionPath(id)}/dashboard/query/`,
-      dataVersion ? { dataVersion } : window ? { window } : {}
+      {
+        ...(dataVersion ? { dataVersion } : {}),
+        ...(window && (core || !dataVersion) ? { window } : {})
+      },
+      { signal, ...(core ? { params: { core: 1 } } : {}) }
     )
   },
   snapshotQuery(id, body, config = {}) {

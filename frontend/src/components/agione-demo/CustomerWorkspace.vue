@@ -1,4 +1,14 @@
-<template><p v-if="state.financeRefreshError" role="alert">{{ state.financeRefreshError }}</p><div ref="host" data-testid="agione-customers" @click="click" @change="change" @keydown="keyboard"></div><dialog ref="rechargeDialog" aria-labelledby="recharge-title"><h2 id="recharge-title">{{ locale.startsWith('en') ? 'Recharge records' : '充值记录' }}</h2><div v-html="rechargeHtml"></div><button type="button" @click="rechargeDialog?.close()">{{ locale.startsWith('en') ? 'Close' : '关闭' }}</button></dialog></template>
+<template>
+  <p v-if="state.financeRefreshError || financeFailure" role="alert">
+    {{ state.financeRefreshError || financeFailure }}
+  </p>
+  <div ref="host" data-testid="agione-customers" @click="click" @change="change" @keydown="keyboard"></div>
+  <dialog ref="rechargeDialog" aria-labelledby="recharge-title">
+    <h2 id="recharge-title">{{ locale.startsWith('en') ? 'Recharge records' : '充值记录' }}</h2>
+    <div v-html="rechargeHtml"></div>
+    <button type="button" @click="rechargeDialog?.close()">{{ locale.startsWith('en') ? 'Close' : '关闭' }}</button>
+  </dialog>
+</template>
 <script setup>
 import { computed, ref, watch } from 'vue'
 import DOMPurify from 'dompurify'
@@ -8,11 +18,23 @@ import { renderOriginalWorkspace } from './original-workspace-renderers.mjs'
 import { updateWorkspaceDom } from './workspace-dom.js'
 import { rechargeRecords } from './profile-header.mjs'
 import { localizeWorkspaceHtml } from '@/utils/agioneWorkspaceLocale'
-const { locale } = useI18n({ useScope: 'global' })
+const { locale, t } = useI18n({ useScope: 'global' })
 const props = defineProps({ state: { type: Object, required: true }, financeRefreshDisabled: Boolean })
 const emit = defineEmits(['change', 'select', 'requests', 'drill', 'clear', 'analyze-model', 'refresh-finance'])
 const host = ref(null)
 const rechargeDialog = ref(null)
+const financeFailure = computed(() => {
+  const finance = props.state.finance
+  if (finance?.refreshState !== 'failed') return ''
+  const code = /^[A-Z_0-9]{1,80}$/.test(finance.refreshError || '')
+    ? ` (${finance.refreshError})` : ''
+  const last = Date.parse(finance.fetchedAt)
+  const collected = Number.isFinite(last) ? new Intl.DateTimeFormat(locale.value, {
+    timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'short'
+  }).format(last) : null
+  return `${t('agione.financeRefreshFailed')}${code}${collected
+    ? ` · ${t('agione.lastFinanceCollection', { time: collected })}` : ''}`
+})
 const rechargeHtml = computed(() => DOMPurify.sanitize(localizeWorkspaceHtml(rechargeRecords(originalWorkspaceState(props.state).profile), locale.value)))
 const controls = ref({ field:'totalTokens',grain:'',compare:false,allModels:false })
 watch(()=>props.state.selectedCustomerId,()=>{rechargeDialog.value?.close();controls.value={field:'totalTokens',grain:'',compare:false,allModels:false}})

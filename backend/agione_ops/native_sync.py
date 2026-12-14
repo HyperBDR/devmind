@@ -5,10 +5,11 @@ import json
 import logging
 import math
 import re
+import sys
 import time
 from bisect import bisect_left
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import timedelta
 from itertools import islice
 from threading import Lock
@@ -61,6 +62,28 @@ FINANCE_FIELDS = frozenset({
     "reason", "customerFinance", "classificationVersion",
     "balanceSnapshotOnly",
 })
+
+
+@contextmanager
+def _timed(timings, stage):
+    if timings is None:
+        yield
+        return
+    started = perf_counter()
+    try:
+        yield
+    finally:
+        timings[stage] = timings.get(stage, 0) + (perf_counter() - started)
+
+
+def _worker_peak_rss_kib():
+    """Report the process high-water mark, not an isolated attempt peak."""
+    try:
+        from resource import RUSAGE_SELF, getrusage
+    except ImportError:
+        return None
+    peak = getrusage(RUSAGE_SELF).ru_maxrss
+    return peak // 1024 if sys.platform == "darwin" else peak
 
 
 def digest(data):
@@ -411,8 +434,9 @@ def _owned_run(run):
         yield
 
 
-def _prepare(run, connection, client, checkpoint):
+def _prepare(run, connection, client, checkpoint, read_page=None):
     """Persist directory/model versions before starting call-log shards."""
+    get = read_page or client.get
     with _owned_run(run):
         state, _ = NativeSyncState.objects.get_or_create(run=run)
     if not state.directory_complete:
@@ -425,7 +449,7 @@ def _prepare(run, connection, client, checkpoint):
         directory, seen, total = {}, set(), None
         for page in range(1, 101):
             checkpoint("directory")
-            raw = client.get(path, {
+            raw = get(path, {
                 **({"identityCode": "EU"} if operator else {}),
                 "pageIndex": page, "pageSize": 50,
             })
@@ -467,7 +491,7 @@ def _prepare(run, connection, client, checkpoint):
             cid = entity(connection.expected_tenant_id)
             directory.setdefault(cid, {"name": cid, "organizationName": None})
         checkpoint("models")
-        raw_models = client.get("/xapi/observability/models/options")
+        raw_models = get("/xapi/observability/models/options")
         checkpoint("models")
         if not isinstance(raw_models, list) or len(raw_models) > 10000:
             raise AgioneOpsError("SOURCE_SHAPE_CHANGED")
@@ -504,10 +528,11 @@ def _prepare(run, connection, client, checkpoint):
 
 
 
-def _seed_timed_out(run, state, checkpoint):
+def _seed_timed_out(run, state, checkpoint, timings=None):
     """Resume fully staged slices from an earlier timed-out collection."""
     if run.attempt != 1 and run.native_shards.filter(status="succeeded").exists():
-        return
+        return 0
+    reused = 0
     previous = SyncRun.objects.filter(
         connection_id=run.connection_id,
         config_version=run.config_version,
@@ -518,8 +543,10 @@ def _seed_timed_out(run, state, checkpoint):
         status__in=("failed", "interrupted"),
         error_code__in=("NATIVE_SYNC_DEADLINE", "SYNC_FAILED", "LEASE_EXPIRED"),
         native_state__directory_complete=True,
-    ).exclude(pk=run.pk).select_related("native_state").order_by("-created_at")
-    for old in previous:
+    ).exclude(pk=run.pk).select_related("native_state").only(
+        "pk", "native_state__directory",
+    ).order_by("-created_at")
+    for old in previous.iterator(chunk_size=8):
         if set(old.native_state.directory) != set(state.directory):
             continue
         for shard in run.native_shards.filter(status="pending"):
@@ -541,13 +568,20 @@ def _seed_timed_out(run, state, checkpoint):
             ):
                 continue
             checkpoint("incremental")
-            _stage(run, shard, [record.data for record in records], 0,
-                   source.excluded_count, checkpoint)
+            reused += _stage(
+                run, shard, (record.data for record in records), 0,
+                source.excluded_count, checkpoint, timings,
+            )
+    return reused
 
-def _seed_incremental(run, state, checkpoint):
+
+def _seed_incremental(run, state, checkpoint, timings=None):
     """Reuse only old fully covered shards; overlap is freshly re-collected."""
+    from agione_ops.snapshot_chunks import snapshot_rows
+    from agione_ops.snapshot_queries import protect_native_snapshots
+
     if run.attempt != 1 and run.native_shards.filter(status="succeeded").exists():
-        return
+        return 0
     snapshots = NativePublishedSnapshot.objects.filter(
         version__connection_id=run.connection_id,
         version__run__config_version=run.config_version,
@@ -555,13 +589,10 @@ def _seed_incremental(run, state, checkpoint):
         version__window_start__lt=run.window_end,
         version__window_end__gt=run.window_start,
         version__run__status="succeeded",
-    ).annotate(
-        reuse_directory=KeyTransform("customers", "data"),
     ).select_related("version").only(
         "version_id", "content_digest", "version__coverage",
         "version__window_start", "version__window_end",
-        "version__published_at",
-    ).order_by("-version__published_at")
+    ).order_by("-version__published_at", "-pk")
     overlap = _setting(
         "AGIONE_OPS_NATIVE_OVERLAP_SECONDS", 3600, 3600, 2678400,
     )
@@ -586,67 +617,91 @@ def _seed_incremental(run, state, checkpoint):
             NativeSyncShard.objects.filter(pk=crossing.pk).update(
                 status="split", error_code="INCREMENTAL_CUTOFF",
             )
-    cached_id, times, indexed = None, [], []
+    pending = {
+        shard.pk: shard for shard in run.native_shards.filter(
+            status="pending", window_end__lte=cutoff,
+        )
+    }
+    if not pending:
+        return 0
     directory_ids = set(state.directory)
-    for shard in run.native_shards.filter(status="pending").iterator():
-        checkpoint("incremental")
-        previous = None
-        candidates = snapshots.filter(
-            version__window_start__lte=shard.window_start,
-            version__window_end__gte=shard.window_end,
-        ) if shard.window_end <= cutoff else snapshots.none()
-        for item in candidates.iterator(chunk_size=8):
+    reused = 0
+    with closing(snapshots.iterator(chunk_size=8)) as candidates:
+        for previous in candidates:
             checkpoint("incremental")
-            if (
-                item.version.coverage.get("pagingComplete")
-                and not item.version.coverage.get("partial")
-                and isinstance(item.reuse_directory, dict)
-                and set(item.reuse_directory) == directory_ids
-            ):
-                previous = item
-                break
-        if previous is None:
-            continue
-        if previous.pk != cached_id and "chunkDigests" in previous.data:
-            from agione_ops.snapshot_chunks import snapshot_rows
-
-            selected = (
-                row for row in snapshot_rows(
-                    previous, shard.window_start, shard.window_end,
-                )
-                if shard.window_start <= parse_time(row["occurred_at"])
-                < shard.window_end and row["customer_id"] in directory_ids
+            version = previous.version
+            coverage = version.coverage
+            if not coverage.get("pagingComplete") or coverage.get("partial"):
+                continue
+            matching = [
+                shard for shard in pending.values()
+                if version.window_start <= shard.window_start
+                and shard.window_end <= version.window_end
+            ]
+            if not matching:
+                continue
+            directory = (
+                NativePublishedSnapshot.objects.filter(pk=previous.pk)
+                .annotate(reuse_directory=KeyTransform("customers", "data"))
+                .values_list("reuse_directory", flat=True).first()
             )
-            _stage(run, shard, selected, 0, 0, checkpoint)
-            continue
-        if previous.pk != cached_id:
-            # Release the old row graph before loading a different snapshot.
-            cached_id, times, indexed = None, [], []
-            checkpoint("incremental")
+            if (
+                not isinstance(directory, dict)
+                or set(directory) != directory_ids
+            ):
+                continue
+            try:
+                with transaction.atomic():
+                    protect_native_snapshots({str(previous.pk)})
+            except AgioneOpsError as error:
+                if error.code != "DATA_VERSION_EXPIRED":
+                    raise
+                continue
+
             data = previous.data
             validate_snapshot_data(data, previous.content_digest)
-            checkpoint("incremental")
-            indexed = sorted(
-                ((parse_time(row["occurred_at"]), row)
-                 for row in data["rows"]),
-                key=lambda item: item[0],
-            )
-            times = [item[0] for item in indexed]
-            cached_id = previous.pk
-            del data
-        # Keep only the selected row index, not the model's full JSON payload.
-        del previous, item
-        checkpoint("incremental")
-        first = bisect_left(times, shard.window_start)
-        last = bisect_left(times, shard.window_end)
-        rows = [row for _, row in indexed[first:last]
-                if row["customer_id"] in directory_ids]
-        _stage(run, shard, rows, 0, 0, checkpoint)
-        del rows
+            chunked = "chunkDigests" in data
+            if not chunked:
+                indexed = sorted(
+                    ((parse_time(row["occurred_at"]), row)
+                     for row in data["rows"]),
+                    key=lambda item: item[0],
+                )
+                times = [item[0] for item in indexed]
+            for shard in matching:
+                checkpoint("incremental")
+                if chunked:
+                    selected = (
+                        row for row in snapshot_rows(
+                            previous, shard.window_start, shard.window_end,
+                        )
+                        if shard.window_start <= parse_time(row["occurred_at"])
+                        < shard.window_end
+                        and row["customer_id"] in directory_ids
+                    )
+                else:
+                    first = bisect_left(times, shard.window_start)
+                    last = bisect_left(times, shard.window_end)
+                    selected = (
+                        row for _, row in indexed[first:last]
+                        if row["customer_id"] in directory_ids
+                    )
+                reused += _stage(
+                    run, shard, selected, 0, 0, checkpoint, timings,
+                )
+                del pending[shard.pk]
+            if not pending:
+                break
+            if not chunked:
+                del indexed, times
+            # Keep at most one historical payload in memory.
+            del data, previous, selected
+    return reused
 
 
-def _read_shard(client, shard, workers, checkpoint):
+def _read_shard(client, shard, workers, checkpoint, read_page=None):
     """Fetch bounded page batches with one shared thread-safe HTTP/token pool."""
+    get = read_page or client.get
     size = 200
     limit = _setting("AGIONE_OPS_NATIVE_SHARD_MAX_PAGES", 8, 1, 100)
     zone = ZoneInfo("Asia/Shanghai")
@@ -668,7 +723,7 @@ def _read_shard(client, shard, workers, checkpoint):
     }
     path = "/xapi/observability/call-logs"
     checkpoint("calls")
-    first = client.get(path, {**params, "current": 1})
+    first = get(path, {**params, "current": 1})
     checkpoint("calls")
 
     def validate(raw, expected=None):
@@ -696,7 +751,7 @@ def _read_shard(client, shard, workers, checkpoint):
             checkpoint("calls")
             while next_page <= pages and len(pending) < workers:
                 future = executor.submit(
-                    client.get, path, {**params, "current": next_page},
+                    get, path, {**params, "current": next_page},
                 )
                 pending[future] = next_page
                 next_page += 1
@@ -728,12 +783,12 @@ def _read_shard(client, shard, workers, checkpoint):
     return all_rows, pages
 
 
-def _stage(run, shard, rows, pages, excluded, checkpoint):
+def _stage(run, shard, rows, pages, excluded, checkpoint, timings=None):
     """Commit one successful shard and its normalized rows as one unit."""
     from agione_ops.sync import _assert_lease
 
     checkpoint("staging")
-    with transaction.atomic():
+    with _timed(timings, "staging"), transaction.atomic():
         locked = SourceConnection.objects.select_for_update().get(
             pk=run.connection_id,
         )
@@ -763,14 +818,17 @@ def _stage(run, shard, rows, pages, excluded, checkpoint):
             excluded_count=excluded, error_code="",
             completed_at=timezone.now(),
         )
-        state = NativeSyncState.objects.get(run=run)
         watermark = run.window_start
-        for item in run.native_shards.exclude(status="split"):
-            if item.status != "succeeded" or item.window_start > watermark:
+        for status, start, end in run.native_shards.exclude(
+            status="split",
+        ).values_list("status", "window_start", "window_end"):
+            if status != "succeeded" or start > watermark:
                 break
-            watermark = max(watermark, item.window_end)
-        state.watermark = watermark
-        state.save(update_fields=["watermark"])
+            watermark = max(watermark, end)
+        state = NativeSyncState.objects.filter(run=run)
+        if not state.update(watermark=watermark):
+            raise NativeSyncState.DoesNotExist
+    return count
 
 
 def _split(run, shard):
@@ -793,7 +851,7 @@ def _split(run, shard):
         )
 
 
-def _publish(run, connection, state, finance, checkpoint):
+def _publish(run, connection, state, finance, checkpoint, timings=None):
     """No DatasetVersion or snapshot is visible until all shards succeed."""
     from agione_ops.sync import (
         _assert_lease, _project, _release, _update_run,
@@ -801,10 +859,18 @@ def _publish(run, connection, state, finance, checkpoint):
 
     checkpoint("publishing")
     with transaction.atomic():
-        connection = SourceConnection.objects.select_for_update().get(
-            pk=connection.pk,
-        )
-        current = SyncRun.objects.select_for_update().get(pk=run.pk)
+        if timings is not None:
+            commit_started = None
+
+            def record_commit():
+                timings["publish_commit"] = perf_counter() - commit_started
+
+            transaction.on_commit(record_commit)
+        with _timed(timings, "publish_db_locks"):
+            connection = SourceConnection.objects.select_for_update().get(
+                pk=connection.pk,
+            )
+            current = SyncRun.objects.select_for_update().get(pk=run.pk)
         _assert_lease(connection, current, run._token, run._epoch)
         authorize_native_run(current, connection)
         if run.native_shards.exclude(
@@ -852,18 +918,21 @@ def _publish(run, connection, state, finance, checkpoint):
             "comparisonHistoryVerified": False,
             "latencyUnitVerified": False,
         }
-        version = DatasetVersion.objects.create(
-            connection=connection, run=current,
-            window_start=run.window_start, window_end=run.window_end,
-            timezone=run.timezone, coverage=coverage,
-        )
-        if count > BATCH_SIZE:
-            data = write_chunks(version, data, rows)
-        else:
-            data["rows"] = list(rows)
-        NativePublishedSnapshot.objects.create(
-            version=version, data=data, content_digest=digest(data),
-        )
+        with _timed(timings, "publish_build"):
+            version = DatasetVersion.objects.create(
+                connection=connection, run=current,
+                window_start=run.window_start, window_end=run.window_end,
+                timezone=run.timezone, coverage=coverage,
+            )
+            if count > BATCH_SIZE:
+                data = write_chunks(version, data, rows)
+            else:
+                data["rows"] = list(rows)
+            checksum = digest(data)
+        with _timed(timings, "publish_validate"):
+            NativePublishedSnapshot.objects.create(
+                version=version, data=data, content_digest=checksum,
+            )
         authorize_native_run(current, connection)
         _update_run(
             current, status="succeeded", phase="succeeded", error_code="",
@@ -932,6 +1001,7 @@ def _publish(run, connection, state, finance, checkpoint):
                         schedule_finance(run.pk)
             except Exception:
                 logger.exception("Native finance scheduling failed")
+        commit_started = perf_counter()
     _project(run.pk)
     return {"status": "succeeded", "dataVersion": str(version.pk)}
 
@@ -975,7 +1045,12 @@ def execute_native_sync(run_id, *, client_factory=None):
     completed_before = run.native_shards.filter(status="succeeded").count()
     progress_count = _make_progress_counter(run)
 
+    last_phase = "claim"
+    failure_phase = None
+
     def checkpoint(phase):
+        nonlocal last_phase
+        last_phase = phase
         if time.monotonic() >= deadline:
             raise AgioneOpsError("NATIVE_SYNC_DEADLINE", status_code=504)
         _checkpoint(
@@ -985,26 +1060,54 @@ def execute_native_sync(run_id, *, client_factory=None):
 
     client = None
     timings = {}
+    counts = {"upstream_pages": 0, "upstream_requests": 0, "reused_rows": 0,
+              "recollected_rows": 0}
+    io_lock = Lock()
     started = perf_counter()
+    queue_ms = (
+        max(0, round((run.heartbeat_at - run.created_at) / timedelta(milliseconds=1)))
+        if run.attempt == 1
+        else None
+    )
+
+    def read_page(path, *args):
+        at = perf_counter()
+        try:
+            response = client.get(path, *args)
+            with io_lock:
+                counts["upstream_pages"] += path.endswith(
+                    ("call-logs", "-customers"),
+                )
+            return response
+        finally:
+            with io_lock:
+                counts["upstream_requests"] += 1
+                timings["upstream_io_sum"] = (
+                    timings.get("upstream_io_sum", 0) + perf_counter() - at
+                )
+
     try:
         workers = _setting("AGIONE_OPS_NATIVE_CONCURRENCY", 3, 1, 8)
         client = (client_factory or NativeClient)(connection)
         checkpoint("identity")
-        identity = _identity(client, connection, checkpoint)
+        with _timed(timings, "identity"):
+            identity = _identity(client, connection, checkpoint)
         checkpoint("identity")
-        state = _prepare(run, connection, client, checkpoint)
-        timings["prepare_ms"] = round((perf_counter() - started) * 1000)
+        with _timed(timings, "directory_validation"):
+            state = _prepare(run, connection, client, checkpoint, read_page)
         state.role_state = identity.get("role_state", "not_verified")
         if state.role_state not in {"verified", "not_verified"}:
             state.role_state = "not_verified"
         with _owned_run(run):
             state.save(update_fields=["role_state"])
         checkpoint("incremental")
-        _seed_timed_out(run, state, checkpoint)
-        _seed_incremental(run, state, checkpoint)
-        timings["reuse_ms"] = (
-            round((perf_counter() - started) * 1000) - timings["prepare_ms"]
-        )
+        with _timed(timings, "history_reuse"):
+            counts["reused_rows"] += _seed_timed_out(
+                run, state, checkpoint, timings,
+            )
+            counts["reused_rows"] += _seed_incremental(
+                run, state, checkpoint, timings,
+            )
         shard_workers = _setting(
             "AGIONE_OPS_NATIVE_SHARD_CONCURRENCY", 3, 1, 3,
         )
@@ -1023,8 +1126,11 @@ def execute_native_sync(run_id, *, client_factory=None):
                     excluded += 1
                     continue
                 rows.append(row)
-            _stage(run, shard, rows, pages, excluded, checkpoint)
+            counts["recollected_rows"] += _stage(
+                run, shard, rows, pages, excluded, checkpoint, timings,
+            )
 
+        collection_started = perf_counter()
         while True:
             shards = list(run.native_shards.filter(
                 status__in=["pending", "failed", "running"],
@@ -1041,7 +1147,7 @@ def execute_native_sync(run_id, *, client_factory=None):
                 shard = shards[0]
                 try:
                     raw_rows, pages = _read_shard(
-                        client, shard, workers, checkpoint,
+                        client, shard, workers, checkpoint, read_page,
                     )
                     finish_shard(shard, raw_rows, pages)
                 except APIException as error:
@@ -1058,8 +1164,10 @@ def execute_native_sync(run_id, *, client_factory=None):
                 continue
             with ThreadPoolExecutor(max_workers=len(shards)) as executor:
                 pending = {
-                    executor.submit(_read_shard, client, shard, 1,
-                                    fetch_checkpoint): shard
+                    executor.submit(
+                        _read_shard, client, shard, 1, fetch_checkpoint,
+                        read_page,
+                    ): shard
                     for shard in shards
                 }
                 while pending:
@@ -1084,13 +1192,12 @@ def execute_native_sync(run_id, *, client_factory=None):
                                     ),
                                 )
                             raise
+        timings["collection_wall"] = perf_counter() - collection_started
         checkpoint("identity")
-        timings["fetch_ms"] = (
-            round((perf_counter() - started) * 1000) - sum(timings.values())
-        )
-        _identity(client, connection, checkpoint)
+        with _timed(timings, "identity"):
+            _identity(client, connection, checkpoint)
         checkpoint("identity")
-        state.refresh_from_db()
+        state.refresh_from_db(fields=["watermark"])
         checkpoint("finance")
         from agione_ops.native_finance import unavailable_finance
         finance = None
@@ -1113,12 +1220,13 @@ def execute_native_sync(run_id, *, client_factory=None):
         if getattr(settings, "AGIONE_OPS_FINANCE_REFRESH_ON_SYNC", True):
             from agione_ops.native_queries import collect_native_finance
             try:
-                finance = collect_native_finance(
-                    connection,
-                    get_user_model().objects.get(pk=run.initiated_by_id),
-                    client_factory=client_factory,
-                    heartbeat=finance_heartbeat,
-                )
+                with _timed(timings, "inline_finance"):
+                    finance = collect_native_finance(
+                        connection,
+                        get_user_model().objects.get(pk=run.initiated_by_id),
+                        client_factory=client_factory,
+                        heartbeat=finance_heartbeat,
+                    )
             except APIException as error:
                 if getattr(error, "code", "") in {
                     "ACCESS_REVOKED", "CONNECTION_CHANGED",
@@ -1132,9 +1240,21 @@ def execute_native_sync(run_id, *, client_factory=None):
         checkpoint("finance")
         from agione_ops.publication_limits import publication_slot
 
-        with publication_slot(checkpoint):
-            return _publish(run, connection, state, finance, checkpoint)
+        publish_wait_started = perf_counter()
+        try:
+            with publication_slot(checkpoint):
+                timings["publish_slot_wait"] = (
+                    perf_counter() - publish_wait_started
+                )
+                return _publish(
+                    run, connection, state, finance, checkpoint, timings,
+                )
+        finally:
+            timings.setdefault(
+                "publish_slot_wait", perf_counter() - publish_wait_started,
+            )
     except APIException as error:
+        failure_phase = last_phase
         code = getattr(error, "code", "")
         if code == "NATIVE_SYNC_DEADLINE":
             # Resume useful durable work, never loop on a stalled attempt.
@@ -1148,6 +1268,7 @@ def execute_native_sync(run_id, *, client_factory=None):
             run, connection, lease_token, epoch, error,
         )
     except Exception:
+        failure_phase = last_phase
         logger.exception(
             "Unexpected native sync failure run_id=%s",
             run.pk,
@@ -1158,8 +1279,13 @@ def execute_native_sync(run_id, *, client_factory=None):
         )
     finally:
         logger.info(
-            "AGIOne sync timing run=%s stages=%s total_ms=%s",
-            run.pk, timings, round((perf_counter() - started) * 1000),
+            "AGIOne sync timing run=%s attempt=%s queue_ms=%s stages=%s "
+            "counts=%s failed_phase=%s worker_peak_rss_kib=%s total_ms=%s",
+            run.pk, run.attempt, queue_ms,
+            {f"{name}_ms": round(seconds * 1000)
+             for name, seconds in timings.items()},
+            counts, failure_phase, _worker_peak_rss_kib(),
+            round((perf_counter() - started) * 1000),
         )
         if client is not None:
             client.close()

@@ -518,10 +518,9 @@ class LiveAnalytics:
         rows.sort(
             key=lambda x: (x["occurred_at"], x["record_id"]), reverse=True
         )
-        return {
-            **self.page([self.evidence(x) for x in rows]),
-            "summary": summary(rows),
-        }
+        page = self.page(rows)
+        page["items"] = [self.evidence(row) for row in page["items"]]
+        return {**page, "summary": summary(rows)}
 
     def hourly_distribution(self):
         """Aggregate the scoped requests by local time of day."""

@@ -519,6 +519,15 @@ def test_dashboard_directory_conflict(native, part, monkeypatch, settings):
     }
     response = client.post(url, {"window": window}, format="json")
     assert len(native["calls"]) == before
+    if part in {"current", "current_partial"}:
+        core = client.post(url + "?core=1", {"window": window}, format="json")
+        assert core.status_code == 200
+        core_frame = core.json()["data"]
+        assert core_frame["fallbackReason"] == "SNAPSHOT_DIRECTORY_CHANGED"
+        assert core_frame["summary"]["requestCount"] == 4
+        assert core_frame["coverage"]["partial"] is True
+        assert len(core_frame["coverage"]["missingDays"]) == 3
+        assert len(native["calls"]) == before
     if part == "current_partial":
         assert response.status_code == 409
         assert response.json()["data"]["detail"] == "SNAPSHOT_DIRECTORY_CHANGED"
@@ -566,6 +575,333 @@ def test_dashboard_directory_conflict(native, part, monkeypatch, settings):
     native["grant"].save(update_fields=["can_view"])
     denied = client.post(url, {"window": window}, format="json")
     assert denied.status_code == 404
+
+
+def test_dashboard_core_comparison_and_finance_share_a_pinned_scope(
+    native, monkeypatch, settings,
+):
+    from agione_ops import native_snapshot_queries as queries
+    from agione_ops.snapshot_queries import dashboard_frame, query_operation
+
+    settings.AGIONE_OPS_QUERY_CACHE_ENABLED = False
+    start, end = native["start"], native["end"]
+    native["start"], native["end"] = start - (end - start), start
+    native["rows"].append({
+        **native["rows"][0],
+        "id": "4999",
+        "createTime": int((start - timedelta(hours=1)).timestamp() * 1000),
+    })
+    _, prior = collect(native)
+    native["start"], native["end"] = start, end
+    _, current = collect(native)
+    source, user = native["connection"], native["user"]
+    original = queries._rows_in_window
+    rows = Mock(wraps=original)
+    monkeypatch.setattr(queries, "_rows_in_window", rows)
+
+    frame = dashboard_frame(source, user, None, start, end, core_only=True)
+    core = frame["snapshotResponse"]
+    assert core["operation"] == "dashboard_core"
+    assert core["data"]["comparison"]["state"] == "PENDING"
+    assert "finance" not in core["data"]
+    assert frame["summary"]["requestCount"] == 2
+    assert [str(call.args[0].pk) for call in rows.call_args_list] == [
+        current["dataVersion"],
+    ]
+    rows.reset_mock()
+
+    query = {"data_version": frame["dataVersion"], "window": frame["window"]}
+    comparison = query_operation(source, user, {
+        **query, "operation": "dashboard_comparison",
+    })
+    assert comparison["data"]["comparison"]["summary"]["requestCount"] == 1
+    assert [str(call.args[0].pk) for call in rows.call_args_list] == [
+        prior["dataVersion"],
+    ]
+    rows.reset_mock()
+    finance = query_operation(source, user, {**query, "operation": "finance"})
+    rows.assert_not_called()
+    assert finance["snapshotScope"] == comparison["snapshotScope"]
+    assert comparison["snapshotScope"] == core["snapshotScope"]
+    assert finance["authorizationScope"] == frame["authorizationScope"]
+
+    empty_frame = dashboard_frame(
+        source, user, None, start - timedelta(days=30), start - timedelta(days=28),
+        core_only=True,
+    )
+    assert empty_frame["state"] == "not_collected"
+    assert empty_frame["authorizationScope"] == frame["authorizationScope"]
+    native["grant"].can_sync = False
+    native["grant"].save()
+    with pytest.raises(AgioneOpsError, match="SNAPSHOT_EPOCH_CHANGED"):
+        query_operation(source, user, {
+            **query, "operation": "dashboard_comparison",
+        })
+
+
+def test_finance_poll_reads_only_authorized_state(native, settings):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+    from rest_framework.test import APIClient
+
+    from agione_ops.native_sync_models import NativeFinanceProjection
+
+    settings.AGIONE_OPS_FINANCE_REFRESH_ON_SYNC = False
+    operator = SourceConnection.objects.create(
+        name="Operator", platform="pro", principal_kind="operator",
+        source_kind="native", endpoint="https://fake-native.example",
+        expected_tenant_id="101", enabled=True, created_by=native["user"],
+    )
+    grant = ConnectionGrant.objects.create(
+        connection=operator, user=native["user"], can_view=True,
+    )
+    collect(native)
+    source = native["connection"]
+    client = APIClient()
+    client.force_authenticate(native["user"])
+    url = f"/api/v1/agione-ops/connections/{source.pk}/finance/status/"
+    with CaptureQueriesContext(connection) as sql:
+        status = client.get(url)
+    assert status.status_code == 200
+    assert status.json()["data"]["refreshState"] == "queued"
+    for query in sql.captured_queries:
+        assert "native_published_snapshot" not in query["sql"]
+        assert '"devmind_agione_native_finance_projection"."data"' not in (
+            query["sql"]
+        )
+    NativeFinanceProjection.objects.update(
+        updated_at=timezone.now() - timedelta(minutes=21),
+    )
+    expired = client.get(url).json()["data"]
+    assert expired["refreshState"] == "failed"
+    assert expired["refreshError"] == "FINANCE_REFRESH_TIMEOUT"
+    grant.can_view = False
+    grant.save()
+    assert client.get(url).json()["data"]["refreshState"] == "not_collected"
+
+
+def test_native_refresh_reuses_only_same_window_and_access(native):
+    from rest_framework.test import APIClient
+
+    client = APIClient()
+    client.force_authenticate(native["user"])
+    source = native["connection"]
+    url = f"/api/v1/agione-ops/connections/{source.pk}/sync-runs/"
+    window = {"start": native["start"].isoformat(),
+              "endExclusive": native["end"].isoformat()}
+
+    def submit_window(body):
+        return client.post(url, {"window": body}, format="json",
+                           HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()))
+
+    first = submit_window(window)
+    same = submit_window(window)
+    assert first.status_code == 202
+    assert same.status_code == 200
+    assert same.json()["data"]["runId"] == first.json()["data"]["runId"]
+    assert same.json()["data"]["queuedAt"]
+    assert SyncRun.objects.count() == 1
+    another = submit_window({
+        **window, "start": (native["start"] + timedelta(hours=1)).isoformat(),
+    })
+    assert another.status_code == 409
+    assert "runId" not in another.json()["data"]
+
+    other_user = get_user_model().objects.create_user(username="other-refresh")
+    other_user.user_permissions.set(native["user"].user_permissions.all())
+    ConnectionGrant.objects.create(
+        connection=source, user=other_user, can_view=True, can_sync=True,
+    )
+    client.force_authenticate(other_user)
+    forbidden = submit_window(window)
+    assert forbidden.status_code == 409
+    assert forbidden.json()["data"]["errorCode"] == "CONNECTION_BUSY"
+    assert "runId" not in forbidden.json()["data"]
+
+
+def test_manual_refresh_reuses_same_dates_across_seconds(native, monkeypatch):
+    """The same requested dates must keep the first extended cutoff."""
+    from rest_framework.test import APIClient
+
+    from agione_ops.models import NotificationRules
+
+    source = native["connection"]
+    NotificationRules.objects.create(
+        connection=source, user=native["user"], config={"enabled": True},
+    )
+    client = APIClient()
+    client.force_authenticate(native["user"])
+    today = native["end"]
+    window = {
+        "start": native["start"].isoformat(),
+        "endExclusive": today.isoformat(),
+    }
+    results = []
+    for second in (1, 2):
+        now = today + timedelta(hours=1, seconds=second)
+        monkeypatch.setattr(timezone, "now", Mock(return_value=now))
+        results.append(client.post(
+            f"/api/v1/agione-ops/connections/{source.pk}/sync-runs/",
+            {"window": window}, format="json",
+            HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()),
+        ))
+    assert [r.status_code for r in results] == [202, 200]
+    assert SyncRun.objects.get().window_end == today + timedelta(hours=1, seconds=1)
+
+
+def test_queued_refresh_survives_heartbeat_deadline(native):
+    """Reserve the original message until the queue grace period ends."""
+    from agione_ops.sync import recover_expired_run
+
+    run = submit(native)
+    now = timezone.now()
+    SyncRun.objects.filter(pk=run.pk).update(
+        created_at=now - timedelta(seconds=125),
+    )
+    SourceConnection.objects.filter(pk=run.connection_id).update(
+        lease_expires_at=now - timedelta(seconds=5),
+    )
+    assert not recover_expired_run(run.connection_id)
+    same, created = submit_sync(
+        native["connection"], native["user"], native["start"],
+        native["end"], "Asia/Shanghai", str(uuid.uuid4()),
+        reuse_active=True,
+    )
+    assert not created and same.pk == run.pk
+    assert (same.status, same.attempt, same.heartbeat_at) == ("queued", 0, None)
+    assert SyncRun.objects.count() == 1
+    assert collect(native, run)[1]["status"] == "succeeded"
+
+
+def test_abandoned_queue_can_be_replaced_after_grace(native):
+    """Fence a late delivery once a replacement owns the connection."""
+    run = submit(native)
+    now = timezone.now()
+    SyncRun.objects.filter(pk=run.pk).update(
+        created_at=now - timedelta(minutes=6),
+    )
+    SourceConnection.objects.filter(pk=run.connection_id).update(
+        lease_expires_at=now - timedelta(minutes=4),
+    )
+    replacement = submit(native)
+    run.refresh_from_db()
+    assert (run.status, run.error_code) == ("interrupted", "LEASE_EXPIRED")
+    assert replacement.pk != run.pk
+    execute_native_sync(run.pk, client_factory=native["factory"])
+    assert not native["calls"]
+    assert collect(native, replacement)[1]["status"] == "succeeded"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_native_refresh_concurrency_accepts_a_single_run(native, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from django.db import close_old_connections, connection
+
+    if connection.vendor != "postgresql":
+        pytest.skip("Concurrent connection leases require PostgreSQL")
+    # A shared_task proxy can resolve to different apps across threads.
+    # Intercept the task at the dispatch import, before proxy resolution.
+    task = Mock(spec=["apply_async"])
+    monkeypatch.setattr("agione_ops.tasks.run_sync", task)
+    start = Barrier(2, timeout=5)
+
+    def submit_refresh():
+        try:
+            start.wait()
+            return submit_sync(
+                native["connection"], native["user"], native["start"],
+                native["end"], "Asia/Shanghai", str(uuid.uuid4()),
+                reuse_active=True,
+            )
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(submit_refresh) for _ in range(2)]
+        results = [future.result(timeout=10) for future in futures]
+    assert len({run.pk for run, _ in results}) == SyncRun.objects.count() == 1
+    assert sum(created for _, created in results) == 1
+    queued = SyncRun.objects.get()
+    task.apply_async.assert_called_once_with(
+        args=[str(queued.pk)], task_id=queued.celery_id, retry=False,
+    )
+
+
+def test_incremental_projects_a_matching_history_directory_once(
+    native, settings, caplog,
+):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    settings.AGIONE_OPS_NATIVE_OVERLAP_SECONDS = 3600
+    native["end"] += timedelta(days=1)
+    _, full = collect(native)
+    assert full["status"] == "succeeded"
+    caplog.clear()
+    with caplog.at_level("INFO"), CaptureQueriesContext(connection) as sql:
+        _, incremental = collect(native)
+    assert incremental["status"] == "succeeded"
+    projected = [item for item in sql.captured_queries
+                 if '"reuse_directory"' in item["sql"]]
+    assert len(projected) == 1
+    previous, updated = [
+        NativePublishedSnapshot.objects.get(pk=result["dataVersion"])
+        for result in (full, incremental)
+    ]
+    assert previous.data["rows"] == updated.data["rows"]
+    record = next(item for item in caplog.records
+                  if item.msg.startswith("AGIOne sync timing"))
+    _, _, queue_ms, stages, counts, failure, worker_rss, _ = record.args
+    assert queue_ms >= 0 and worker_rss > 0 and failure is None
+    assert counts["reused_rows"] == 2
+    assert {"history_reuse_ms", "upstream_io_sum_ms", "staging_ms",
+            "publish_build_ms", "publish_validate_ms", "publish_slot_wait_ms"
+            } <= stages.keys()
+
+
+def test_composite_snapshot_reads_disjoint_chunk_ranges_once(native):
+    from types import SimpleNamespace
+
+    from django.db import connection, models
+    from django.test.utils import CaptureQueriesContext
+
+    from agione_ops.native_snapshot_queries import _composite_rows
+    from agione_ops.native_sync import digest
+    from agione_ops.native_sync_models import NativeSnapshotChunk
+
+    _, result = collect(native)
+    version = NativePublishedSnapshot.objects.get(pk=result["dataVersion"])
+    sample = version.data["rows"][0]
+    start = native["start"]
+    manifest = {**version.data, "rows": [], "chunkDigests": []}
+    for pos, minute in enumerate((1, 11, 21)):
+        at = (start + timedelta(minutes=minute)).isoformat()
+        batch = [{**sample, "record_id": str(pos + 100), "occurred_at": at}]
+        manifest["chunkDigests"].append([digest(batch), at, at])
+        models.QuerySet(model=NativeSnapshotChunk).bulk_create([
+            NativeSnapshotChunk(
+                version_id=version.pk, position=pos, rows=batch,
+            ),
+        ])
+    snapshot = SimpleNamespace(
+        pk=version.pk, data=manifest, content_digest=digest(manifest),
+    )
+    parts = [
+        {
+            "version": str(snapshot.pk), "digest": snapshot.content_digest,
+            "start": (start + timedelta(minutes=left)).isoformat(),
+            "end": (start + timedelta(minutes=right)).isoformat(),
+        }
+        for left, right in ((0, 2), (2, 4), (20, 22))
+    ]
+    with CaptureQueriesContext(connection) as sql:
+        rows = _composite_rows(parts, snapshot, snapshot.pk)
+    assert [row["record_id"] for row in rows] == ["100", "102"]
+    selects = [item["sql"] for item in sql.captured_queries
+               if "native_snapshot_chunk" in item["sql"]]
+    assert len(selects) == 1 and "IN (0, 2)" in selects[0]
 
 
 def test_daily_finance_projection_passes_snapshot_validation(native):
@@ -699,7 +1035,9 @@ def test_three_daily_shards_are_fetched_concurrently(
 
     settings.AGIONE_OPS_NATIVE_SHARD_CONCURRENCY = 3
     native["end"] += timedelta(days=1)
-    monkeypatch.setattr("agione_ops.native_sync._seed_incremental", Mock())
+    monkeypatch.setattr(
+        "agione_ops.native_sync._seed_incremental", Mock(return_value=0),
+    )
     barrier = Barrier(3, timeout=10)
     native["mutation"] = barrier.wait
     _, result = collect(native)
@@ -1749,9 +2087,6 @@ def test_internal_tenant_excluded_from_analytics_and_directory(native, monkeypat
     excluded = frozenset({"200"})
     monkeypatch.setattr(
         "agione_ops.native_account_scope.INTERNAL_TENANT_IDS", excluded,
-    )
-    monkeypatch.setattr(
-        "agione_ops.native_snapshot_queries.INTERNAL_TENANT_IDS", excluded,
     )
     base = {"data_version": publication["dataVersion"], "payload": {}}
 
