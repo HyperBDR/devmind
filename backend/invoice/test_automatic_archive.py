@@ -63,7 +63,7 @@ class InvoiceAutomaticArchiveTests(TestCase):
         first = InvoiceDocument.objects.get(invoice_id=invoice_id)
         self.assertEqual(issued.data["feishu_archive"]["status"], "queued")
         enqueue.assert_called_once_with(
-            args=[first.id, self.user.pk], queue="quotation_sync",
+            args=[first.id, self.user.pk], queue="document_archive",
         )
 
         with self.captureOnCommitCallbacks(execute=True):
@@ -89,7 +89,7 @@ class InvoiceAutomaticArchiveTests(TestCase):
         self.assertEqual(first.archive_seller, "HK Seller")
         self.assertEqual(new.archive_seller, "MY Seller")
         enqueue.assert_called_with(
-            args=[new.id, self.user.pk], queue="quotation_sync",
+            args=[new.id, self.user.pk], queue="document_archive",
         )
         self.assertEqual(enqueue.call_count, 2)
 
@@ -100,7 +100,7 @@ class InvoiceAutomaticArchiveTests(TestCase):
         doc = Invoice.objects.get(pk=invoice_id).documents.get()
         self.assertEqual(doc.archive_revision_no, 0)
         enqueue.assert_called_once_with(
-            args=[doc.id, self.user.pk], queue="quotation_sync",
+            args=[doc.id, self.user.pk], queue="document_archive",
         )
 
     @override_settings(INVOICE_FEISHU_ISSUERS='{"HK Seller":"hk","MY Seller":"my"}')
@@ -220,7 +220,7 @@ class InvoiceAutomaticArchiveTests(TestCase):
         storage.client.move_file.side_effect = move
 
         def run_queued_archive(*, args, queue):
-            self.assertEqual(queue, "quotation_sync")
+            self.assertEqual(queue, "document_archive")
             archive_invoice_pdf_task.run(*args)
 
         with patch.object(
@@ -315,7 +315,7 @@ class InvoiceAutomaticArchiveTests(TestCase):
             )
         self.assertEqual(retry.status_code, 202, retry.data)
         enqueue.assert_called_with(
-            args=[second.id, self.user.pk], queue="quotation_sync",
+            args=[second.id, self.user.pk], queue="document_archive",
         )
         archive_invoice_pdf_task.run(second.id, self.user.pk)
         archive_invoice_pdf_task.run(first.id, self.user.pk)
@@ -459,7 +459,7 @@ class InvoiceAutomaticArchiveTests(TestCase):
                 )
             self.assertEqual(response.status_code, 202, response.data)
             enqueue.assert_called_once_with(
-                args=[current.id, self.user.pk], queue="quotation_sync",
+                args=[current.id, self.user.pk], queue="document_archive",
             )
             archive_invoice_pdf_task.run(current.id, self.user.pk)
             current.refresh_from_db()

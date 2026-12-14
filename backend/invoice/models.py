@@ -212,7 +212,9 @@ class Invoice(models.Model):
     region = models.CharField(max_length=120, blank=True, default="")
     sales_owner = models.CharField(max_length=255, blank=True, default="")
     tax_label = models.CharField(max_length=120, blank=True, default="")
-    input_decimals = models.JSONField(default=dict, blank=True)
+    input_decimals = models.JSONField(
+        default=dict, db_default={}, blank=True,
+    )
     tax_rate = models.DecimalField(
         max_digits=7,
         decimal_places=4,
@@ -373,7 +375,9 @@ class InvoiceItem(models.Model):
     product_code = models.CharField(max_length=120, blank=True, default="")
     product_name = models.CharField(max_length=255)
     description = models.TextField(blank=True, default="")
-    input_decimals = models.JSONField(default=dict, blank=True)
+    input_decimals = models.JSONField(
+        default=dict, db_default={}, blank=True,
+    )
     quantity = models.DecimalField(
         max_digits=18,
         decimal_places=4,
@@ -477,24 +481,30 @@ class InvoiceDocument(models.Model):
         default="",
     )
     archive_revision_no = models.PositiveIntegerField(null=True, blank=True)
-    archive_seller = models.CharField(max_length=255, blank=True, default="")
-    archive_issuer = models.CharField(max_length=40, blank=True, default="")
+    archive_seller = models.CharField(
+        max_length=255, blank=True, default="", db_default="",
+    )
+    archive_issuer = models.CharField(
+        max_length=40, blank=True, default="", db_default="",
+    )
     archive_connection_id = models.CharField(
-        max_length=36, blank=True, default="",
+        max_length=36, blank=True, default="", db_default="",
     )
     archive_folder_token = models.CharField(
-        max_length=255, blank=True, default="",
+        max_length=255, blank=True, default="", db_default="",
     )
     archive_status = models.CharField(
         max_length=20,
         choices=InvoiceArchiveStatus.choices,
         blank=True,
-        default="",
+        default="", db_default="",
     )
     archive_error_code = models.CharField(
-        max_length=100, blank=True, default="",
+        max_length=100, blank=True, default="", db_default="",
     )
-    archive_error = models.CharField(max_length=500, blank=True, default="")
+    archive_error = models.CharField(
+        max_length=500, blank=True, default="", db_default="",
+    )
     status = models.CharField(
         max_length=20,
         choices=InvoiceDocumentStatus.choices,

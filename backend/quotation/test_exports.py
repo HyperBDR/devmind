@@ -252,7 +252,7 @@ class QuotationExportApiTests(QuotationExportFixture):
                 self.assertEqual(job.quotation_version_no, 1)
                 self.assertEqual(job.requested_by, self.user)
                 enqueue.assert_called_with(
-                    args=[job.id], queue="quotation_render",
+                    args=[job.id], queue="document_archive",
                 )
                 with self.captureOnCommitCallbacks(execute=True):
                     self.client.post(f"{url}/generate", {}, format="json")
@@ -287,7 +287,15 @@ class QuotationExportApiTests(QuotationExportFixture):
             )
         self.assertEqual(response.status_code, 200, response.data)
         job = quote.export_jobs.get(automatic_archive=True)
-        render_quotation_export_task.run(job.id)
+        with patch(
+            "quotation.tasks.sync_document_replica_task.apply_async",
+        ) as dispatch:
+            dispatch.return_value.id = "archive-task"
+            with self.captureOnCommitCallbacks(execute=True):
+                render_quotation_export_task.run(job.id)
+            self.assertEqual(
+                dispatch.call_args.kwargs["queue"], "document_archive",
+            )
         pdf = job.assets.get()
         result = sync_document_replica_task.run(job.id, pdf.id)
         self.assertEqual(result["status"], "completed")

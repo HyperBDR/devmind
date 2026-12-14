@@ -29,7 +29,7 @@ def enqueue_invoice_archive(document_id: str, actor_id: int) -> None:
     """Dispatch a committed PDF without making Feishu part of issuance."""
     try:
         archive_invoice_pdf_task.apply_async(
-            args=[document_id, actor_id], queue="quotation_sync",
+            args=[document_id, actor_id], queue="document_archive",
         )
     except Exception:
         logger.exception(

@@ -535,7 +535,9 @@ class Quotation(TimeStampedModel):
         choices=(("add", "Add"), ("subtract", "Subtract")),
         default="add",
     )
-    input_decimals = models.JSONField(default=dict, blank=True)
+    input_decimals = models.JSONField(
+        default=dict, db_default={}, blank=True,
+    )
     vat_rate = models.DecimalField(max_digits=7, decimal_places=4, default=0)
     hide_zero_vat_subtotal = models.BooleanField(default=False)
     vat_amount = models.DecimalField(
@@ -680,7 +682,9 @@ class QuotationItem(TimeStampedModel):
     currency = models.CharField(max_length=3, default="USD")
     name = models.CharField(max_length=255, blank=True, null=True)
     description = models.TextField(blank=True, null=True)
-    input_decimals = models.JSONField(default=dict, blank=True)
+    input_decimals = models.JSONField(
+        default=dict, db_default={}, blank=True,
+    )
     qty = models.DecimalField(max_digits=20, decimal_places=4, default=0)
     list_price = models.DecimalField(
         max_digits=20, decimal_places=4, default=0
@@ -834,7 +838,7 @@ class ExportJob(TimeStampedModel):
     renderer_version = models.CharField(max_length=80)
     formats = models.JSONField(default=list)
     attachment_selection = models.JSONField(default=list, blank=True)
-    automatic_archive = models.BooleanField(default=False)
+    automatic_archive = models.BooleanField(default=False, db_default=False)
     archive_to_feishu = models.BooleanField(default=False)
     archive_folder_token = models.CharField(
         max_length=255,

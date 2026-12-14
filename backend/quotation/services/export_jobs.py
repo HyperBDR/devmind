@@ -131,13 +131,15 @@ def _idempotency_key(
     return sha256(material.encode("utf-8")).hexdigest()
 
 
-def _enqueue_export(job_id: str) -> None:
+def _enqueue_export(job: ExportJob) -> None:
     from quotation.tasks import render_quotation_export_task
 
+    job_id = job.id
+    queue = "document_archive" if job.automatic_archive else "quotation_render"
     try:
         result = render_quotation_export_task.apply_async(
             args=[job_id],
-            queue="quotation_render",
+            queue=queue,
         )
     except Exception:
         logger.exception(
@@ -283,7 +285,7 @@ def create_export_job(
             job.archive_to_feishu = True
             job.save(update_fields=["archive_to_feishu", "updated_at"])
         if created:
-            transaction.on_commit(lambda: _enqueue_export(job.id))
+            transaction.on_commit(lambda: _enqueue_export(job))
         elif (
             job.status == ExportJobStatus.RENDER_FAILED
             or missing_assets
@@ -304,7 +306,7 @@ def create_export_job(
                     "updated_at",
                 ]
             )
-            transaction.on_commit(lambda: _enqueue_export(job.id))
+            transaction.on_commit(lambda: _enqueue_export(job))
         elif archive_upgraded and job.assets.exists():
             from quotation.services.export_pipeline import (
                 queue_replica_uploads,

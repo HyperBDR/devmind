@@ -10,7 +10,7 @@
 2. `backend-worker` 从 `quotation_render` 队列读取任务，使用 `openpyxl`
    填充命名区域，并在独立 LibreOffice profile 中转换 PDF。
 3. 所有请求格式都成功后，XLSX/PDF 才会保存为独立 `DocumentAsset`。
-4. 启用归档时，数据库提交后再把每个资产投递到 `quotation_sync` 队列。
+4. 手动指定归档时，数据库提交后再把每个资产投递到 `quotation_sync` 队列。
 5. 同步任务通过 `StorageRouter` 解析固定 `StorageMount`，上传飞书并更新
    `DocumentReplica`。上传失败不会重新渲染，也不会删除本地资产。
 
@@ -32,6 +32,10 @@
 报价单首次正式生成时自动创建 PDF 导出任务；Invoice 首次开票或正式修订
 后直接归档已保存的该版 PDF。草稿、预览、下载和迁移都不会触发自动上传。
 报价列表不再提供手动飞书上传按钮；查看、下载和失败重试保留。
+
+发票自动归档、报价单自动归档的渲染和上传都使用 `document_archive` 队列。
+切换版本时旧 Worker 只消费原有队列，新 Worker 启动后接收积压的归档任务。
+自定义 Worker 队列列表也需加入 `document_archive`。
 
 正式 Compose 部署默认在运行时初始化这五个归档挂载，优先复用原有的
 飞书手动上传连接，并保留已有挂载，不覆盖、不补传旧单据。只使用线上已有的
@@ -74,7 +78,7 @@ Invoice 先确认新版文件已上传并登记文件 ID，再移动该单据有
 统一的 Backend Worker 使用 Docker target `backend-render`，其中包含
 Excel/PDF 解析依赖、LibreOffice Calc、Noto CJK 和 Liberation 字体，并
 同时消费 `backend`、`quotation_sync`、`quotation_excel`、
-`quotation_pdf` 和 `quotation_render` 队列。API 与调度器镜像不安装
+`quotation_pdf`、`quotation_render` 和 `document_archive` 队列。API 与调度器镜像不安装
 LibreOffice。OCR 仍由可选的独立 Worker 处理。
 
 renderer 版本由代码实现固定，并自动参与导出幂等键，不能通过环境变量

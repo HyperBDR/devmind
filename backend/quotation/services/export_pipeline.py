@@ -261,7 +261,10 @@ def queue_replica_uploads(
         try:
             task = sync_document_replica_task.apply_async(
                 args=[job.id, asset.id, tracker.id],
-                queue="quotation_sync",
+                queue=(
+                    "document_archive" if job.automatic_archive
+                    else "quotation_sync"
+                ),
             )
         except Exception:
             update_export_upload_tracking(

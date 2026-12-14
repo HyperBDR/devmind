@@ -15,22 +15,30 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name="invoicedocument",
             name="archive_seller",
-            field=models.CharField(blank=True, default="", max_length=255),
+            field=models.CharField(
+                blank=True, db_default="", default="", max_length=255,
+            ),
         ),
         migrations.AddField(
             model_name="invoicedocument",
             name="archive_issuer",
-            field=models.CharField(blank=True, default="", max_length=40),
+            field=models.CharField(
+                blank=True, db_default="", default="", max_length=40,
+            ),
         ),
         migrations.AddField(
             model_name="invoicedocument",
             name="archive_connection_id",
-            field=models.CharField(blank=True, default="", max_length=36),
+            field=models.CharField(
+                blank=True, db_default="", default="", max_length=36,
+            ),
         ),
         migrations.AddField(
             model_name="invoicedocument",
             name="archive_folder_token",
-            field=models.CharField(blank=True, default="", max_length=255),
+            field=models.CharField(
+                blank=True, db_default="", default="", max_length=255,
+            ),
         ),
         migrations.AddField(
             model_name="invoicedocument",
@@ -44,6 +52,7 @@ class Migration(migrations.Migration):
                     ("completed", "Completed"),
                     ("superseded", "Superseded"),
                 ],
+                db_default="",
                 default="",
                 max_length=20,
             ),
@@ -51,11 +60,15 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name="invoicedocument",
             name="archive_error_code",
-            field=models.CharField(blank=True, default="", max_length=100),
+            field=models.CharField(
+                blank=True, db_default="", default="", max_length=100,
+            ),
         ),
         migrations.AddField(
             model_name="invoicedocument",
             name="archive_error",
-            field=models.CharField(blank=True, default="", max_length=500),
+            field=models.CharField(
+                blank=True, db_default="", default="", max_length=500,
+            ),
         ),
     ]
