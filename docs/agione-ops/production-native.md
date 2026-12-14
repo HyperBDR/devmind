@@ -120,7 +120,16 @@ python manage.py import_agione_native_credentials --user-id <用户ID> --allow-s
 - 定时任务 `agione_recent_data_prefetch` 每天北京时间 01:20 使用具有查看、采集权限的有效授权预采最近 7 个完整自然日。若没有符合条件的授权或连接正忙则跳过；调度配置在 Celery Beat 中管理。
 - `agione_staging_cleanup` 每天北京时间 02:20 清理已成功发布或已终止、保留超过 14 天的临时采集记录；`AGIONE_OPS_STAGING_RETENTION_DAYS` 可调整，最少 7 天。已发布快照和未完成任务的数据不在此清理范围。
 - `agione_snapshot_cleanup` 每天北京时间 02:40 清理正式快照内容。日报/自动快照默认保留 90 天，手动快照默认保留 30 天，分别由 `AGIONE_OPS_SNAPSHOT_RETENTION_DAYS` 和 `AGIONE_OPS_MANUAL_SNAPSHOT_RETENTION_DAYS` 控制。每个连接保留最新快照，查询租约会继续保护正在使用的快照。
+- 快照清理每批最多检查 50 个版本，每次最多 4 批；到 45 秒不再开始新的删除，Worker 软／硬超时分别为 55／60 秒。候选及加锁只读取版本 ID；跳过被锁版本，锁内复查保留期、最新版本和有效租约。同一事务删除正文和分块，不删除版本审计记录。
+- 只有快照清理提前确认，子进程丢失不重投，失败不自动重试。清理独立互斥，跨 Worker 的 5 分钟冷却及未完成计数依赖共享 Redis 缓存。连续 3 次未正常完成后，下一次清理不读快照，暂停 48 小时并记录 `reason=consecutive_failures` 的错误日志。
 - `agione_notification_history_cleanup` 每天北京时间 03:00 清理 90 天前已结束的通知投递和已恢复事件；活动异常不删除。
+
+上线时维持已有的清理暂停状态。关闭 Beat 调度不会撤回已入队的消息；
+确认旧 Worker 不再消费、核对已有任务后再恢复清理，不清空共享队列。
+观察至少一个完整调度周期，将 `AGIOne snapshot cleanup paused` 纳入现有
+日志告警，检查清理量、OOM、队列延迟及报价单 PDF 出队与下载。异常时只
+暂停或隔离清理任务；如实测仍影响共享 Worker，再单独评审专用队列、单并发
+Worker 与容器内存硬上限。不要在线上做故障注入或压力测试。
 
 ### 自动增量刷新与异常巡检
 

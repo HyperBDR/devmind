@@ -5,6 +5,7 @@ import hashlib
 import uuid
 from copy import deepcopy
 from datetime import datetime, timedelta
+from time import monotonic
 from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
@@ -1674,8 +1675,8 @@ def test_retention_preserves_active_and_latest_snapshots(native):
     from django.db import models
     from agione_ops.models import DatasetVersion
     from agione_ops.native_sync_models import NativeSnapshotLease
+    from agione_ops.snapshot_cleanup import _sweep
     from agione_ops.snapshot_queries import query_operation
-    from agione_ops.tasks import cleanup_native_snapshots
 
     _, first = collect(native)
     _, second = collect(native)
@@ -1686,11 +1687,11 @@ def test_retention_preserves_active_and_latest_snapshots(native):
     query = {'operation': 'dashboard', 'data_version': old, 'payload': {}}
     query_operation(native['connection'], native['user'], query)
     assert NativeSnapshotLease.objects.filter(version_id=old).exists()
-    assert cleanup_native_snapshots() == 0
+    assert _sweep(monotonic() + 45)[0] == 0
     NativeSnapshotLease.objects.filter(version_id=old).update(
         expires_at=timezone.now() - timedelta(seconds=1),
     )
-    assert cleanup_native_snapshots() == 1
+    assert _sweep(monotonic() + 45)[0] == 1
     assert DatasetVersion.objects.filter(pk=old).exists()
     assert NativePublishedSnapshot.objects.filter(version_id=second['dataVersion']).exists()
     with pytest.raises(AgioneOpsError, match='DATA_VERSION_EXPIRED'):
@@ -1701,8 +1702,8 @@ def test_comparison_cache_refreshes_after_prior_snapshot_expires(native):
     from django.db import models
     from agione_ops.models import DatasetVersion
     from agione_ops.native_sync_models import NativeSnapshotLease
+    from agione_ops.snapshot_cleanup import _sweep
     from agione_ops.snapshot_queries import query_operation
-    from agione_ops.tasks import cleanup_native_snapshots
 
     start = native['start']
     _, current = collect(native)
@@ -1719,7 +1720,7 @@ def test_comparison_cache_refreshes_after_prior_snapshot_expires(native):
     NativeSnapshotLease.objects.filter(version_id=prior['dataVersion']).update(
         expires_at=timezone.now() - timedelta(seconds=1),
     )
-    assert cleanup_native_snapshots() == 1
+    assert _sweep(monotonic() + 45)[0] == 1
     after = query_operation(native['connection'], native['user'], query)
     assert after['data']['comparison']['state'] == 'UNAVAILABLE'
 

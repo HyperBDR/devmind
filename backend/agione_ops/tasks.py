@@ -1373,65 +1373,20 @@ def cleanup_native_staging():
         total += count
 
 
-@shared_task(name='agione_ops.tasks.cleanup_native_snapshots')
-def cleanup_native_snapshots():
-    """Delete expired payloads by source while preserving live read leases."""
-    from datetime import timedelta
+@shared_task(
+    name="agione_ops.tasks.cleanup_native_snapshots",
+    bind=True,
+    acks_late=False,
+    reject_on_worker_lost=False,
+    max_retries=0,
+    soft_time_limit=55,
+    time_limit=60,
+)
+def cleanup_native_snapshots(self):
+    """Allow interrupted retention work to resume on the next schedule."""
+    from agione_ops.snapshot_cleanup import run_snapshot_cleanup
 
-    from django.conf import settings
-    from django.db import connection, models, transaction
-    from django.db.models import OuterRef, Q, Subquery
-    from django.utils import timezone
-
-    from agione_ops.native_sync_models import NativePublishedSnapshot
-
-    days = getattr(settings, 'AGIONE_OPS_SNAPSHOT_RETENTION_DAYS', 90)
-    manual_days = getattr(
-        settings,
-        "AGIONE_OPS_MANUAL_SNAPSHOT_RETENTION_DAYS",
-        30,
-    )
-    if type(days) is not int or days < 30:
-        days = 90
-    if type(manual_days) is not int or manual_days < 7:
-        manual_days = 30
-    now = timezone.now()
-    latest = NativePublishedSnapshot.objects.filter(
-        version__connection_id=OuterRef('version__connection_id'),
-    ).order_by('-version__published_at', '-version_id').values('version_id')[:1]
-    candidates = NativePublishedSnapshot.objects.filter(
-        Q(version__native_lease__expires_at__isnull=True)
-        | Q(version__native_lease__expires_at__lte=now),
-        version__published_at__lt=now - timedelta(days=manual_days),
-    ).exclude(version_id=Subquery(latest)).order_by('version__published_at')
-    ids = []
-    for item in candidates.select_related("version")[:400]:
-        trigger = item.version.coverage.get("trigger", "daily")
-        retention = manual_days if trigger == "manual" else days
-        if item.version.published_at < now - timedelta(days=retention):
-            ids.append(item.version_id)
-        if len(ids) >= 200:
-            break
-    removed = 0
-    for version_id in ids:
-        with transaction.atomic():
-            lock_options = {}
-            if connection.features.has_select_for_update_skip_locked:
-                lock_options['skip_locked'] = True
-            snapshot = NativePublishedSnapshot.objects.select_for_update(
-                **lock_options,
-            ).filter(pk=version_id).first()
-            if snapshot is None or not candidates.filter(pk=version_id).exists():
-                continue
-            from agione_ops.native_sync_models import NativeSnapshotChunk
-            models.QuerySet(
-                model=NativeSnapshotChunk, using=connection.alias,
-            ).filter(version_id=version_id).delete()
-            count, _ = models.QuerySet(
-                model=NativePublishedSnapshot, using=connection.alias,
-            ).filter(pk=version_id).delete()
-            removed += count
-    return removed
+    return run_snapshot_cleanup(self.request.id)
 
 
 @shared_task(name="agione_ops.tasks.cleanup_notification_history")
