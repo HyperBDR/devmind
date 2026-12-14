@@ -156,11 +156,12 @@ class NotificationRulesAPIView(LocalAPIView):
         from agentcore_notifier.adapters.django.models import (
             NotificationChannel,
         )
+        from agione_ops.collection_diagnostics import finance_diagnostic
         from agione_ops.models import NotificationRules
+        from agione_ops.native_finance_refresh import finance_for
         from agione_ops.notification_rules import NotificationRulesSerializer
         from agione_ops.native_sync_models import (
             NativeAccountScope,
-            NativeFinanceProjection,
             NativeFinanceRun,
         )
 
@@ -189,10 +190,7 @@ class NotificationRulesAPIView(LocalAPIView):
                              if row.last_report_date == today else "not_run")
         if report_delivery:
             report_status = report_delivery.status
-        finance = NativeFinanceProjection.objects.filter(
-            connection=connection,
-            user=request.user,
-        ).first()
+        finance, _ = finance_for(connection, request.user)
         tenants = NativeAccountScope.objects.filter(
             connection=connection,
             user=request.user,
@@ -213,6 +211,7 @@ class NotificationRulesAPIView(LocalAPIView):
             "created_at": item.started_at or item.created_at,
             "finished_at": item.finished_at, "heartbeat_at": None,
             "attempt": item.attempt, "error_code": item.error_code,
+            "diagnostic": finance_diagnostic(item.diagnostic),
         } for item in NativeFinanceRun.objects.filter(
             connection=connection, user=request.user,
         ).order_by("-created_at")[:5])
@@ -282,9 +281,11 @@ class NotificationRulesAPIView(LocalAPIView):
                     ),
                 },
                 "finance": {
-                    "status": finance.status if finance else "not_run",
-                    "updated_at": finance.updated_at if finance else None,
-                    "error_code": finance.error_code if finance else "",
+                    "status": finance.get("refreshState", "not_run"),
+                    "updated_at": finance.get("refreshUpdatedAt"),
+                    "last_success_at": finance.get("lastSuccessAt"),
+                    "error_code": finance.get("refreshError") or "",
+                    "diagnostic": finance.get("refreshDiagnostic", {}),
                 },
                 "tenants": {
                     "status": tenants.status if tenants else "not_run",
@@ -879,7 +880,10 @@ class FinanceRefreshAPIView(LocalAPIView):
         schedule_finance(row.run_id)
         finance, _ = finance_for(connection, request.user)
         if finance.get("refreshState") not in {"queued", "running", "retrying"}:
-            raise AgioneOpsError("FINANCE_REFRESH_FAILED", status_code=409)
+            raise AgioneOpsError(
+                finance.get("refreshError") or "FINANCE_REFRESH_FAILED",
+                status_code=409,
+            )
         return Response({"state": finance["refreshState"]}, status=202)
 
 

@@ -53,6 +53,7 @@
         <span v-if="run.status === 'queued' && !run.heartbeatAt">{{ locale.startsWith('en') ? 'Waiting for a worker to start this task. If it remains queued, check the worker and scheduler.' : '等待后台 worker 接收任务。如果长时间排队，请检查 worker 和调度器。' }}</span>
         <span v-if="run.finishedAt">{{ locale.startsWith('en') ? 'Duration:' : '耗时：' }} {{ runDuration(run.createdAt, run.finishedAt) }}</span>
         <span v-if="run.errorCode">{{ locale.startsWith('en') ? 'Reason:' : '原因：' }} {{ runError(run.errorCode) }} ({{ run.errorCode }})</span>
+        <span v-if="run.diagnostic">{{ financeDiagnosticLabel(run.diagnostic, locale, true) }}</span>
        </div>
       </details>
      </div>
@@ -83,6 +84,7 @@ import DOMPurify from 'dompurify'
 import AgioneSelect from './AgioneSelect.vue'
 import { useI18n } from 'vue-i18n'
 import { originalWorkspaceState, readonlyWorkspaceMarkup } from '@/utils/agioneOriginalWorkspace'
+import { financeDiagnosticLabel } from '@/utils/agioneFinancePresentation'
 import { renderOriginalWorkspace } from './original-workspace-renderers.mjs'
 import { applyRules } from './rules.mjs'
 import { updateWorkspaceDom } from './workspace-dom.js'
@@ -97,9 +99,9 @@ const rulesError=ref(''),rulesLoading=ref(false),serverRules=ref(null)
 const channels=ref([])
 const recentRuns=computed(()=>serverRules.value?.recentRuns || [])
 const runType=value=>(locale.value.startsWith('en') ? {automatic:'Automatic refresh',scheduled:'Daily report',manual:'Manual refresh',finance:'Finance'} : {automatic:'自动刷新',scheduled:'日报采集',manual:'手动刷新',finance:'财务采集'})[value] || (locale.value.startsWith('en') ? 'Collection' : '数据采集')
-const runStatus=value=>(locale.value.startsWith('en') ? {queued:'Queued',running:'Collecting',retrying:'Retrying',succeeded:'Collected',failed:'Failed',interrupted:'Interrupted',dispatch_failed:'Dispatch failed',revoked:'Access revoked'} : {queued:'排队中',running:'采集中',retrying:'重试中',succeeded:'采集完成',failed:'失败',interrupted:'已中断',dispatch_failed:'派发失败',revoked:'权限已撤销'})[value] || (locale.value.startsWith('en') ? 'Unknown' : '状态待确认')
+const runStatus=value=>(locale.value.startsWith('en') ? {queued:'Queued',running:'Collecting',retrying:'Retrying',succeeded:'Collected',partial:'Partially collected',failed:'Failed',interrupted:'Interrupted',dispatch_failed:'Dispatch failed',revoked:'Access revoked'} : {queued:'排队中',running:'采集中',retrying:'重试中',succeeded:'采集完成',partial:'部分采集完成',failed:'失败',interrupted:'已中断',dispatch_failed:'派发失败',revoked:'权限已撤销'})[value] || (locale.value.startsWith('en') ? 'Unknown' : '状态待确认')
 const runPhase=value=>(locale.value.startsWith('en') ? {queued:'Queued',identity:'Verifying connection',calls:'Fetching requests',models:'Fetching models',staging:'Saving data',finance:'Processing finance',splitting:'Splitting periods',retrying:'Waiting to retry',succeeded:'Complete',failed:'Failed',interrupted:'Interrupted'} : {queued:'等待执行',identity:'验证连接',calls:'读取调用',models:'读取模型',staging:'保存数据',finance:'处理财务',splitting:'拆分时段',retrying:'等待重试',succeeded:'完成',failed:'失败',interrupted:'已中断'})[value] || value || (locale.value.startsWith('en') ? 'Unknown' : '待确认')
-const runError=value=>(locale.value.startsWith('en') ? {FINANCE_REFRESH_TIMEOUT:'Finance collection timed out',LEASE_EXPIRED:'Heartbeat expired',NATIVE_SYNC_DEADLINE:'Collection timed out',SOURCE_TIMEOUT:'Upstream request timed out',SOURCE_UNREACHABLE:'Upstream connection failed',SOURCE_RATE_LIMITED:'Upstream rate limit',DISPATCH_FAILED:'Task dispatch failed',SYNC_FAILED:'Collection error',ACCESS_REVOKED:'Access revoked'} : {FINANCE_REFRESH_TIMEOUT:'财务采集超时',LEASE_EXPIRED:'任务心跳超时，等待恢复',NATIVE_SYNC_DEADLINE:'采集超时',SOURCE_TIMEOUT:'上游接口超时',SOURCE_UNREACHABLE:'上游连接失败',SOURCE_RATE_LIMITED:'上游请求受限',DISPATCH_FAILED:'任务派发失败',SYNC_FAILED:'采集异常',ACCESS_REVOKED:'访问权限已撤销'})[value] || (locale.value.startsWith('en') ? 'Collection incomplete' : '采集未完成')
+const runError=value=>(locale.value.startsWith('en') ? {FINANCE_CURRENT_COOLDOWN:'Finance requests paused after repeated failures',FINANCE_REFRESH_TIMEOUT:'Finance collection timed out',SOURCE_HTTP_5XX:'Upstream service error',SOURCE_AUTH_FAILED:'Upstream authentication failed',SOURCE_FORBIDDEN:'Upstream access denied',LEASE_EXPIRED:'Heartbeat expired',NATIVE_SYNC_DEADLINE:'Collection timed out',SOURCE_TIMEOUT:'Upstream request timed out',SOURCE_UNREACHABLE:'Upstream connection failed',SOURCE_RATE_LIMITED:'Upstream rate limit',DISPATCH_FAILED:'Task dispatch failed',SYNC_FAILED:'Collection error',ACCESS_REVOKED:'Access revoked'} : {FINANCE_CURRENT_COOLDOWN:'财务接口连续失败，已暂停请求',FINANCE_REFRESH_TIMEOUT:'财务采集超时',SOURCE_HTTP_5XX:'上游接口异常',SOURCE_AUTH_FAILED:'上游身份认证失败',SOURCE_FORBIDDEN:'上游拒绝访问',LEASE_EXPIRED:'任务心跳超时，等待恢复',NATIVE_SYNC_DEADLINE:'采集超时',SOURCE_TIMEOUT:'上游接口超时',SOURCE_UNREACHABLE:'上游连接失败',SOURCE_RATE_LIMITED:'上游请求受限',DISPATCH_FAILED:'任务派发失败',SYNC_FAILED:'采集异常',ACCESS_REVOKED:'访问权限已撤销'})[value] || (locale.value.startsWith('en') ? 'Collection incomplete' : '采集未完成')
 const callPeriods=[{value:2,label:'每 2 小时'},{value:3,label:'每 3 小时'},{value:4,label:'每 4 小时'}]
 const dataPeriods=[{value:6,label:'每 6 小时'},{value:12,label:'每 12 小时'},{value:24,label:'每 24 小时'}]
 const channelOptions=computed(()=>[{value:null,label:'请选择通知渠道'},...channels.value.map(channel=>({value:channel.id,label:channel.name}))])
@@ -111,7 +113,19 @@ const inspectionOutcome=value=>(locale.value.startsWith('en')?{queued:'Notificat
 const inspectionReason=value=>(locale.value.startsWith('en')?{continuous_failure:'Continuous failure',balance_failure:'Insufficient balance'}:{continuous_failure:'持续调用失败',balance_failure:'余额不足'})[value] || value
 const inspectionIssueDecision=value=>(locale.value.startsWith('en')?{eligible:'Eligible for alert',repeat_interval:'Within repeat interval',notifications_disabled:'Notifications disabled',channel_missing:'Notification channel missing'}:{eligible:'符合提醒条件',repeat_interval:'重复提醒间隔内',notifications_disabled:'通知未启用',channel_missing:'未配置通知渠道'})[value] || value
 const deliveryLabel=value=>(locale.value.startsWith('en')?{pending:'Pending',sending:'Sending',retrying:'Retrying',sent:'Sent',failed:'Failed',silenced:'Not sent'}:{pending:'等待发送',sending:'发送中',retrying:'重试中',sent:'已发送',failed:'发送失败',silenced:'未发送'})[value] || value
-const financeStatus=computed(()=>{const value=serverRules.value?.refreshStatus?.finance;if(!value)return '';const en=locale.value.startsWith('en');const labels=en?{ready:'Ready',queued:'Queued',running:'Collecting',retrying:'Retrying',failed:'Failed',not_run:'Not collected'}:{ready:'已完成',queued:'等待执行',running:'采集中',retrying:'重试中',failed:'失败',not_run:'尚未采集'};return `${en?'Finance':'财务采集'}：${labels[value.status] || value.status}${value.updatedAt ? ` · ${displayTime(value.updatedAt)}` : ''}${value.errorCode ? ` · ${runError(value.errorCode)} (${value.errorCode})` : ''}`})
+const financeStatus = computed(() => {
+  const value = serverRules.value?.refreshStatus?.finance
+  if (!value) return ''
+  const en = locale.value.startsWith('en')
+  const label = { ready: en ? 'Ready' : '已完成',
+    not_run: en ? 'Not collected' : '尚未采集' }[value.status] || runStatus(value.status)
+  return [`${en ? 'Finance' : '财务采集'}：${label}`,
+    value.updatedAt && `${en ? 'Last attempt' : '本次状态时间'} ${displayTime(value.updatedAt)}`,
+    value.lastSuccessAt && `${en ? 'Last complete collection' : '上次完整采集'} ${displayTime(value.lastSuccessAt)}`,
+    value.errorCode && `${runError(value.errorCode)} (${value.errorCode})`,
+    financeDiagnosticLabel(value.diagnostic, locale.value)
+  ].filter(Boolean).join(' · ')
+})
 function runDuration(start,end){const seconds=Math.max(0,Math.round((new Date(end)-new Date(start))/1000));return Number.isFinite(seconds)?`${Math.floor(seconds/60)} ${locale.value.startsWith('en')?'min':'分'} ${seconds%60} ${locale.value.startsWith('en')?'sec':'秒'}`:'—'}
 const dailyStatus=computed(()=>{const value=serverRules.value?.dailyReport;if(!value)return '';return `今日日报：${dailyReportLabel(value)}${value.updatedAt ? ` · ${displayTime(value.updatedAt)}` : ''}`})
 const analysisStatus=computed(()=>{

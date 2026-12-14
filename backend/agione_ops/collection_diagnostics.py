@@ -1,11 +1,19 @@
 """Safe, actionable descriptions for collection failures."""
 
+import re
+
 STAGES = {
     "authentication": "身份认证",
     "identity": "校验账号身份",
     "calls": "请求调用记录接口",
     "models": "读取模型列表",
     "finance": "请求财务数据接口",
+    "finance_accounts": "读取客户账户",
+    "finance_balance": "读取批量余额快照",
+    "finance_current": "读取本月财务概览",
+    "finance_directory": "读取财务授权目录",
+    "finance_previous": "读取上月财务概览",
+    "finance_recharge": "读取充值记录",
     "source": "请求 AGIOne 接口",
     "queued": "等待 worker 接收任务",
     "directory": "读取租户目录",
@@ -34,6 +42,26 @@ def safe_diagnostic(value):
     status = value.get("http_status")
     if type(status) is int and 100 <= status <= 599:
         result["http_status"] = status
+    trace = value.get("trace_id")
+    if isinstance(trace, str) and re.fullmatch(
+        r"[0-9a-fA-F]{16,64}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}"
+        r"-[0-9a-fA-F]{12}", trace,
+    ):
+        result["trace_id"] = trace
+    return result
+
+
+def finance_diagnostic(value):
+    """Allow only source facts and aggregate counters in run history."""
+    result = safe_diagnostic(value)
+    if isinstance(value, dict):
+        for key in (
+            "succeeded_customers", "failed_customers", "skipped_customers",
+            "total_customers", "request_count", "elapsed_ms",
+        ):
+            number = value.get(key)
+            if type(number) is int and 0 <= number <= 2**31 - 1:
+                result[key] = number
     return result
 
 

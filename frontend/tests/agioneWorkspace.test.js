@@ -159,6 +159,43 @@ test('finance polls status only and retains the authorized timestamp on failure'
   assert.equal(c.snapshot().finance.available, true)
 })
 
+test('a terminal status reloads the authoritative finance result once', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const running = {
+    available: true, refreshState: 'running', refreshScope: 'operator-a',
+    refreshUpdatedAt: '2026-10-20T01:00:00Z',
+    fetchedAt: '2026-10-19T01:00:00Z'
+  }
+  const failed = {
+    available: false, refreshState: 'failed', refreshScope: 'operator-a',
+    refreshUpdatedAt: '2026-10-20T01:01:00Z', refreshError: 'SOURCE_HTTP_5XX',
+    refreshDiagnostic: { http_status: 500 }, lastSuccessAt: null
+  }
+  let financeReads = 0, polls = 0
+  const { c, api } = setup((id, body) =>
+    scoped(body, ++financeReads === 1 ? running : failed))
+  t.after(() => c.dispose())
+  api.financeStatus = async () => {
+    polls++
+    const data = polls === 1 ? running : failed
+    return { data: { data: { refreshState: data.refreshState,
+      refreshScope: data.refreshScope, refreshUpdatedAt: data.refreshUpdatedAt } } }
+  }
+  const progressive = coreFrame()
+  progressive.snapshotResponse.data.comparison = { state: 'UNAVAILABLE' }
+  await c.attach(progressive, 'a')
+  await new Promise(resolve => setImmediate(resolve))
+  for (let i = 0; i < 3; i++) {
+    t.mock.timers.tick(5000)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  assert.equal(polls, 2)
+  assert.equal(financeReads, 2)
+  assert.equal(c.snapshot().finance.available, false)
+  assert.equal(c.snapshot().finance.refreshError, 'SOURCE_HTTP_5XX')
+  assert.deepEqual(c.snapshot().finance.refreshDiagnostic, { http_status: 500 })
+})
+
 test('leaving the finance view cancels active polling', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
   const { c, api } = setup((id, body) => scoped(body, {
@@ -1100,6 +1137,33 @@ test('finance refresh keeps the dashboard and updates after background completio
   assert.equal(calls.filter(x => x.body.operation === 'finance').length, 1)
   assert.equal(c.snapshot().dashboard.summary.requestCount, 42)
   assert.equal(c.snapshot().dashboard.finance.refreshState, 'ready')
+  c.dispose()
+})
+
+test('a failed refresh removes finance from an already open customer profile', async () => {
+  let revoked = false
+  const { c, api } = setup((id, body) => {
+    if (body.operation === 'customers')
+      return wrap(body, { items: [{ customerTenantId: '10' }] })
+    if (body.operation === 'profile') return wrap(body, {
+      summary: { requestCount: 8 },
+      value: { finance: revoked ? { available: false } : {
+        available: true, finance: { accounts: [{ balance: '90' }] }
+      } }
+    })
+    return wrap(body, {
+      available: !revoked, refreshState: revoked ? 'failed' : 'ready',
+      refreshError: revoked ? 'SOURCE_FORBIDDEN' : null,
+      refreshUpdatedAt: revoked ? 'new' : 'old'
+    })
+  })
+  api.refreshFinance = async () => { revoked = true }
+  await c.attach(frame, 'a')
+  await c.setView('portrait')
+  assert.equal(c.snapshot().profile.value.finance.available, true)
+  await c.refreshFinance()
+  assert.equal(c.snapshot().profile.value.finance.available, false)
+  assert.equal(c.snapshot().profile.summary.requestCount, 8)
   c.dispose()
 })
 

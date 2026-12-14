@@ -5,23 +5,37 @@ import re
 import time
 import uuid
 from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from rest_framework.exceptions import APIException
 
+from agione_ops.client import AgioneOpsError
+from agione_ops.collection_diagnostics import finance_diagnostic
 from agione_ops.models import SourceConnection, SyncRun
 from agione_ops.native_account_scope import FINANCE_SCOPE_VERSION
-from agione_ops.native_finance import unavailable_finance
+from agione_ops.native_finance import (
+    finance_directory_digest, unavailable_finance,
+)
+from agione_ops.native_finance_limits import retryable_finance_error
 from agione_ops.native_sync_models import (
     NativeFinanceProjection, NativeFinanceRun, NativePublishedSnapshot,
 )
+from agione_ops.observability import safe_code
 from agione_ops.permissions import connections_for, get_connection_for
 
 logger = logging.getLogger(__name__)
 ACTIVE_FINANCE_STATES = frozenset({"queued", "running", "retrying"})
+AUTHORITY_ERRORS = {
+    "ACCESS_REVOKED", "CLASSIFICATION_CHANGED", "CONFIGURATION_CHANGED",
+    "CONNECTION_CHANGED", "FINANCE_AUTHORITY_CHANGED", "NATIVE_DISABLED",
+    "SOURCE_AUTH_FAILED", "SOURCE_CUSTOMER_MISMATCH", "SOURCE_FORBIDDEN",
+    "SOURCE_IDENTITY_MISMATCH", "SOURCE_ROLE_NOT_VERIFIED",
+}
 
 
 def recover_expired_finance():
@@ -40,7 +54,11 @@ def recover_expired_finance():
                 continue
             row.status = "failed"
             row.error_code = "FINANCE_REFRESH_TIMEOUT"
-            row.save(update_fields=["status", "error_code", "updated_at"])
+            row.preview = None
+            row.diagnostic = {}
+            row.save(update_fields=[
+                "status", "error_code", "preview", "diagnostic", "updated_at",
+            ])
             NativeFinanceRun.objects.filter(
                 connection_id=row.connection_id, user_id=row.user_id,
                 run_id=row.run_id, status__in=["queued", "running", "retrying"],
@@ -127,6 +145,27 @@ def finance_status(connection, user):
     }
 
 
+def _complete_at(data, month, directory_digest=None):
+    """Use a previous total only when the entire eligible cohort matches."""
+    customers = data.get("customerFinance", {})
+    if (
+        not data.get("available") or data.get("partial") is not False
+        or data.get("requestedMonth") != month or not customers
+        or len(customers) != data.get("totalCustomers")
+        or any(row.get("overview", {}).get("currentCycle") != month
+               for row in customers.values())
+        or (directory_digest is not None
+            and directory_digest != finance_directory_digest(customers))
+    ):
+        return None
+    fetched_at = data.get("fetchedAt")
+    try:
+        parsed = parse_datetime(fetched_at) if isinstance(fetched_at, str) else None
+    except ValueError:
+        return None
+    return fetched_at if parsed and timezone.is_aware(parsed) else None
+
+
 def finance_for(connection, user):
     """Return only the requesting user's current authorized finance result."""
     from agione_ops.native_sync import digest
@@ -137,24 +176,56 @@ def finance_for(connection, user):
     ).first()
     if not row or not _valid(row, connection, user):
         return {**unavailable_finance("NATIVE_FINANCE_NOT_COLLECTED"),
-                "mode": "snapshot"}, None
-    if row.data and digest(row.data) != row.content_digest:
-        return {**unavailable_finance("NATIVE_FINANCE_INVALID"),
-                "mode": "snapshot"}, None
-    result = dict(
-        row.data or unavailable_finance("NATIVE_FINANCE_NOT_COLLECTED")
-    )
+                "mode": "snapshot", "lastSuccessAt": None}, None
     current = classification_version(connection, user)
-    recorded = result.get("classificationVersion")
-    if recorded != current and (recorded or current != digest([{}, None])):
-        result = unavailable_finance("CLASSIFICATION_CHANGED")
-    if (result.get("available")
-            and result.get("coverageBasis") != FINANCE_SCOPE_VERSION):
-        result = unavailable_finance("NATIVE_FINANCE_NOT_COLLECTED")
-    result["mode"] = "snapshot"
-    result.update(_refresh_status(row))
-    result["refreshScope"] = _refresh_scope(row, current)
-    version = f"{row.pk}:{row.updated_at.isoformat()}:{result['refreshState']}"
+    month = timezone.now().astimezone(ZoneInfo("Asia/Shanghai")).strftime("%Y-%m")
+
+    def checked(value, checksum):
+        if not value:
+            return unavailable_finance("NATIVE_FINANCE_NOT_COLLECTED")
+        if not isinstance(value, dict) or digest(value) != checksum:
+            return unavailable_finance("NATIVE_FINANCE_INVALID")
+        recorded = value.get("classificationVersion")
+        if recorded != current and (recorded or current != digest([{}, None])):
+            return unavailable_finance("CLASSIFICATION_CHANGED")
+        if value.get("available") and (
+            value.get("coverageBasis") != FINANCE_SCOPE_VERSION
+            or value.get("requestedMonth", month) != month
+        ):
+            return unavailable_finance("NATIVE_FINANCE_NOT_COLLECTED")
+        return value
+
+    last = checked(row.data, row.content_digest)
+    status = _refresh_status(row)
+    state = status["refreshState"]
+    error = status["refreshError"]
+    verified = row.diagnostic.get("directory_digest")
+    last_success = (
+        _complete_at(last, month)
+        if state == "ready" else
+        _complete_at(last, month, verified) if verified else None
+    )
+    preview = row.preview or {}
+    stale = False
+    if state == "ready":
+        result = last
+    elif state in {"running", "partial"} and preview:
+        result = checked(preview.get("data"), preview.get("digest"))
+    elif last_success:
+        result, stale = last, True
+    else:
+        result = unavailable_finance(
+            last.get("reason") or "NATIVE_FINANCE_NOT_COLLECTED"
+        )
+    result = {
+        **result, "mode": "snapshot", "refreshState": state,
+        "refreshError": error, "dataStale": stale,
+        "lastSuccessAt": last_success,
+        "refreshUpdatedAt": status["refreshUpdatedAt"],
+        "refreshScope": _refresh_scope(row, current),
+        "refreshDiagnostic": finance_diagnostic(row.diagnostic) if error else {},
+    }
+    version = f"{row.pk}:{row.updated_at.isoformat()}:{state}:{month}"
     return result, version
 
 
@@ -182,13 +253,16 @@ def schedule_finance(run_id):
                     return
                 previous = row.data
                 previous_digest = row.content_digest
+                directory = row.diagnostic.get("directory_digest")
             else:
                 previous = None
                 previous_digest = ""
+                directory = None
             values = {
                 "operator": operator, "run": run, "status": "queued",
                 "error_code": "", "data": previous,
                 "content_digest": previous_digest,
+                "preview": None, "diagnostic": {"directory_digest": directory},
                 "config_version": connection.config_version,
                 "credential_version": connection.credential_version,
                 "operator_config_version": operator.config_version,
@@ -228,7 +302,7 @@ def schedule_finance(run_id):
         logger.warning("Native finance refresh is not authorized")
 
 
-def execute_finance(row_id, run_id, *, can_retry=False, checkpoint_scope=None):
+def execute_finance(row_id, run_id, *, checkpoint_scope=None):
     """Fence stale tasks and validate permissions around source IO."""
     from agione_ops.native_queries import collect_native_finance
     from agione_ops.native_sync import (
@@ -236,6 +310,7 @@ def execute_finance(row_id, run_id, *, can_retry=False, checkpoint_scope=None):
     )
 
     started = time.perf_counter()
+    observations = {}
 
     def owns_generation():
         return not checkpoint_scope or NativeFinanceRun.objects.filter(
@@ -261,10 +336,9 @@ def execute_finance(row_id, run_id, *, can_retry=False, checkpoint_scope=None):
         queue_ms = max(0, round(
             (timezone.now() - row.updated_at).total_seconds() * 1000
         ))
-        previous_data = row.data
-        previous_digest = row.content_digest
         row.status = "running"
-        row.save(update_fields=["status", "updated_at"])
+        row.preview = None
+        row.save(update_fields=["status", "preview", "updated_at"])
         if checkpoint_scope:
             history = NativeFinanceRun.objects.filter(
                 generation=checkpoint_scope, run_id=run_id,
@@ -279,14 +353,15 @@ def execute_finance(row_id, run_id, *, can_retry=False, checkpoint_scope=None):
         )
         authorize_native_run(row.run, connection)
         if not _valid(row, connection, user):
-            raise ValueError("FINANCE_AUTHORITY_CHANGED")
+            raise AgioneOpsError("FINANCE_AUTHORITY_CHANGED", status_code=403)
 
-        def publish_balance(data):
+        def publish(data, *, terminal):
             from agione_ops.tenant_directory import classification_version
 
             snapshot = NativePublishedSnapshot.objects.get(version__run=row.run)
             sample = {**snapshot.data, "finance": data}
             validate_snapshot_data(sample, digest(sample))
+            checksum = digest(data)
             with transaction.atomic():
                 ids = sorted({row.connection_id, row.operator_id}, key=str)
                 list(SourceConnection.objects.select_for_update().filter(
@@ -300,75 +375,92 @@ def execute_finance(row_id, run_id, *, can_retry=False, checkpoint_scope=None):
                     return
                 active = get_connection_for(user, row.connection_id, "view_business")
                 authorize_native_run(row.run, active)
-                if (not _valid(current, active, user)
-                        or classification_version(active, user) !=
-                        data.get("classificationVersion")):
-                    raise ValueError("FINANCE_AUTHORITY_CHANGED")
-                current.data = data
-                current.content_digest = digest(data)
-                current.save(update_fields=["data", "content_digest", "updated_at"])
+                if not _valid(current, active, user):
+                    raise AgioneOpsError(
+                        "FINANCE_AUTHORITY_CHANGED", status_code=403,
+                    )
+                version = classification_version(active, user)
+                recorded = data.get("classificationVersion")
+                if recorded != version and (recorded or version != digest([{}, None])):
+                    raise AgioneOpsError("CLASSIFICATION_CHANGED", status_code=409)
+                updates = {"updated_at": timezone.now()}
+                if not terminal:
+                    updates["preview"] = {"data": data, "digest": checksum}
+                else:
+                    partial = data.get("partial") is True
+                    code = "FINANCE_PARTIAL" if partial else ""
+                    diagnostics = finance_diagnostic({
+                        **observations,
+                        "elapsed_ms": round((time.perf_counter() - started) * 1000),
+                    })
+                    updates.update(
+                        status="partial" if partial else "ready",
+                        error_code=code,
+                        diagnostic={
+                            **diagnostics,
+                            "directory_digest": observations.get("directory_digest"),
+                        },
+                        preview={"data": data, "digest": checksum} if partial else None,
+                    )
+                    if not partial:
+                        updates.update(data=data, content_digest=checksum)
+                    if checkpoint_scope:
+                        NativeFinanceRun.objects.filter(
+                            generation=checkpoint_scope, status="running",
+                        ).update(
+                            status="partial" if partial else "succeeded",
+                            error_code=code, diagnostic=diagnostics,
+                            finished_at=updates["updated_at"],
+                        )
+                NativeFinanceProjection.objects.filter(pk=row_id).update(**updates)
 
         data = collect_native_finance(
             connection, user,
             reuse_cache=row.run.idempotency_key.startswith("agione-auto-"),
-            on_balance=publish_balance,
+            on_balance=lambda data: publish(data, terminal=False),
             checkpoint_scope=checkpoint_scope,
+            observations=observations,
         )
-        snapshot = NativePublishedSnapshot.objects.get(version__run=row.run)
-        sample = {**snapshot.data, "finance": data}
-        validate_snapshot_data(sample, digest(sample))
-        with transaction.atomic():
-            ids = sorted({row.connection_id, row.operator_id}, key=str)
-            list(SourceConnection.objects.select_for_update().filter(
-                pk__in=ids,
-            ).order_by("pk"))
-            current = NativeFinanceProjection.objects.select_for_update().get(
-                pk=row_id,
-            )
-            if (
-                str(current.run_id) != str(run_id)
-                or current.status != "running"
-                or not owns_generation()
-            ):
-                return
-            connection = get_connection_for(
-                user, row.connection_id, "view_business",
-            )
-            authorize_native_run(row.run, connection)
-            if not _valid(current, connection, user):
-                raise ValueError("FINANCE_AUTHORITY_CHANGED")
-            from agione_ops.tenant_directory import classification_version
-
-            current_version = classification_version(connection, user)
-            data_version = data.get("classificationVersion")
-            if data_version != current_version and (
-                data_version or current_version != digest([{}, None])
-            ):
-                raise ValueError("CLASSIFICATION_CHANGED")
-            current.data = data
-            current.status = "ready"
-            current.error_code = ""
-            current.content_digest = digest(data)
-            current.save(update_fields=[
-                "data", "content_digest", "status", "error_code", "updated_at",
-            ])
-            if checkpoint_scope:
-                NativeFinanceRun.objects.filter(
-                    generation=checkpoint_scope, status="running",
-                ).update(status="succeeded", error_code="", finished_at=timezone.now())
+        publish(data, terminal=True)
     except Exception as error:
-        logger.exception("Native finance refresh failed")
-        code = getattr(error, "code", "")
-        transient = code in {
-            "SOURCE_TIMEOUT", "SOURCE_UNREACHABLE", "SOURCE_UNAVAILABLE",
-            "SOURCE_RATE_LIMITED",
+        diagnostics = finance_diagnostic({
+            **{key: val for key, val in observations.items()
+               if key.endswith("_customers") or key == "request_count"},
+            **finance_diagnostic(getattr(error, "diagnostic", None)),
+            "elapsed_ms": round((time.perf_counter() - started) * 1000),
+        })
+        code = safe_code(getattr(error, "code", None), "FINANCE_REFRESH_FAILED")
+        status = diagnostics.get("http_status")
+        authority_lost = (
+            code in AUTHORITY_ERRORS or status in {401, 403}
+            or isinstance(error, APIException)
+            and error.status_code in {401, 403, 404}
+        )
+        if (not authority_lost and status is not None and 500 <= status < 600
+                and code != "FINANCE_CURRENT_COOLDOWN"):
+            code = "SOURCE_HTTP_5XX"
+        if code == "not_found" and authority_lost:
+            code = "ACCESS_REVOKED"
+        can_fallback = isinstance(error, AgioneOpsError) and (
+            retryable_finance_error(error) or code in {
+                "FINANCE_CURRENT_COOLDOWN", "FINANCE_REFRESH_BUSY",
+                "FINANCE_REFRESH_TIMEOUT",
+            }
+        )
+        updates = {
+            "status": "failed", "error_code": code, "preview": None,
+            "updated_at": timezone.now(), "diagnostic": {
+                **diagnostics,
+                "directory_digest": observations.get("directory_digest")
+                if can_fallback and not authority_lost else None,
+            },
         }
-        retrying = transient and can_retry
-        updates = {"status": "retrying" if retrying else "failed",
-                   "error_code": code if transient else "FINANCE_REFRESH_FAILED",
-                   "updated_at": timezone.now()}
-        if previous_data and previous_digest:
-            updates.update(data=previous_data, content_digest=previous_digest)
+        if authority_lost:
+            updates.update(data=None, content_digest="")
+        logger.warning(
+            "AGIOne finance failure run=%s generation=%s code=%s facts=%s",
+            run_id, checkpoint_scope, code, diagnostics,
+        )
         with transaction.atomic():
             current = NativeFinanceProjection.objects.select_for_update().filter(
                 pk=row_id, run_id=run_id, status="running",
@@ -378,13 +470,12 @@ def execute_finance(row_id, run_id, *, can_retry=False, checkpoint_scope=None):
                 changed = NativeFinanceProjection.objects.filter(pk=row_id).update(
                     **updates,
                 )
-        if checkpoint_scope and changed:
-            NativeFinanceRun.objects.filter(
-                generation=checkpoint_scope, status="running",
-            ).update(status="retrying" if retrying else "failed",
-                     error_code=updates["error_code"],
-                     finished_at=None if retrying else timezone.now())
-        if changed and not retrying:
+                if checkpoint_scope:
+                    NativeFinanceRun.objects.filter(
+                        generation=checkpoint_scope, status="running",
+                    ).update(status="failed", error_code=code,
+                             diagnostic=diagnostics, finished_at=timezone.now())
+        if changed:
             try:
                 from agione_ops.models import NotificationRules
                 from agione_ops.notification_delivery import notify_collection_failure
@@ -393,14 +484,11 @@ def execute_finance(row_id, run_id, *, can_retry=False, checkpoint_scope=None):
                     connection_id=row.connection_id, user_id=row.user_id,
                 ).first()
                 notify_collection_failure(
-                    rules, "finance", code or updates["error_code"],
-                    diagnostic=getattr(error, "diagnostic", None),
+                    rules, "finance", code, diagnostic=diagnostics,
                     run_id=run_id,
                 )
             except Exception:
                 logger.exception("Finance failure notification could not be queued")
-        if retrying and changed:
-            return code
     finally:
         logger.info(
             "AGIOne finance timing run=%s queue_ms=%s total_ms=%s",

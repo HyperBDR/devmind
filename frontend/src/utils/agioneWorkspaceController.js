@@ -607,13 +607,29 @@ export function createAgioneWorkspaceController(api, onChange = () => {}) {
       const result = await call('finance')
       if (valid(generation, seq) && revision === financeRevision) {
         if (!matchesDashboard(result)) return
-        const previous = state.finance?.refreshState
-        publishFinance(result.data)
+        const previous = state.finance
+        const finance = result.data
+        const active = ['stale', 'queued', 'running', 'retrying'].includes(
+          finance?.refreshState
+        )
+        const changed = !active && (finance?.refreshState !== previous?.refreshState ||
+          finance?.refreshUpdatedAt !== previous?.refreshUpdatedAt ||
+          finance?.available !== previous?.available)
+        const refreshProfile = changed && state.view === 'portrait' &&
+          state.selectedCustomerId
+        if (changed) {
+          profileCache.clear()
+          pageCache.clear()
+        }
+        const profile = refreshProfile && state.profile?.value
+          ? { ...state.profile, value: { ...state.profile.value,
+              finance: { available: false, reason: finance?.reason } } }
+          : state.profile
+        if (refreshProfile && profile !== state.profile) publish({ profile })
+        publishFinance(finance)
         remember(key, generation, seq)
-        if (previous !== 'ready' &&
-            result.data?.refreshState === 'ready' && state.view === 'portrait' &&
-            state.selectedCustomerId) void selectCustomer(state.selectedCustomerId)
-        scheduleFinance(result.data, generation, seq, key, deadline)
+        if (refreshProfile) void selectCustomer(refreshProfile)
+        scheduleFinance(finance, generation, seq, key, deadline)
       }
     } catch (error) {
       if (valid(generation, seq) && revision === financeRevision && !cancelled(error)) {
@@ -667,7 +683,11 @@ export function createAgioneWorkspaceController(api, onChange = () => {}) {
       }
       const becameReady = status.refreshState === 'ready' &&
         state.finance?.refreshState !== 'ready'
-      if (becameReady) {
+      const terminalChange = !!status.refreshUpdatedAt &&
+        ['ready', 'failed', 'partial'].includes(status.refreshState) &&
+        (status.refreshState !== state.finance?.refreshState ||
+         status.refreshUpdatedAt !== state.finance?.refreshUpdatedAt)
+      if (becameReady || terminalChange) {
         if (!sameScope) publishFinance({ available: false, refreshState: 'running' })
         await loadFinance(generation, seq, key, deadline)
         return

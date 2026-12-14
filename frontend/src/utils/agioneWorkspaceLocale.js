@@ -148,6 +148,13 @@ Credit 消耗|Credits used
 财务更新中 · 显示上次数据|Finance updating · showing previous data
 财务更新中|Finance updating
 财务更新失败 · 保留上次数据|Finance update failed · previous data retained
+财务更新失败 · 未更新|Finance update failed · data was not updated
+财务接口连续失败，已暂停请求。|The finance endpoint failed repeatedly. Requests are paused.
+上次完整采集：|Last complete collection:\x20
+上次完整数据|Last complete data
+全量合计不展示|Full totals are unavailable
+未更新 · 显示上次数据|Not updated · showing previous data
+本次未采集到该客户的财务数据。|No new financial data was collected for this customer.
 财务更新失败|Finance update failed
 正在后台采集财务数据。|Financial data is being collected in the background.
 更新失败，请点击页面上方刷新数据重试。|Update failed. Use Refresh data above to retry.
