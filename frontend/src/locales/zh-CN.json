@@ -6697,7 +6697,21 @@
       "interrupted": "任务已中断",
       "dispatch_failed": "任务投递失败"
     },
+    "syncPhase": {
+      "identity": "校验来源身份",
+      "directory": "校验客户目录",
+      "models": "读取模型目录",
+      "incremental": "复用已校验历史",
+      "calls": "正在从上游取数",
+      "splitting": "拆分采集时间窗口",
+      "staging": "暂存已采集记录",
+      "finance": "读取财务数据",
+      "publishing": "校验并发布新版本",
+      "succeeded": "已发布"
+    },
     "retryPage": "重试当前页面",
+    "financeRefreshFailed": "财务更新失败",
+    "lastFinanceCollection": "上次采集：{time}（北京时间）",
     "workspaceLoading": "正在读取业务数据…",
     "unsupportedSource": "当前来源不提供此业务页面，请选择已授权的 AGIOne 连接。",
     "clear": "清空",

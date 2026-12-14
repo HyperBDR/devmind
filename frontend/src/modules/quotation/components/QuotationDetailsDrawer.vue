@@ -9,7 +9,7 @@ import {
 } from '@headlessui/vue'
 import { LoaderCircle, RefreshCw, X } from 'lucide-vue-next'
 import { getQuotation } from '../api/quotations'
-import type { Quotation } from '../types'
+import type { ArchiveRemoteStatus, Quotation } from '../types'
 import type { PreviewUser } from '../utils/quotationPreviewModel'
 import { useQuotationI18n } from '../composables/useQuotationI18n'
 import QuotationDetails from './QuotationDetails.vue'
@@ -22,6 +22,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
+  archiveChecked: [id: string, status: ArchiveRemoteStatus]
   editQuote: [id: string]
   updateQuoteStatus: [
     id: string,
@@ -260,6 +261,7 @@ onBeforeUnmount(() => {
                     :current-user="currentUser"
                     @back="close"
                     @edit-quote="handleEditQuote"
+                    @archive-checked="(id, status) => emit('archiveChecked', id, status)"
                     @update-quote-status="handleUpdateQuoteStatus"
                   />
                 </div>

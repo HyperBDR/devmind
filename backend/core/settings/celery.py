@@ -46,6 +46,7 @@ CELERY_TASK_SERIALIZER = "json"
 CELERY_TASK_DEFAULT_QUEUE = os.getenv("CELERY_TASK_DEFAULT_QUEUE", "backend")
 CELERY_TASK_QUEUES = (
     Queue(CELERY_TASK_DEFAULT_QUEUE, routing_key=CELERY_TASK_DEFAULT_QUEUE),
+    Queue("document_archive", routing_key="document_archive"),
     Queue("quotation_sync", routing_key="quotation_sync"),
     Queue("quotation_render", routing_key="quotation_render"),
     Queue("quotation_excel", routing_key="quotation_excel"),

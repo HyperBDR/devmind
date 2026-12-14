@@ -45,26 +45,33 @@ def write_chunks(version, metadata, rows):
     return manifest
 
 
-def snapshot_rows(snapshot, start=None, end=None):
+def snapshot_rows(snapshot, start=None, end=None, *, intervals=None):
+    """Read each chunk intersecting the selected half-open intervals once."""
     if "chunkDigests" not in snapshot.data:
         return snapshot.data["rows"]
-    return _chunk_rows(snapshot, start, end)
+    return _chunk_rows(
+        snapshot, ((start, end),) if intervals is None else intervals,
+    )
 
 
-def _chunk_rows(snapshot, start, end):
+def _chunk_rows(snapshot, intervals):
     from agione_ops.native_sync import digest
 
     data = snapshot.data
     hashes = data["chunkDigests"]
     if digest(data) != snapshot.content_digest:
         raise ValidationError("Invalid snapshot manifest.")
-    positions = [
-        i for i, entry in enumerate(hashes)
-        if isinstance(entry, str) or (
-            (start is None or parse_time(entry[2]) >= start)
-            and (end is None or parse_time(entry[1]) < end)
-        )
-    ]
+    positions = []
+    for i, entry in enumerate(hashes):
+        if isinstance(entry, str):
+            positions.append(i)
+            continue
+        first, last = parse_time(entry[1]), parse_time(entry[2])
+        if any(
+            (start is None or last >= start) and (end is None or first < end)
+            for start, end in intervals
+        ):
+            positions.append(i)
     chunks = NativeSnapshotChunk.objects.filter(
         version_id=snapshot.pk, position__in=positions,
     ).order_by("position").values_list("position", "rows")

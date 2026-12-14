@@ -81,6 +81,36 @@ class InvoiceApiTests(TestCase):
                 self.assertIn("Digital Service Tax (DST) (8%)", text)
                 self.assertIn("61,896.42", text)
 
+    def test_four_digit_input_survives_issue_read_and_download(self):
+        with TemporaryDirectory() as storage_root, override_settings(INVOICE_STORAGE=storage_root):
+            data = {
+                "invoice_no": "INV-PRECISION-0001",
+                "invoice_date": "2026-12-11", "status": "issued", "currency": "USD",
+                "customer_name": "Precision Example",
+                "tax_label": "Tax", "tax_rate": "7.1000",
+                "items": [{"line_no": 1, "product_name": "Precision item",
+                           "quantity": "2.5000", "unit_price": "14.2300"}],
+            }
+            response = self.client.post("/api/v1/invoice/invoices", data, format="json")
+            self.assertEqual(response.status_code, 201, response.data)
+            url = f"/api/v1/invoice/invoices/{response.data['id']}"
+            detail = self.client.get(url)
+            self.assertEqual(detail.data["items"][0]["input_decimals"],
+                             {"quantity": "2.5000", "unit_price": "14.2300"})
+            self.assertEqual(detail.data["input_decimals"]["tax_rate"], "7.1000")
+            self.assertEqual(detail.data["subtotal_amount"], "35.58")
+            rendered = self.client.get(url + "/pdf")
+            self.assertEqual(rendered.status_code, 200)
+            pages = PdfReader(BytesIO(b"".join(rendered.streaming_content))).pages
+            text = " ".join(page.extract_text() for page in pages)
+            for exact in ("2.5000", "14.2300", "7.1000%"):
+                self.assertIn(exact, text)
+            updated = self.client.patch(
+                url, {"items":[dict(data["items"][0], unit_price="14.230")]}, format="json",
+            )
+            self.assertEqual(updated.status_code, 200, updated.data)
+            self.assertEqual(updated.data["items"][0]["input_decimals"]["unit_price"], "14.230")
+
     def test_tax_label_rejects_unsupported_characters_and_length(self):
         invoice = Invoice.objects.create(
             invoice_no="INV-LABEL", invoice_date=date(2026, 9, 4),

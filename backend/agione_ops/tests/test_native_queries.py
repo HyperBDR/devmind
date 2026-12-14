@@ -980,6 +980,33 @@ def test_dashboard_observations_use_complete_scoped_windows():
     assert data["comparison"]["state"] == "UNAVAILABLE"
 
 
+def test_request_page_builds_only_visible_evidence(monkeypatch):
+    from unittest.mock import Mock
+
+    from agione_ops.native_analytics import LiveAnalytics
+
+    start, end = module.parse_time(START), module.parse_time(END)
+    customers = {CID: {"name": "Test"}}
+    rows = [
+        normalize_log({
+            "id": str(1000 + i), "customerTenantId": CID,
+            "createTime": STAMP, "status": 1,
+        }, start, end)
+        for i in range(50)
+    ]
+    analytics = LiveAnalytics(
+        customers, {}, rows, start, end, {"payload": {"page": 2, "pageSize": 10}},
+    )
+    evidence = Mock(wraps=analytics.evidence)
+    monkeypatch.setattr(analytics, "evidence", evidence)
+    result = analytics.requests()
+    assert result["total"] == result["summary"]["requestCount"] == 50
+    assert [row["record_id"] for row in result["items"]] == [
+        str(i) for i in range(1039, 1029, -1)
+    ]
+    assert evidence.call_count == 10
+
+
 def test_balance_tiers_use_40_and_80_boundaries():
     from agione_ops.native_finance import aggregate_finance
 

@@ -10,7 +10,10 @@ from rest_framework.views import APIView
 
 from invoice.models import (
     Invoice,
+    InvoiceArchiveStatus,
     InvoiceDocument,
+    InvoiceDocumentPurpose,
+    InvoiceDocumentStatus,
     InvoiceSourceType,
     InvoiceSyncRun,
     InvoiceStatus,
@@ -24,6 +27,7 @@ from invoice.permissions import (
     invoice_visibility_filter,
 )
 from invoice.services.analytics import sales_dashboard
+from invoice.services.feishu_archive import preview_archive_destination
 from invoice.services.documents import (
     generate_issued_invoice_pdf,
     invoice_storage,
@@ -41,9 +45,10 @@ from invoice.serializers import (
     InvoiceListQuerySerializer,
     InvoiceSerializer,
 )
-from invoice.tasks import enqueue_invoice_feishu_sync
+from invoice.tasks import enqueue_invoice_archive, enqueue_invoice_feishu_sync
 from quotation.audit import record_audit_event
-from quotation.models import AuditEvent
+from quotation.models import AuditEvent, StorageConnection
+from quotation.services.archive_verification import check_archive
 from quotation.services.document_parsing.business_fields import (
     normalize_contact_email,
     normalize_contact_name,
@@ -333,20 +338,6 @@ class InvoiceDetailView(APIView):
                 status=400,
             )
         content_keys = set(request.data) - {"status", "revision_reason"}
-        formal_revision = (
-            invoice.status in {InvoiceStatus.ISSUED, InvoiceStatus.PAID}
-            and bool(content_keys)
-        )
-        serializer = InvoiceSerializer(
-            invoice,
-            data=request.data,
-            partial=True,
-            context={
-                "request": request,
-                "formal_revision": formal_revision,
-            },
-        )
-        serializer.is_valid(raise_exception=True)
         requested_fields = sorted(
             str(field)
             for field in request.data
@@ -358,6 +349,23 @@ class InvoiceDetailView(APIView):
                 invoice = Invoice.objects.select_for_update().prefetch_related(
                     "items", "documents"
                 ).get(pk=invoice.id)
+                previous_status = invoice.status
+                formal_revision = (
+                    previous_status in {
+                        InvoiceStatus.ISSUED, InvoiceStatus.PAID,
+                    }
+                    and bool(content_keys)
+                )
+                serializer = InvoiceSerializer(
+                    invoice,
+                    data=request.data,
+                    partial=True,
+                    context={
+                        "request": request,
+                        "formal_revision": formal_revision,
+                    },
+                )
+                serializer.is_valid(raise_exception=True)
                 before_values = {
                     field: getattr(invoice, field)
                     for field in requested_fields
@@ -374,7 +382,6 @@ class InvoiceDetailView(APIView):
                         changed_by=request.user,
                         reason=str(request.data.get("revision_reason") or ""),
                     )
-                    serializer.instance = invoice
                 invoice = serializer.save()
                 changed_fields = [
                     field
@@ -386,11 +393,10 @@ class InvoiceDetailView(APIView):
                     )
                 ]
                 if (
-                    invoice.status
-                    in {InvoiceStatus.ISSUED, InvoiceStatus.PAID}
-                    and (
-                        formal_revision
-                        or invoice.status == InvoiceStatus.ISSUED
+                    formal_revision
+                    or (
+                        previous_status == InvoiceStatus.DRAFT
+                        and invoice.status == InvoiceStatus.ISSUED
                     )
                 ):
                     generated_document = generate_issued_invoice_pdf(
@@ -532,6 +538,82 @@ class InvoiceFeishuUploadView(APIView):
             ),
         )
         return Response(InvoiceSerializer(invoice).data)
+
+
+class InvoiceArchiveRetryView(APIView):
+    permission_classes = [HasInvoiceAccess]
+
+    def post(self, request, invoice_id):
+        _require_capability(
+            request,
+            InvoiceCapability.ISSUE,
+            "Invoice issue permission is required to retry the archive.",
+        )
+        with transaction.atomic():
+            invoice = get_object_or_404(
+                Invoice.objects.select_for_update().filter(
+                    invoice_visibility_filter(request.user),
+                    source_type=InvoiceSourceType.MANUAL,
+                    status__in=(InvoiceStatus.ISSUED, InvoiceStatus.PAID),
+                ),
+                pk=invoice_id,
+            )
+            document = get_object_or_404(
+                invoice.documents,
+                pk=str(request.data.get("document_id") or ""),
+                purpose=InvoiceDocumentPurpose.ISSUED,
+                status=InvoiceDocumentStatus.ACTIVE,
+                archive_revision_no=invoice.revision_no,
+            )
+            if document.archive_status not in {
+                InvoiceArchiveStatus.UPLOAD_FAILED,
+                InvoiceArchiveStatus.HISTORY_FAILED,
+            }:
+                return Response(
+                    {"detail": "Only a failed archive can be retried."},
+                    status=409,
+                )
+            document.archive_status = InvoiceArchiveStatus.QUEUED
+            document.save(update_fields=["archive_status", "updated_at"])
+            transaction.on_commit(
+                lambda: enqueue_invoice_archive(document.pk, request.user.pk),
+                robust=True,
+            )
+        return Response(InvoiceSerializer(invoice).data, status=202)
+
+
+class InvoiceArchiveCheckView(InvoiceDetailView):
+    def post(self, request, invoice_id):
+        invoice = self.get_object(request, invoice_id)
+        document = InvoiceSerializer._current_archive_document(invoice)
+        if (
+            document is None
+            or document.archive_status not in {
+                InvoiceArchiveStatus.COMPLETED, InvoiceArchiveStatus.HISTORY_FAILED,
+            }
+        ):
+            return Response({"remote_status": None})
+        connection = StorageConnection.objects.filter(
+            pk=document.archive_connection_id,
+        ).first()
+        return Response({"remote_status": check_archive(
+            "invoice", document.pk, connection, document.feishu_file_token,
+        )})
+
+    # The invoice detail methods must not be exposed on this endpoint.
+    http_method_names = ["post", "options"]
+
+
+class InvoiceArchiveDestinationView(APIView):
+    permission_classes = [HasInvoiceAccess]
+
+    def get(self, request):
+        _require_capability(
+            request, InvoiceCapability.ISSUE,
+            "Invoice issue permission is required to check the archive route.",
+        )
+        seller = request.query_params.get("seller", "")[:255]
+        return Response(preview_archive_destination(seller, request.user))
 
 
 class InvoiceFormContextView(APIView):

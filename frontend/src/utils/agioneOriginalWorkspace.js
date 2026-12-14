@@ -55,7 +55,7 @@ export function originalWorkspaceState(state) {
 
 export function originalFinanceDTO(value, context = {}) {
  const finance = value?.finance || value?.data || value || {}
- return { ...finance, mode:context.isLive || finance.mode==='live' ? 'live' : finance.mode, fetchedAt:finance.fetchedAt || context.provenance?.fetchedAt, accountCount:finance.accountCount ?? '—', balanceCustomers:finance.balanceCustomers ?? '—',cycleCustomers:finance.cycleCustomers ?? '—', available:value?.available !== false && (!!finance.balances || !!finance.cycles), reason:value?.reason || finance.reason, scopeLabel:value?.scopeLabel || finance.scopeLabel, coverageBasis:value?.coverageBasis || finance.coverageBasis, latestObservations:value?.latestObservations ?? finance.latestObservations }
+ return { ...finance, mode:context.isLive || finance.mode==='live' ? 'live' : finance.mode, fetchedAt:finance.fetchedAt || (context.isLive ? context.provenance?.fetchedAt : null), accountCount:finance.accountCount ?? '—', balanceCustomers:finance.balanceCustomers ?? '—',cycleCustomers:finance.cycleCustomers ?? '—', available:value?.available !== false && (!!finance.balances || !!finance.cycles), reason:value?.reason || finance.reason, scopeLabel:value?.scopeLabel || finance.scopeLabel, coverageBasis:value?.coverageBasis || finance.coverageBasis, latestObservations:value?.latestObservations ?? finance.latestObservations }
 }
 export function readonlyWorkspaceMarkup(html,state,locale) {
  return localizeWorkspaceHtml(readonlyMarkupBase(html,state),locale)

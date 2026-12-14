@@ -31,6 +31,7 @@ from agione_ops.models import (
 from agione_ops.permissions import get_connection_for, require_action
 
 LEASE_SECONDS = 120
+RECOVERY_GRACE = timedelta(minutes=3)
 MAX_ATTEMPTS = 3
 ACTIVE_STATUSES = frozenset({"queued", "running", "retrying"})
 logger = logging.getLogger(__name__)
@@ -184,7 +185,7 @@ def recover_expired_run(connection_id, run_id=None):
         owns_lease = connection.active_run_id == run.pk
         expires = connection.lease_expires_at if owns_lease else None
         if expires:
-            if expires > now - timedelta(minutes=3):
+            if expires > now - RECOVERY_GRACE:
                 return False
         elif (run.heartbeat_at or run.created_at) > now - timedelta(minutes=5):
             return False
@@ -292,6 +293,16 @@ def _submission_gate(connection):
     return get_client(connection)
 
 
+def _same_refresh_scope(run, connection, grant):
+    return (
+        run.initiated_by_id == grant.user_id
+        and grant.can_view
+        and run.config_version == connection.config_version
+        and run.credential_version == connection.credential_version
+        and run.grant_revision == grant.revision
+    )
+
+
 def submit_sync(
     connection,
     user,
@@ -299,6 +310,9 @@ def submit_sync(
     window_end,
     timezone,
     idempotency_key,
+    *,
+    reuse_active=False,
+    requested_end=None,
 ):
     """Reserve one connection run and dispatch only after transaction commit."""
 
@@ -317,6 +331,11 @@ def submit_sync(
         "timezone": timezone,
         "kind": "current",
     }
+    # The notification rule adds a moving cutoff to the original date range.
+    # Keep explicit cutoffs distinct and freeze the first run's actual range.
+    if requested_end is not None and requested_end != window_end:
+        payload["end"] = requested_end.astimezone(utc).isoformat()
+        payload["extend_to_now"] = True
     request_hash = hashlib.sha256(
         json.dumps(payload, sort_keys=True).encode("utf-8")
     ).hexdigest()
@@ -326,6 +345,9 @@ def submit_sync(
         )
         get_connection_for(user, connection.pk, action="run_sync")
         _submission_gate(connection)
+        grant = ConnectionGrant.objects.get(
+            connection=connection, user=user, can_sync=True,
+        )
         existing = SyncRun.objects.filter(
             connection=connection,
             initiated_by=user,
@@ -334,6 +356,13 @@ def submit_sync(
         if existing is not None:
             if existing.request_hash != request_hash:
                 raise AgioneOpsError("IDEMPOTENCY_CONFLICT", status_code=409)
+            if (
+                reuse_active and connection.source_kind == "native"
+                and existing.status in ACTIVE_STATUSES
+            ):
+                get_connection_for(user, connection.pk, "view_business")
+                if not _same_refresh_scope(existing, connection, grant):
+                    raise AgioneOpsError("CONNECTION_BUSY", status_code=409)
             return existing, False
         if connection.source_kind != "native" and (
             not connection.verified_at
@@ -347,16 +376,29 @@ def submit_sync(
                 pk=connection.active_run_id
             ).first()
             if active and active.status in ACTIVE_STATUSES:
-                if connection.lease_expires_at and (
-                    connection.lease_expires_at > now
+                expires = connection.lease_expires_at
+                # An unclaimed native message cannot heartbeat. Match the
+                # watchdog deadline without extending it on each submission.
+                if (
+                    expires and connection.source_kind == "native"
+                    and active.status == "queued" and active.attempt == 0
                 ):
+                    expires += RECOVERY_GRACE
+                if expires and expires > now:
+                    if (
+                        reuse_active and connection.source_kind == "native"
+                        and active.request_hash == request_hash
+                        and _same_refresh_scope(active, connection, grant)
+                        and active.lease_epoch == connection.lease_epoch
+                    ):
+                        get_connection_for(
+                            user, connection.pk, "view_business",
+                        )
+                        return active, False
                     raise AgioneOpsError("CONNECTION_BUSY", status_code=409)
                 _terminal(active, connection, "interrupted", "LEASE_EXPIRED")
             else:
                 _release(connection)
-        grant = ConnectionGrant.objects.get(
-            connection=connection, user=user, can_sync=True
-        )
         epoch = connection.lease_epoch + 1
         run = SyncRun.objects.create(
             connection=connection,

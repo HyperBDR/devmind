@@ -47,6 +47,7 @@ app.conf.update(
         "llm_ops.tasks",
         "agione_ops.tasks",
         "quotation.tasks",
+        "invoice.tasks",
         "sals.tasks",
         # Each entry must be a fully-qualified module that exposes its
         # ``@shared_task`` definitions at import time. Listing only the

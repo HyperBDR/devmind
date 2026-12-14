@@ -54,6 +54,201 @@ function setup(handler) {
   return { c, calls, api }
 }
 
+const coreFrame = (authority = 'auth-a', version = 'version-1') => ({
+  ...frame, dataVersion: version, authorizationScope: authority,
+  provenance: { kind: 'native_snapshot' },
+  snapshotResponse: {
+    operation: 'dashboard_core', dataVersion: version, window: frame.window,
+    authorizationScope: authority, snapshotScope: `${authority}:${version}`,
+    provenance: { kind: 'native_snapshot' },
+    data: {
+      comparison: { state: 'PENDING' }, summary: { requestCount: 4 },
+      customers: [{
+        customerTenantId: '20', summary: { requestCount: 4 },
+        inactivity: { state: 'READY', daysWithoutCalls: 1 }
+      }]
+    }
+  }
+})
+
+function scoped(body, data, authority = 'auth-a') {
+  const value = wrap(body, data)
+  Object.assign(value.data.data, {
+    authorizationScope: authority,
+    snapshotScope: `${authority}:${body.dataVersion}`
+  })
+  return value
+}
+
+test('progressive focus renders current data before comparison and finance', async () => {
+  const prior = deferred(), finance = deferred()
+  const { c, calls } = setup((id, body) => {
+    const result = body.operation === 'dashboard_comparison' ? prior : finance
+    return result.promise.then(data => scoped(body, data))
+  })
+  await c.attach(coreFrame(), 'a')
+  assert.equal(c.snapshot().loading, false)
+  assert.equal(c.snapshot().dashboard.summary.requestCount, 4)
+  assert.equal(c.snapshot().dashboard.comparison.state, 'PENDING')
+  assert.deepEqual(calls.map(call => call.body.operation), [
+    'dashboard_comparison', 'finance'
+  ])
+  prior.resolve({
+    comparison: { state: 'READY' },
+    customers: { '20': { summary: { requestCount: 2 } } }
+  })
+  await c.waitForComparison()
+  assert.equal(c.snapshot().dashboard.customers[0].changePercent, 100)
+  assert.equal(c.snapshot().dashboard.comparison.state, 'READY')
+  assert.equal(c.snapshot().finance, null)
+  finance.resolve({ available: true, refreshState: 'ready' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(c.snapshot().finance.available, true)
+  assert.equal(c.snapshot().dashboard.comparison.state, 'READY')
+  c.dispose()
+})
+
+test('a late comparison cannot populate a different authorization scope', async () => {
+  const old = deferred()
+  const { c } = setup((id, body) => body.operation === 'dashboard_comparison'
+    ? old.promise.then(data => scoped(body, data))
+    : scoped(body, { available: false }, c.snapshot().authorizationScope))
+  await c.attach(coreFrame(), 'a')
+  const pending = c.waitForComparison()
+  const replacement = coreFrame('auth-b')
+  replacement.snapshotResponse.data.comparison = { state: 'UNAVAILABLE' }
+  await c.attach(replacement, 'a')
+  old.resolve({
+    comparison: { state: 'READY' },
+    customers: { '20': { summary: { requestCount: 2 } } }
+  })
+  await pending
+  assert.equal(c.snapshot().authorizationScope, 'auth-b')
+  assert.equal(c.snapshot().dashboard.comparison.state, 'UNAVAILABLE')
+  assert.equal(c.snapshot().dashboard.customers[0].previous, undefined)
+  c.dispose()
+})
+
+test('finance polls status only and retains the authorized timestamp on failure', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const initialFinance = {
+    available: true, refreshState: 'running', refreshScope: 'operator-a',
+    fetchedAt: '2026-10-20T01:00:00Z'
+  }
+  const { c, calls, api } = setup((id, body) => scoped(body, initialFinance))
+  t.after(() => c.dispose())
+  let polls = 0
+  api.financeStatus = async () => {
+    polls++
+    return { data: { data: { refreshState: polls === 1 ? 'running' : 'failed',
+      refreshScope: 'operator-a', refreshError: polls === 1 ? null : 'SOURCE_TIMEOUT' } } }
+  }
+  const progressive = coreFrame()
+  progressive.snapshotResponse.data.comparison = { state: 'UNAVAILABLE' }
+  await c.attach(progressive, 'a')
+  await new Promise(resolve => setImmediate(resolve))
+  for (let i = 0; i < 3; i++) {
+    t.mock.timers.tick(5000)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  assert.equal(polls, 2)
+  assert.equal(calls.filter(x => x.body.operation === 'finance').length, 1)
+  assert.equal(c.snapshot().finance.refreshState, 'failed')
+  assert.equal(c.snapshot().finance.refreshError, 'SOURCE_TIMEOUT')
+  assert.equal(c.snapshot().finance.fetchedAt, initialFinance.fetchedAt)
+  assert.equal(c.snapshot().finance.available, true)
+})
+
+test('a terminal status reloads the authoritative finance result once', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const running = {
+    available: true, refreshState: 'running', refreshScope: 'operator-a',
+    refreshUpdatedAt: '2026-10-20T01:00:00Z',
+    fetchedAt: '2026-10-19T01:00:00Z'
+  }
+  const failed = {
+    available: false, refreshState: 'failed', refreshScope: 'operator-a',
+    refreshUpdatedAt: '2026-10-20T01:01:00Z', refreshError: 'SOURCE_HTTP_5XX',
+    refreshDiagnostic: { http_status: 500 }, lastSuccessAt: null
+  }
+  let financeReads = 0, polls = 0
+  const { c, api } = setup((id, body) =>
+    scoped(body, ++financeReads === 1 ? running : failed))
+  t.after(() => c.dispose())
+  api.financeStatus = async () => {
+    polls++
+    const data = polls === 1 ? running : failed
+    return { data: { data: { refreshState: data.refreshState,
+      refreshScope: data.refreshScope, refreshUpdatedAt: data.refreshUpdatedAt } } }
+  }
+  const progressive = coreFrame()
+  progressive.snapshotResponse.data.comparison = { state: 'UNAVAILABLE' }
+  await c.attach(progressive, 'a')
+  await new Promise(resolve => setImmediate(resolve))
+  for (let i = 0; i < 3; i++) {
+    t.mock.timers.tick(5000)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  assert.equal(polls, 2)
+  assert.equal(financeReads, 2)
+  assert.equal(c.snapshot().finance.available, false)
+  assert.equal(c.snapshot().finance.refreshError, 'SOURCE_HTTP_5XX')
+  assert.deepEqual(c.snapshot().finance.refreshDiagnostic, { http_status: 500 })
+})
+
+test('leaving the finance view cancels active polling', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const { c, api } = setup((id, body) => scoped(body, {
+    available: false, refreshState: 'running', refreshScope: 'operator-a'
+  }))
+  t.after(() => c.dispose())
+  let polls = 0
+  api.financeStatus = async () => { polls++ }
+  const progressive = coreFrame()
+  progressive.snapshotResponse.data.comparison = { state: 'UNAVAILABLE' }
+  await c.attach(progressive, 'a')
+  await new Promise(resolve => setImmediate(resolve))
+  c.setFinanceVisible(false)
+  t.mock.timers.tick(10000)
+  assert.equal(polls, 0)
+})
+
+test('an expired finance poll stops without replacing the last result with zero', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const { c, api } = setup((id, body) => scoped(body, {
+    available: true, refreshState: 'running', refreshScope: 'operator-a',
+    fetchedAt: '2026-10-21T00:00:00Z'
+  }))
+  t.after(() => c.dispose())
+  let polls = 0
+  api.financeStatus = async () => { polls++ }
+  const progressive = coreFrame()
+  progressive.snapshotResponse.data.comparison = { state: 'UNAVAILABLE' }
+  await c.attach(progressive, 'a')
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.setTime(Date.now() + 20 * 60 * 1000)
+  t.mock.timers.tick(1)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(polls, 0)
+  assert.equal(c.snapshot().finance.refreshError, 'FINANCE_REFRESH_TIMEOUT')
+  assert.equal(c.snapshot().finance.available, true)
+  assert.equal(c.snapshot().finance.fetchedAt, '2026-10-21T00:00:00Z')
+})
+
+test('a denied core frame cannot be attached again while waiting for revalidation', async () => {
+  const revoked = deferred()
+  const { c } = setup((id, body) => revoked.promise)
+  const progressive = coreFrame()
+  await c.attach(progressive, 'a')
+  const comparison = c.waitForComparison()
+  revoked.reject({ response: { status: 404 } })
+  await comparison
+  assert.equal(c.snapshot().dashboard, null)
+  await c.attach(progressive, 'a')
+  assert.equal(c.snapshot().dashboard, null)
+  c.dispose()
+})
+
 test('new snapshot retains selected range and queries that range', async () => {
   const { c, calls } = setup()
   const selected = { ...frame.window, start: '2026-10-20T00:00:00+08:00' }

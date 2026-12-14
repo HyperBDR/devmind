@@ -16,13 +16,13 @@ from django.core.cache import cache
 from rest_framework.exceptions import NotFound
 
 from agione_ops.client import AgioneOpsError
-from agione_ops.models import SourceConnection
+from agione_ops.models import ConnectionGrant, SourceConnection
 from agione_ops.observability import set_fields, stage
 from agione_ops.permissions import get_connection_for
 
 _flights = {}
 _flights_lock = threading.Lock()
-_CACHE_SCHEMA = 10
+_CACHE_SCHEMA = 11
 
 
 def _json_value(value):
@@ -96,7 +96,9 @@ def _authorize(connection, user, operation):
             identity["tenant_classification_version"] = classification_version(
                 current, actor
             )
-        if operation == "dashboard" and current.source_kind == "native":
+        if operation in {
+            "dashboard", "dashboard_core", "dashboard_comparison",
+        } and current.source_kind == "native":
             from agione_ops.native_sync_models import NativePublishedSnapshot
 
             latest = NativePublishedSnapshot.objects.filter(
@@ -207,7 +209,47 @@ def _shared_compute(key, compute):
             release_cache_lease(lock_key, owner)
 
 
-def cached_operation(connection, user, query, compute, validate=None):
+def _authorization_scope(identity, revision):
+    authority = [
+        identity["connection_id"], identity["actor_id"],
+        identity["config_version"], identity["credential_version"], revision,
+        identity.get("account_scope_version"),
+        identity.get("tenant_classification_version"),
+    ]
+    return hashlib.sha256(stable_json(authority).encode()).hexdigest()
+
+
+def current_authorization_scope(connection, user):
+    """Fence reuse of a previous UI result even when no version exists."""
+    current, actor, identity = _authorize(connection, user, "snapshot_scope")
+    revision = ConnectionGrant.objects.filter(
+        connection=current, user=actor, can_view=True,
+    ).values_list("revision", flat=True).first()
+    if revision is None:
+        raise NotFound("Connection not found.")
+    return _authorization_scope(identity, revision)
+
+
+def _bind_snapshot_result(result, signature, identity):
+    """Pair separately loaded DTOs without exposing access revisions."""
+    if not signature or not result.get("window"):
+        return result
+    authorization = _authorization_scope(identity, signature["grantRevision"])
+    scope = [
+        authorization, result["dataVersion"], result["window"],
+        signature["contentDigest"], signature.get("parts"),
+    ]
+    return {
+        **result, "authorizationScope": authorization,
+        "snapshotScope": hashlib.sha256(
+            stable_json(scope).encode(),
+        ).hexdigest(),
+    }
+
+
+def cached_operation(
+    connection, user, query, compute, validate=None, *, expected_signature=None,
+):
     """Cache only successful projections, with fresh guards for every caller."""
     operation = query["operation"]
     current, actor, identity = _authorize(connection, user, operation)
@@ -218,17 +260,20 @@ def cached_operation(connection, user, query, compute, validate=None):
     def finish(entry, check_signature=True):
         signature = entry.get("signature")
         if validate is not None:
+            expected = signature if check_signature else expected_signature
             with stage("snapshot_metadata"):
-                signature = validate(
-                    current, actor, query,
-                    expected=signature if check_signature else None,
-                )
+                signature = validate(current, actor, query, expected=expected)
+        if expected_signature is not None and signature != expected_signature:
+            raise AgioneOpsError("SNAPSHOT_CHANGED", status_code=409)
         _, _, after = _authorize(connection, user, operation)
         if {k: v for k, v in identity.items() if k != "finance_version"} != {
             k: v for k, v in after.items() if k != "finance_version"
         }:
             raise NotFound("Connection not found.")
-        return {"result": entry["result"], "signature": signature}
+        result = entry["result"]
+        if operation in {"dashboard_core", "dashboard_comparison", "finance"}:
+            result = _bind_snapshot_result(result, signature, identity)
+        return {"result": result, "signature": signature}
 
     def calculate():
         nonlocal computed

@@ -2,20 +2,29 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from quotation.access import UploadAuthorizationError, can_upload_to_folder
+from quotation.access import (
+    UploadAuthorizationError,
+    can_access_quotation,
+    can_upload_to_folder,
+)
 from quotation.models import (
     EXPORT_ARCHIVE_SYNC_STAGE,
     DocumentAsset,
+    DocumentType,
     ExportJob,
     ExportJobStatus,
     Quotation,
+    QuoteStatus,
     SyncJob,
     SyncJobStatus,
     SyncJobType,
 )
+from quotation.services.feishu_client import FeishuUploadUnconfirmed
+from quotation.services.release_archive import is_release_archive_mount
 from quotation.services.storage_control import (
     StorageRouter,
     active_replica_for_asset,
@@ -29,6 +38,28 @@ TRANSIENT_FEISHU_CODES = {
 }
 
 FEISHU_IP_ALLOWLIST_ERROR = 99991401
+ARCHIVE_UPLOAD_UNCONFIRMED = "archive_upload_unconfirmed"
+
+
+def automatic_quote_route(quotation, actor):
+    """Resolve the dedicated PDF mount without any default fallback."""
+    if not settings.QUOTATION_DOCUMENT_REPLICA_ENABLED:
+        raise LookupError("Remote quotation archiving is disabled.")
+    if (
+        not getattr(actor, "is_active", False)
+        or quotation.status in {QuoteStatus.DRAFT, QuoteStatus.CANCELLED}
+        or not can_access_quotation(actor, quotation)
+    ):
+        raise UploadAuthorizationError()
+    route = StorageRouter().resolve(
+        scope_key="quotation:auto-pdf", document_type=DocumentType.PDF,
+        exact=True,
+    )
+    if not is_release_archive_mount(route.mount) and not can_upload_to_folder(
+        actor, route.mount.root_folder_token,
+    ):
+        raise UploadAuthorizationError()
+    return route
 
 
 def prepare_export_upload_tracking(
@@ -156,6 +187,7 @@ def sync_export_asset(export_job_id: str, asset_id: str) -> dict:
         "quotation_id",
         flat=True,
     ).get(pk=export_job_id)
+    unconfirmed = None
     with transaction.atomic():
         Quotation.objects.select_for_update().get(pk=quotation_id)
         job = (
@@ -167,6 +199,8 @@ def sync_export_asset(export_job_id: str, asset_id: str) -> dict:
             "quotation",
             "quotation_version",
         ).get(pk=asset_id, export_job=job)
+        if job.automatic_archive and job.status == ExportJobStatus.COMPLETED:
+            return {"job_id": job.id, "status": job.status}
         if job.status in {
             ExportJobStatus.UPLOAD_QUEUED,
             ExportJobStatus.UPLOADING,
@@ -174,23 +208,49 @@ def sync_export_asset(export_job_id: str, asset_id: str) -> dict:
             job.status = ExportJobStatus.UPLOADING
             job.finished_at = None
             job.save(update_fields=["status", "finished_at", "updated_at"])
-        if job.requested_by_id and not can_upload_to_folder(
+        if job.automatic_archive:
+            route = automatic_quote_route(job.quotation, job.requested_by)
+            target = route.mount.root_folder_token
+            reconcile = job.error_code == ARCHIVE_UPLOAD_UNCONFIRMED
+            if reconcile and job.archive_folder_token != target:
+                raise FeishuUploadUnconfirmed("Original folder changed.")
+            try:
+                with transaction.atomic():
+                    create_replica(
+                        request=_task_request(job),
+                        asset=asset,
+                        route=route,
+                        folder_token=target,
+                        exact_name=True,
+                        reconcile_only=reconcile,
+                    )
+            except FeishuUploadUnconfirmed as exc:
+                job.archive_folder_token = target
+                job.error_code = ARCHIVE_UPLOAD_UNCONFIRMED
+                job.save(update_fields=[
+                    "archive_folder_token", "error_code", "updated_at",
+                ])
+                unconfirmed = exc
+        elif job.requested_by_id and not can_upload_to_folder(
             job.requested_by,
             job.archive_folder_token,
         ):
             raise UploadAuthorizationError(
                 "Directory upload permission is no longer active"
             )
-    route = StorageRouter().resolve(
-        scope_key=job.quotation.product_line,
-        document_type=asset.doc_type,
-    )
-    create_replica(
-        request=_task_request(job),
-        asset=asset,
-        route=route,
-        folder_token=job.archive_folder_token,
-    )
+    if unconfirmed:
+        raise unconfirmed
+    if not job.automatic_archive:
+        route = StorageRouter().resolve(
+            scope_key=job.quotation.product_line,
+            document_type=asset.doc_type,
+        )
+        create_replica(
+            request=_task_request(job),
+            asset=asset,
+            route=route,
+            folder_token=job.archive_folder_token,
+        )
     assets = list(
         job.assets.select_related(
             "quotation",
@@ -223,18 +283,30 @@ def sync_export_asset(export_job_id: str, asset_id: str) -> dict:
 def mark_upload_failed(job_id: str, exc: Exception) -> str:
     raw_code = getattr(exc, "code", None)
     code = f"feishu_{raw_code}" if raw_code is not None else "upload_failed"
-    if raw_code == FEISHU_IP_ALLOWLIST_ERROR:
+    if isinstance(exc, FeishuUploadUnconfirmed):
+        code = ARCHIVE_UPLOAD_UNCONFIRMED
+        error_message = "The previous PDF upload could not be confirmed."
+    elif isinstance(exc, UploadAuthorizationError):
+        code = "archive_forbidden"
+        error_message = "The user cannot archive to the configured folder."
+    elif isinstance(exc, LookupError):
+        code = "archive_destination_missing"
+        error_message = "The quotation archive folder is not configured."
+    elif raw_code == FEISHU_IP_ALLOWLIST_ERROR:
         error_message = (
             "Feishu rejected the server IP. Add the server public IPv4 "
             "address to the Feishu app IP allowlist, then retry the upload."
         )
     else:
         error_message = "Remote quotation archiving failed"
-    ExportJob.objects.filter(pk=job_id).exclude(
+    jobs = ExportJob.objects.filter(pk=job_id).exclude(
         status=ExportJobStatus.COMPLETED
-    ).update(
-        status=ExportJobStatus.UPLOAD_FAILED,
+    )
+    jobs.exclude(error_code=ARCHIVE_UPLOAD_UNCONFIRMED).update(
         error_code=code[:100],
+    )
+    jobs.update(
+        status=ExportJobStatus.UPLOAD_FAILED,
         error_message=error_message,
         finished_at=timezone.now(),
     )
@@ -244,15 +316,18 @@ def mark_upload_failed(job_id: str, exc: Exception) -> str:
 def reset_upload_for_retry(job_id: str, exc: Exception) -> None:
     raw_code = getattr(exc, "code", None)
     code = f"feishu_{raw_code}" if raw_code is not None else "upload_retry"
-    ExportJob.objects.filter(
+    jobs = ExportJob.objects.filter(
         pk=job_id,
         status__in={
             ExportJobStatus.UPLOAD_QUEUED,
             ExportJobStatus.UPLOADING,
         },
-    ).update(
-        status=ExportJobStatus.UPLOAD_QUEUED,
+    )
+    jobs.exclude(error_code=ARCHIVE_UPLOAD_UNCONFIRMED).update(
         error_code=code[:100],
+    )
+    jobs.update(
+        status=ExportJobStatus.UPLOAD_QUEUED,
         error_message="Transient archive failure; retry queued",
         finished_at=None,
     )

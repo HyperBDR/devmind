@@ -35,6 +35,7 @@ SNAPSHOT_FIELDS = (
     "sales_owner",
     "tax_label",
     "tax_rate",
+    "input_decimals",
     "subtotal_amount",
     "tax_amount",
     "total_amount",
@@ -79,6 +80,7 @@ def build_invoice_snapshot(invoice: Invoice) -> dict:
                 "description",
                 "quantity",
                 "unit_price",
+                "input_decimals",
                 "discount_amount",
                 "net_amount",
                 "tax_rate",
@@ -98,6 +100,9 @@ def record_invoice_revision(
     reason: str = "",
 ) -> InvoiceRevision:
     """Persist the current invoice before applying a formal revision."""
+    from invoice.services.feishu_archive import retain_legacy_archive_link
+
+    retain_legacy_archive_link(invoice)
     return InvoiceRevision.objects.create(
         invoice=invoice,
         revision_no=invoice.revision_no,

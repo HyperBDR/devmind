@@ -1,6 +1,7 @@
 """Independent, authorized finance refresh for native snapshots."""
 
 import logging
+import re
 import time
 import uuid
 from datetime import timedelta
@@ -28,7 +29,7 @@ from agione_ops.observability import safe_code
 from agione_ops.permissions import connections_for, get_connection_for
 
 logger = logging.getLogger(__name__)
-ACTIVE = {"queued", "running", "retrying"}
+ACTIVE_FINANCE_STATES = frozenset({"queued", "running", "retrying"})
 AUTHORITY_ERRORS = {
     "ACCESS_REVOKED", "CLASSIFICATION_CHANGED", "CONFIGURATION_CHANGED",
     "CONNECTION_CHANGED", "FINANCE_AUTHORITY_CHANGED", "NATIVE_DISABLED",
@@ -97,6 +98,53 @@ def _valid(projection, connection, user):
     )
 
 
+def _refresh_status(row):
+    expired = (
+        row.status in ACTIVE_FINANCE_STATES
+        and row.updated_at <= timezone.now() - timedelta(minutes=20)
+    )
+    error = "FINANCE_REFRESH_TIMEOUT" if expired else row.error_code
+    return {
+        "refreshState": "failed" if expired else row.status,
+        "refreshError": (
+            error if re.fullmatch(r"[A-Z0-9_]{1,80}", error) else None
+        ),
+        "refreshUpdatedAt": row.updated_at.isoformat(),
+    }
+
+
+def _refresh_scope(row, classification):
+    from agione_ops.native_sync import digest
+
+    return digest([
+        row.pk, row.config_version, row.credential_version,
+        str(row.operator_id),
+        row.operator_config_version, row.operator_credential_version,
+        classification,
+    ])
+
+
+def finance_status(connection, user):
+    """Read no call or finance JSON while watching an authorized refresh."""
+    from agione_ops.tenant_directory import classification_version
+
+    row = NativeFinanceProjection.objects.filter(
+        connection=connection, user=user,
+    ).only(
+        "config_version", "credential_version", "operator_id",
+        "operator_config_version", "operator_credential_version",
+        "status", "error_code", "updated_at",
+    ).first()
+    if not row or not _valid(row, connection, user):
+        return {"refreshState": "not_collected", "refreshError": None}
+    return {
+        **_refresh_status(row),
+        "refreshScope": _refresh_scope(
+            row, classification_version(connection, user),
+        ),
+    }
+
+
 def _complete_at(data, month, directory_digest=None):
     """Use a previous total only when the entire eligible cohort matches."""
     customers = data.get("customerFinance", {})
@@ -125,7 +173,7 @@ def finance_for(connection, user):
 
     row = NativeFinanceProjection.objects.filter(
         connection=connection, user=user,
-    ).select_related("operator").first()
+    ).first()
     if not row or not _valid(row, connection, user):
         return {**unavailable_finance("NATIVE_FINANCE_NOT_COLLECTED"),
                 "mode": "snapshot", "lastSuccessAt": None}, None
@@ -148,11 +196,9 @@ def finance_for(connection, user):
         return value
 
     last = checked(row.data, row.content_digest)
-    expired = row.status in ACTIVE and row.updated_at <= (
-        timezone.now() - timedelta(minutes=20)
-    )
-    state = "failed" if expired else row.status
-    error = "FINANCE_REFRESH_TIMEOUT" if expired else row.error_code or None
+    status = _refresh_status(row)
+    state = status["refreshState"]
+    error = status["refreshError"]
     verified = row.diagnostic.get("directory_digest")
     last_success = (
         _complete_at(last, month)
@@ -175,7 +221,8 @@ def finance_for(connection, user):
         **result, "mode": "snapshot", "refreshState": state,
         "refreshError": error, "dataStale": stale,
         "lastSuccessAt": last_success,
-        "refreshUpdatedAt": row.updated_at.isoformat(),
+        "refreshUpdatedAt": status["refreshUpdatedAt"],
+        "refreshScope": _refresh_scope(row, current),
         "refreshDiagnostic": finance_diagnostic(row.diagnostic) if error else {},
     }
     version = f"{row.pk}:{row.updated_at.isoformat()}:{state}:{month}"

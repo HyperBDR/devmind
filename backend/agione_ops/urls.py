@@ -66,6 +66,11 @@ urlpatterns = [
         name="agione-ops-finance-refresh",
     ),
     path(
+        "connections/<uuid:connection_id>/finance/status/",
+        views.FinanceStatusAPIView.as_view(),
+        name="agione-ops-finance-status",
+    ),
+    path(
         "connections/<uuid:connection_id>/verify/",
         views.ConnectionVerifyAPIView.as_view(),
         name="agione-ops-verify",

@@ -12,6 +12,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from copy import copy
 from datetime import datetime
+from quotation.decimal_inputs import entered_value
+
 from decimal import ROUND_HALF_UP, Decimal
 from hashlib import sha256
 from io import BytesIO
@@ -1125,6 +1127,19 @@ def render_quotation_xlsx(
             pattern += f'"{suffix}"'
         return pattern
 
+    def entered_cell(source, field, fallback, *, grouped=False, suffix=""):
+        raw = entered_value(source, field, fallback)
+        if raw is None:
+            return None
+        value_ = Decimal(raw)
+        digits = max(0, -value_.as_tuple().exponent)
+        pattern = ("#,##0" if grouped else "0") + ("." + "0" * digits if digits else "")
+        if suffix:
+            pattern += f'"{suffix}"'
+        if len(value_.as_tuple().digits) > 15:
+            return (entered_value(source, field, fallback, grouped=grouped) + suffix, "@")
+        return (numeric_value(value_, decimal_places=digits), pattern)
+
     def money(value_):
         if value_ in (None, "", 0, 0.0):
             return None
@@ -1408,7 +1423,7 @@ def render_quotation_xlsx(
                     if description and section_show_discount and has_item_discount
                     else None
                 ),
-                money(item.get("net_unit_price")) if description else None,
+                numeric_value(item.get("net_unit_price"), decimal_places=4) if description and item.get("net_unit_price") else None,
                 money(item.get("extended_price")) if description else None,
             ]
             for column, content in enumerate(values, 1):
@@ -1449,8 +1464,20 @@ def render_quotation_xlsx(
             ):
                 sheet.cell(row, column).number_format = numeric_format(
                     item.get(field),
+                    decimal_places=4 if field == "net_unit_price" else 2,
                     grouped=True,
                 )
+            if description:
+                for column, field, grouped, suffix in (
+                    (3, "qty", False, ""), (4, "list_price", True, ""),
+                    (5, "discount_percent", False, "%"),
+                ):
+                    if column == 5 and not section_show_discount:
+                        continue
+                    original = entered_cell(item, field, item.get(field), grouped=grouped, suffix=suffix)
+                    if original is not None:
+                        cell = sheet.cell(row, column)
+                        cell.value, cell.number_format = original
             row += 1
             for continuation, height in description_rows[1:]:
                 sheet.cell(row, 2, continuation)
@@ -1532,18 +1559,25 @@ def render_quotation_xlsx(
         totals.append(
             (
                 f"{value('tax_label')} Amount "
-                f"({number_text(value('vat_rate', 0))}%):",
+                f"({entered_value(snapshot, 'vat_rate', value('vat_rate', 0)) or number_text(value('vat_rate', 0))}%):",
                 vat_amount,
             )
         )
     if deduction_amount:
         totals.append(("Deduction Amount:", deduction_amount))
+    custom_amount = snapshot.get("custom_total_amount")
+    custom_label = snapshot.get("custom_total_label") or ""
+    has_custom_total = bool(snapshot.get("input_decimals") and (custom_label or Decimal(str(custom_amount or 0))))
+    if has_custom_total:
+        custom_currency = snapshot.get("custom_total_currency") or snapshot.get("currency") or ""
+        totals.append((f"{custom_label or 'Total'} ({custom_currency}):", custom_amount))
     totals.append(("Grand Total:", snapshot.get("grand_total")))
+
     total_label_start = _label_start_column(
         [*subtotal_labels, *(label for label, _amount in totals)],
     )
     total_label_width = sum(widths[total_label_start - 1 : 6])
-    for label, amount in totals:
+    for idx, (label, amount) in enumerate(totals):
         sheet.merge_cells(
             start_row=row,
             start_column=total_label_start,
@@ -1556,6 +1590,16 @@ def render_quotation_xlsx(
             amount,
             grouped=True,
         )
+        field = (
+            "deduction_amount" if label == "Deduction Amount:"
+            else "custom_total_amount" if has_custom_total and idx == len(totals) - 2
+            else None
+        )
+        if field:
+            original = entered_cell(snapshot, field, amount, grouped=True)
+            if original is not None:
+                cell = sheet.cell(row, 7)
+                cell.value, cell.number_format = original
         style_range(
             row,
             total_label_start,

@@ -6,21 +6,12 @@ const source = readFileSync(
   new URL('../src/modules/quotation/components/QuotationList.vue', import.meta.url),
   'utf8',
 )
-const enLocale = readFileSync(
-  new URL('../src/modules/quotation/locales/en.json', import.meta.url),
-  'utf8',
-)
-const archiveApi = readFileSync(
-  new URL('../src/modules/quotation/api/exports.ts', import.meta.url),
-  'utf8',
-)
+test('quote rows can download but cannot start an ad hoc Feishu upload', () => {
+  assert.match(source, /handleDownloadClick\(quote, \$event\)/)
+  assert.doesNotMatch(source, /UploadCloud|FeishuFolderPickerModal/)
+})
 
-test('Feishu upload lets the user choose a managed archive folder', () => {
-  assert.match(source, /archiveQuotationFile\(quote\.id, exportFormat/)
-  assert.match(source, /FeishuFolderPickerModal/)
-  assert.match(source, /folderPickerOpen/)
-  assert.match(source, /handleFeishuFolderSelected/)
-  assert.match(source, /archiveFolderToken/)
-  assert.match(archiveApi, /archive_folder_token: options\.archiveFolderToken/)
-  assert.match(enLocale, /"toastUploadFailed": "Upload to Feishu failed\. Check the archive folder configuration"/)
+test('quote retry uses the persisted automatic archive job', () => {
+  assert.match(source, /quote\.feishuArchive\?\.status === 'upload_failed'/)
+  assert.match(source, /retryQuotationUpload\(archive\.jobId\)/)
 })

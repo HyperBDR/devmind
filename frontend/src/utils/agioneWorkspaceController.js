@@ -1,10 +1,16 @@
 const VIEWS = new Set(['focus', 'aggregate', 'portrait'])
+const ACTIVE_FINANCE = new Set(['queued', 'running', 'retrying'])
+const FINANCE_POLL_MS = 5000
+const FINANCE_TIMEOUT_MS = 20 * 60 * 1000
 const empty = () => ({
   view: 'focus',
   connectionId: '',
   dataVersion: '',
   isLive: false,
   requestId: '',
+  progressive: false,
+  authorizationScope: '',
+  snapshotScope: '',
   provenance: null,
   window: null,
   cachedWindow: null,
@@ -43,7 +49,8 @@ const empty = () => ({
   signal: ''
 })
 const unwrap = (response) => response?.data?.data
-const denied = (error) => [401, 403, 404].includes(error?.response?.status)
+const denied = (error) => [401, 403, 404].includes(error?.response?.status) ||
+  error?.response?.data?.data?.errorCode === 'SNAPSHOT_EPOCH_CHANGED'
 const failure = (error) => {
   const payload = error?.response?.data?.data
   const code = payload?.errorCode ||
@@ -77,6 +84,39 @@ const sameWindow = (left, right) => left === right || (
   left.timezone === right.timezone
 )
 
+function mergeComparison(dashboard, data) {
+  const comparison = data.comparison
+  if (comparison.state !== 'READY') return { ...dashboard, comparison }
+  const customers = (dashboard.customers || []).map((row) => {
+    const prior = data.customers?.[row.customerTenantId]
+    if (!prior) return row
+    const count = prior.summary.requestCount
+    const current = row.summary.requestCount
+    const inactivity = row.inactivity?.state === 'READY'
+      ? { ...row.inactivity, limitedSample: current + count < 3 }
+      : prior.inactivity || row.inactivity
+    return {
+      ...row, inactivity, previous: prior.summary,
+      comparisonState: count ? 'READY' : 'NO_BASELINE',
+      comparisonReason: count ? null : '此客户前期无调用记录，无法计算变化比例',
+      changePercent: count ? 100 * (current - count) / count : null
+    }
+  })
+  const byId = new Map(customers.map(row => [row.customerTenantId, row]))
+  const lookup = row => byId.get(row.customerTenantId) || row
+  const lists = Object.fromEntries(
+    ['blocked', 'worklist', 'affectedCustomers'].filter(
+      name => Array.isArray(dashboard[name])
+    ).map(name => [name, dashboard[name].map(lookup)])
+  )
+  return {
+    ...dashboard, ...lists, comparison, customers,
+    lead: dashboard.lead && lookup(dashboard.lead),
+    inactivityState: customers.every(row => row.inactivity?.state === 'READY')
+      ? 'READY' : 'PARTIAL'
+  }
+}
+
 export async function requestPreviousComparison(workspace, controller) {
   const before = workspace.snapshot()
   const selection = controller.snapshot()
@@ -97,7 +137,8 @@ export async function requestPreviousComparison(workspace, controller) {
   if (!unchanged() || controller.snapshot().error ||
       controller.snapshot().syncing) return
   if (controller.snapshot().windowMissing) return 'current_required'
-  await workspace.reload()
+  if (workspace.snapshot().progressive) await workspace.waitForComparison()
+  else await workspace.reload()
   const after = workspace.snapshot()
   if (!unchanged() || after.error || controller.snapshot().syncing) return
   if (after.coverage?.partial) return 'current_required'
@@ -120,7 +161,12 @@ export function createAgioneWorkspaceController(api, onChange = () => {}) {
   let authEpoch = 0
   let activeLoad = null
   let financeTimer = null
+  let financeAbort = null
+  let financeRevision = 0
+  let comparisonLoad = null
+  let financeVisible = true
   let attachedFrame = null
+  let deniedFrame = null
   const canonical = (value) => JSON.stringify(value, (_, item) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) return item
     return Object.fromEntries(Object.entries(item).sort(([a], [b]) =>
@@ -129,9 +175,16 @@ export function createAgioneWorkspaceController(api, onChange = () => {}) {
   const cancelled = (error) => error?.name === 'AbortError' ||
     error?.name === 'CanceledError' || error?.code === 'ERR_CANCELED'
   const domain = () => canonical([session, authEpoch, state.connectionId])
-  function clearWork(keepPages = false) {
+  function cancelFinancePoll() {
     clearTimeout(financeTimer)
     financeTimer = null
+    financeAbort?.abort()
+    financeAbort = null
+  }
+  function clearWork(keepPages = false) {
+    cancelFinancePoll()
+    financeRevision++
+    comparisonLoad = null
     if (!keepPages) pageCache.clear()
     profileCache.clear()
     optionsCache.clear()
@@ -141,7 +194,7 @@ export function createAgioneWorkspaceController(api, onChange = () => {}) {
   }
   const pageFields = [
     'analysis', 'trend', 'customers', 'profile', 'dashboard', 'overview',
-    'finance', 'capabilities', 'coverage', 'selectedCustomerId'
+      'finance', 'capabilities', 'coverage', 'selectedCustomerId', 'snapshotScope'
   ]
   function pageKey() {
     const payload = state.view === 'aggregate'
@@ -208,7 +261,7 @@ export function createAgioneWorkspaceController(api, onChange = () => {}) {
           ...(state.window ? { window: state.window } : {}), payload }
       : body(operation, payload, extra)
     const key = canonical([authorizationDomain, generation, state.view,
-      state.requestId, live, query])
+      state.requestId, live, query, operation === 'finance' ? financeRevision : 0])
     if (inFlight.has(key)) {
       const pending = inFlight.get(key)
       pending.seq = request
@@ -250,6 +303,7 @@ export function createAgioneWorkspaceController(api, onChange = () => {}) {
   }
   function authorizationFailure(error) {
     if (denied(error)) {
+      deniedFrame = attachedFrame
       epoch++
       request++
       detail++
@@ -266,6 +320,7 @@ export function createAgioneWorkspaceController(api, onChange = () => {}) {
   function reset(key = '') {
     clearWork()
     attachedFrame = null
+    deniedFrame = null
     authEpoch++
     epoch++
     request++
@@ -275,8 +330,14 @@ export function createAgioneWorkspaceController(api, onChange = () => {}) {
     if (!disposed) onChange(state)
   }
   function attach(frame, connectionId, selectedWindow = null) {
+    if (frame && frame === deniedFrame) return
     const live = frame?.isLive === true && frame?.provenance?.mode === 'live'
     const frameKey = live ? frame.requestId : frame?.dataVersion
+    const response = live ? frame?.liveResponse : frame?.snapshotResponse || frame?.liveResponse
+    const authority = frame?.authorizationScope || response?.authorizationScope || ''
+    const progressive = !live && response?.operation === 'dashboard_core'
+    const sameAuthority = state.connectionId === connectionId &&
+      state.authorizationScope === authority
     if (!frameKey || !connectionId) {
       if (state.connectionId) {
         clearWork()
@@ -290,7 +351,7 @@ export function createAgioneWorkspaceController(api, onChange = () => {}) {
       return
     }
     if (
-      state.connectionId === connectionId &&
+      sameAuthority &&
       (live ? state.requestId === frameKey : state.dataVersion === frameKey)
     ) {
       if (selectedWindow && frame.window &&
@@ -309,7 +370,7 @@ export function createAgioneWorkspaceController(api, onChange = () => {}) {
       Date.parse(selectedWindow.endExclusive) <= Date.parse(frame.window.endExclusive)
     const effectiveWindow = selectedFits ? selectedWindow : frame.window
     const nativeSnapshot = frame.provenance?.kind === 'native_snapshot'
-    const retain = state.connectionId === connectionId && !live &&
+    const retain = sameAuthority && !live &&
       (!nativeSnapshot || sameWindow(state.window, effectiveWindow)) &&
       (view === 'focus' ? state.dashboard :
         view === 'aggregate' ? state.analysis : state.customers)
@@ -317,8 +378,8 @@ export function createAgioneWorkspaceController(api, onChange = () => {}) {
       ? { customerIds: state.customerIds, filters: state.filters } : {}
     const retained = retain
       ? Object.fromEntries(pageFields.map((key) => [key, state[key]])) : {}
-    clearWork(state.connectionId === connectionId && !live)
-    if (state.connectionId !== connectionId) authEpoch++
+    clearWork(sameAuthority && !live)
+    if (!sameAuthority) authEpoch++
     epoch++
     request++
     detail++
@@ -332,13 +393,14 @@ export function createAgioneWorkspaceController(api, onChange = () => {}) {
       connectionId,
       dataVersion: live ? '' : frame.dataVersion,
       isLive: live,
+      progressive,
+      authorizationScope: authority,
+      snapshotScope: '',
       requestId: live ? frameKey : '',
       provenance: frame.provenance || null,
       window: effectiveWindow,
       cachedWindow: live ? null : frame.window
     })
-    const response = live ? frame.liveResponse
-      : frame.snapshotResponse || frame.liveResponse
     const snapshotResponse = !live &&
       Date.parse(effectiveWindow?.start) === Date.parse(frame.window?.start) &&
       Date.parse(effectiveWindow?.endExclusive) === Date.parse(frame.window?.endExclusive) &&
@@ -353,25 +415,10 @@ export function createAgioneWorkspaceController(api, onChange = () => {}) {
       view === 'focus' &&
       !state.customerIds.length &&
       !Object.values(state.filters).some(values => values.length) &&
-      response?.operation === 'dashboard' &&
+      ['dashboard', 'dashboard_core'].includes(response?.operation) &&
       response?.data
     ) {
-      const generation = epoch
-      const seq = request
-      publish({
-        dashboard: response.data,
-        trend: dashboardTrend(response.data),
-        overview: response.overview || null,
-        capabilities: response.capabilities || {},
-        coverage: response.coverage || null,
-        finance: response.data.finance || null,
-        loading: false, stale: false
-      })
-      const key = pageKey()
-      remember(key, generation, seq)
-      if (!Object.prototype.hasOwnProperty.call(response.data, 'finance'))
-        void loadFinance(generation, seq, key)
-      else scheduleFinance(response.data.finance, generation, seq, key)
+      applyDashboard(response, epoch, request, pageKey())
       return
     }
     return load()
@@ -382,6 +429,7 @@ export function createAgioneWorkspaceController(api, onChange = () => {}) {
     const key = pageKey()
     if (activeLoad?.key === key && activeLoad.generation === epoch &&
         activeLoad.seq === request) return activeLoad.promise
+    cancelFinancePoll()
     const generation = epoch
     const seq = ++request
     const cached = pageCache.get(key)
@@ -456,20 +504,9 @@ export function createAgioneWorkspaceController(api, onChange = () => {}) {
         remember(key, generation, seq)
         void loadFinance(generation, seq, key)
       } else {
-        const dashboard = await call('dashboard')
+        const dashboard = await call(state.progressive ? 'dashboard_core' : 'dashboard')
         if (!valid(generation, seq)) return
-        publish({ dashboard: dashboard.data,
-          trend: dashboardTrend(dashboard.data),
-          overview: dashboard.overview || null,
-          capabilities: dashboard.capabilities || {},
-          coverage: dashboard.coverage || null,
-          finance: dashboard.data?.finance || null,
-          loading: false, refreshing: false, stale: false })
-        remember(key, generation, seq)
-        if (!Object.prototype.hasOwnProperty.call(
-          dashboard.data || {}, 'finance'))
-          void loadFinance(generation, seq, key)
-        else scheduleFinance(dashboard.data.finance, generation, seq, key)
+        applyDashboard(dashboard, generation, seq, key)
       }
     } catch (error) {
       if (valid(generation, seq)) {
@@ -481,10 +518,95 @@ export function createAgioneWorkspaceController(api, onChange = () => {}) {
       }
     }
   }
-  async function loadFinance(generation, seq, key = pageKey()) {
+
+  function applyDashboard(result, generation, seq, key) {
+    const changedAuthority = state.progressive &&
+      result.authorizationScope !== state.authorizationScope
+    if (changedAuthority) {
+      clearWork()
+      authEpoch++
+      key = pageKey()
+    }
+    const coverage = attachedFrame?.fallbackReason &&
+      sameWindow(attachedFrame.window, state.window)
+      ? { ...result.coverage, ...attachedFrame.coverage }
+      : result.coverage
+    publish({
+      dashboard: result.data, trend: dashboardTrend(result.data),
+      overview: result.overview || null, capabilities: result.capabilities || {},
+      coverage: coverage || null, finance: result.data.finance || null,
+      snapshotScope: result.snapshotScope || '',
+      authorizationScope: result.authorizationScope || '',
+      loading: false, refreshing: false, stale: false,
+      ...(changedAuthority ? { profile: null, drawer: null, evidence: null } : {})
+    })
+    remember(key, generation, seq)
+    if (state.progressive && result.data.comparison?.state === 'PENDING') {
+      const entry = { promise: null }
+      comparisonLoad = entry
+      entry.promise = loadComparison(generation, seq, key).finally(() => {
+        if (comparisonLoad === entry) comparisonLoad = null
+      })
+    }
+    if (!Object.prototype.hasOwnProperty.call(result.data, 'finance'))
+      void loadFinance(generation, seq, key)
+    else scheduleFinance(result.data.finance, generation, seq, key)
+  }
+
+  function matchesDashboard(result) {
+    if (!state.progressive) return true
+    if (result.authorizationScope !== state.authorizationScope) {
+      authorizationFailure({ response: { status: 403 } })
+      return false
+    }
+    return sameWindow(result.window, state.window) &&
+      (state.view !== 'focus' || result.snapshotScope === state.snapshotScope)
+  }
+
+  async function loadComparison(generation, seq, key) {
+    try {
+      const result = await call('dashboard_comparison')
+      if (!valid(generation, seq)) return
+      if (!matchesDashboard(result)) throw new Error('Comparison scope changed')
+      const dashboard = mergeComparison(state.dashboard, result.data)
+      publish({ dashboard, trend: dashboardTrend(dashboard) })
+      remember(key, generation, seq)
+    } catch (error) {
+      if (valid(generation, seq) && !cancelled(error)) {
+        const comparison = { state: 'UNAVAILABLE', reason: failure(error) }
+        const dashboard = { ...state.dashboard, comparison }
+        publish({ dashboard, trend: dashboardTrend(dashboard) })
+      }
+    }
+  }
+
+  function publishFinance(finance) {
+    const revoked = state.progressive && state.finance?.refreshScope && (
+      finance?.refreshState === 'not_collected' ||
+      (finance?.refreshScope && finance.refreshScope !== state.finance.refreshScope)
+    )
+    let profile = state.profile
+    if (revoked) {
+      detail++
+      pageCache.clear()
+      profileCache.clear()
+      const value = profile?.value
+      if (value) profile = { ...profile, value: {
+        ...value, finance: { available: false, reason: 'NATIVE_FINANCE_NOT_COLLECTED' }
+      } }
+    }
+    publish({ finance, ...(state.dashboard ? {
+      dashboard: { ...state.dashboard, finance }
+    } : {}), ...(revoked ? { profile } : {}) })
+  }
+
+  async function loadFinance(generation, seq, key = pageKey(), deadline) {
+    if (!financeVisible) return
+    const revision = financeRevision
     try {
       const result = await call('finance')
-      if (valid(generation, seq)) {
+      if (valid(generation, seq) && revision === financeRevision) {
+        if (!matchesDashboard(result)) return
         const previous = state.finance
         const finance = result.data
         const active = ['stale', 'queued', 'running', 'retrying'].includes(
@@ -503,41 +625,96 @@ export function createAgioneWorkspaceController(api, onChange = () => {}) {
           ? { ...state.profile, value: { ...state.profile.value,
               finance: { available: false, reason: finance?.reason } } }
           : state.profile
-        publish({ finance, profile, ...(state.dashboard ? {
-          dashboard: { ...state.dashboard, finance }
-        } : {}) })
+        if (refreshProfile && profile !== state.profile) publish({ profile })
+        publishFinance(finance)
         remember(key, generation, seq)
         if (refreshProfile) void selectCustomer(refreshProfile)
-        scheduleFinance(finance, generation, seq, key)
+        scheduleFinance(finance, generation, seq, key, deadline)
       }
     } catch (error) {
-      if (valid(generation, seq) && !cancelled(error)) {
-        publish({ finance: { available: false, reason: failure(error) } })
+      if (valid(generation, seq) && revision === financeRevision && !cancelled(error)) {
+        publishFinance({ ...state.finance, refreshState: 'failed',
+          refreshError: 'FINANCE_REFRESH_FAILED', reason: failure(error) })
         remember(key, generation, seq)
       }
     }
   }
   async function refreshFinance() {
+    if (ACTIVE_FINANCE.has(state.finance?.refreshState)) return
     const generation = epoch, seq = request
-    publish({ financeRefreshError: '', finance: { ...state.finance, refreshState: 'queued' } })
+    cancelFinancePoll()
+    const revision = ++financeRevision
+    publish({ financeRefreshError: '' })
+    publishFinance({ ...state.finance, refreshState: 'queued', refreshError: null })
     try {
       await api.refreshFinance(state.connectionId)
-      if (valid(generation, seq)) await loadFinance(generation, seq)
+      if (valid(generation, seq) && revision === financeRevision)
+        await pollFinance(generation, seq, pageKey(), Date.now() + FINANCE_TIMEOUT_MS)
     } catch (error) {
-      if (valid(generation, seq)) publish({
-        financeRefreshError: failure(error),
-        finance: { ...state.finance, refreshState: 'failed' }
-      })
+      if (valid(generation, seq) && revision === financeRevision &&
+          !authorizationFailure(error)) {
+        publish({ financeRefreshError: failure(error) })
+        publishFinance({ ...state.finance, refreshState: 'failed',
+          refreshError: 'FINANCE_REFRESH_FAILED' })
+      }
     }
   }
-  function scheduleFinance(finance, generation, seq, key) {
-    clearTimeout(financeTimer)
-    financeTimer = null
-    if (!valid(generation, seq) ||
-        !['stale', 'queued', 'running', 'retrying'].includes(
-          finance?.refreshState
-        )) return
-    financeTimer = setTimeout(() => loadFinance(generation, seq, key), 5000)
+
+  async function pollFinance(generation, seq, key, deadline) {
+    if (!financeVisible || !valid(generation, seq) || state.view === 'aggregate') return
+    if (Date.now() >= deadline) {
+      publishFinance({ ...state.finance, refreshState: 'failed',
+        refreshError: 'FINANCE_REFRESH_TIMEOUT' })
+      remember(key, generation, seq)
+      return
+    }
+    if (!state.progressive || !api.financeStatus)
+      return loadFinance(generation, seq, key, deadline)
+    financeAbort = new AbortController()
+    const abort = financeAbort
+    try {
+      const status = unwrap(await api.financeStatus(state.connectionId, { signal: abort.signal }))
+      if (!valid(generation, seq) || abort.signal.aborted) return
+      const sameScope = !!status.refreshScope &&
+        state.finance?.refreshScope === status.refreshScope
+      const finance = {
+        ...(sameScope ? state.finance : { available: false }),
+        ...status
+      }
+      const becameReady = status.refreshState === 'ready' &&
+        state.finance?.refreshState !== 'ready'
+      const terminalChange = !!status.refreshUpdatedAt &&
+        ['ready', 'failed', 'partial'].includes(status.refreshState) &&
+        (status.refreshState !== state.finance?.refreshState ||
+         status.refreshUpdatedAt !== state.finance?.refreshUpdatedAt)
+      if (becameReady || terminalChange) {
+        if (!sameScope) publishFinance({ available: false, refreshState: 'running' })
+        await loadFinance(generation, seq, key, deadline)
+        return
+      }
+      publishFinance(finance)
+      remember(key, generation, seq)
+      scheduleFinance(finance, generation, seq, key, deadline)
+    } catch (error) {
+      if (valid(generation, seq) && !abort.signal.aborted &&
+          !authorizationFailure(error)) {
+        publishFinance({ ...state.finance, refreshState: 'failed',
+          refreshError: 'FINANCE_REFRESH_FAILED' })
+      }
+    } finally {
+      if (financeAbort === abort) financeAbort = null
+    }
+  }
+
+  function scheduleFinance(finance, generation, seq, key,
+    deadline = Date.now() + FINANCE_TIMEOUT_MS) {
+    cancelFinancePoll()
+    if (!financeVisible || !valid(generation, seq) || state.view === 'aggregate' ||
+        !ACTIVE_FINANCE.has(finance?.refreshState)) return
+    financeTimer = setTimeout(() => {
+      financeTimer = null
+      void pollFinance(generation, seq, key, deadline)
+    }, Math.min(FINANCE_POLL_MS, Math.max(0, deadline - Date.now())))
     financeTimer?.unref?.()
   }
   function setView(view) {
@@ -656,6 +833,7 @@ export function createAgioneWorkspaceController(api, onChange = () => {}) {
     publish({
       ...clearedPage,
       ...(changedNativeWindow ? { loading: true, stale: false } : {}),
+      snapshotScope: '',
       window,
       analysisPage: 1,
       customerPage: 1,
@@ -871,12 +1049,19 @@ export function createAgioneWorkspaceController(api, onChange = () => {}) {
     reset,
     attach,
     load,
+    waitForComparison: () => comparisonLoad?.promise,
+    setFinanceVisible: visible => {
+      financeVisible = visible
+      if (!visible) cancelFinancePoll()
+      else scheduleFinance(state.finance, epoch, request, pageKey())
+    },
     reload: () => { clearWork(true); request++; return load() },
     classificationChanged: () => {
       clearWork(); request++; detail++
       publish({ customerIds: [], selectedCustomerId: '', forceSelected: false,
-        profile: null, drawer: null, evidence: null,
-        refreshing: true, stale: true })
+        profile: null, drawer: null, evidence: null, finance: null,
+        dashboard: null, analysis: null, customers: null, trend: null,
+        snapshotScope: '', refreshing: true, stale: false })
       return load()
     },
     setView,

@@ -6691,7 +6691,21 @@
       "interrupted": "Interrupted",
       "dispatch_failed": "Dispatch failed"
     },
+    "syncPhase": {
+      "identity": "Verifying source identity",
+      "directory": "Verifying the customer directory",
+      "models": "Reading model metadata",
+      "incremental": "Reusing verified history",
+      "calls": "Fetching usage records",
+      "splitting": "Splitting the request window",
+      "staging": "Saving collected records",
+      "finance": "Reading financial data",
+      "publishing": "Validating and publishing",
+      "succeeded": "Published"
+    },
     "retryPage": "Retry",
+    "financeRefreshFailed": "Finance refresh failed",
+    "lastFinanceCollection": "Last collected: {time} (UTC+08:00)",
     "workspaceLoading": "Loading usage data…",
     "unsupportedSource": "This connection does not support this view. Choose an authorized AGIOne connection.",
     "clear": "Clear",

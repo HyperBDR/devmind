@@ -98,7 +98,10 @@ function financeMarkup(finance, { starting = false, locale = 'zh-CN' } = {}) {
   const summary = !partial && ((finance.periodSummaries || [])
     .find(item => item.period === finance.requestedMonth) || finance.periodSummaries?.at(-1))
   const live = finance.mode === 'live'
-  const times = live ? readTime(finance.fetchedAt || finance.latestReadAt, locale) : finance.oldestReadAt === finance.latestReadAt ? readTime(finance.latestReadAt, locale) : `${readTime(finance.oldestReadAt, locale)} — ${readTime(finance.latestReadAt, locale)}`
+  const latest = finance.latestReadAt || finance.fetchedAt
+  const times = live || !finance.oldestReadAt || finance.oldestReadAt === latest
+    ? readTime(live ? finance.fetchedAt || latest : latest, locale)
+    : `${readTime(finance.oldestReadAt, locale)} — ${readTime(latest, locale)}`
   const stale = finance.dataStale === true
   const warning = finance.staleCustomers > 0 || stale ||
     finance.refreshState === 'failed' || partial

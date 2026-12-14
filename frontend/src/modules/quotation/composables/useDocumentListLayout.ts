@@ -1,0 +1,49 @@
+import { ref, watch, type Ref } from 'vue'
+
+/** Reserve space for the actual unwrapped content of the current page. */
+export function useDocumentListLayout(table: Ref<HTMLTableElement | null>) {
+  const amountWidth = ref(168)
+  const actionsWidth = ref(156)
+  const availableWidth = ref(0)
+
+  watch(table, (element, _, onCleanup) => {
+    if (!element?.parentElement) return
+    const scroller = element.parentElement
+    let amounts: HTMLElement[] = []
+    let actions: HTMLElement[] = []
+    function measure() {
+      const required = (contents: HTMLElement[], minimum: number) =>
+        contents.reduce((width, content) => {
+          const cell = content.closest('td')
+          if (!cell) return width
+          // The span or action strip has intrinsic width independently of its cell.
+          const padding = cell.offsetWidth - cell.clientWidth
+          const style = getComputedStyle(cell)
+          return Math.max(width, Math.ceil(content.getBoundingClientRect().width
+            + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)
+            + padding + 1))
+        }, minimum)
+      availableWidth.value = scroller.clientWidth
+      amountWidth.value = required(amounts, 168)
+      actionsWidth.value = required(actions, 156)
+    }
+    const sizes = new ResizeObserver(measure)
+    function observeContent() {
+      sizes.disconnect()
+      sizes.observe(scroller)
+      amounts = [...element!.querySelectorAll<HTMLElement>('.dm-document-amount')]
+      actions = [...element!.querySelectorAll<HTMLElement>('.dm-document-actions')]
+      for (const content of [...amounts, ...actions]) sizes.observe(content)
+      measure()
+    }
+    const rows = new MutationObserver(observeContent)
+    rows.observe(element, { childList: true, characterData: true, subtree: true })
+    observeContent()
+    onCleanup(() => {
+      sizes.disconnect()
+      rows.disconnect()
+    })
+  }, { flush: 'post' })
+
+  return { amountWidth, actionsWidth, availableWidth }
+}

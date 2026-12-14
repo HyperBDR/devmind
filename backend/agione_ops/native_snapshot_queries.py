@@ -11,21 +11,24 @@ from django.core.exceptions import ValidationError
 from django.db.models import Q
 from rest_framework.exceptions import APIException
 
-from agione_ops.snapshot_chunks import snapshot_rows
 from agione_ops.client import AgioneOpsError
 from agione_ops.models import ConnectionGrant, DatasetVersion
 from agione_ops.native_account_scope import (
-    FINANCE_SCOPE_VERSION, INTERNAL_TENANT_IDS, external_rows,
+    FINANCE_SCOPE_VERSION, external_rows, tenant_classification,
 )
-from agione_ops.native_analytics import LiveAnalytics, entity, parse_time, summary
+from agione_ops.native_analytics import (
+    LiveAnalytics, entity, parse_time, summary,
+)
 from agione_ops.native_finance import finance_for_window, unavailable_finance
-from agione_ops.native_sync import validate_snapshot_data
+from agione_ops.native_sync import digest, validate_snapshot_data
 from agione_ops.native_sync_models import NativePublishedSnapshot
 from agione_ops.permissions import get_connection_for
+from agione_ops.snapshot_chunks import snapshot_rows
 
 OPERATIONS = frozenset({
     "dashboard", "schema", "analysis", "trend", "customers", "profile",
-    "requests", "evidence", "finance",
+    "requests", "evidence", "finance", "dashboard_core",
+    "dashboard_comparison",
 })
 
 
@@ -110,15 +113,17 @@ def validate_native_snapshot(connection, user, query, expected=None):
         "version__window_end", "version__published_at",
         "version__run__config_version", "version__run__credential_version",
     ).first()
-    grant = ConnectionGrant.objects.get(
+    grant_revision = ConnectionGrant.objects.filter(
         connection=current, user=fresh, can_view=True,
-    )
+    ).values_list("revision", flat=True).first()
+    if grant_revision is None:
+        _fail("ACCESS_REVOKED", 403)
     signature = {
         "state": "not_collected", "dataVersion": None,
         "contentDigest": None, "connectionId": str(current.pk),
         "userId": str(fresh.pk), "configVersion": current.config_version,
         "credentialVersion": current.credential_version,
-        "grantRevision": grant.revision,
+        "grantRevision": grant_revision,
     }
     if row is not None:
         if (
@@ -164,7 +169,9 @@ def validate_native_snapshot(connection, user, query, expected=None):
             ]
             signature["windowStart"] = requested_start.isoformat()
             signature["windowEndExclusive"] = requested_end.isoformat()
-    if signature["state"] == "ready" and query["operation"] == "dashboard":
+    if signature["state"] == "ready" and query["operation"] in {
+        "dashboard", "dashboard_comparison",
+    }:
         start, end = _window(query, signature)
         prior_start = start - (end - start)
         if prior_start < parse_time(signature["windowStart"]):
@@ -239,7 +246,14 @@ def _composite_rows(parts, snapshot, snapshot_version):
             (index, parse_time(item["start"]), parse_time(item["end"]))
             for index, item in slices
         ]
-        for position, item in enumerate(snapshot_rows(source)):
+        merged = []
+        for start, end in sorted((start, end) for _, start, end in intervals):
+            if merged and start <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+            else:
+                merged.append((start, end))
+        rows_for_parts = _verified_rows(source, intervals=merged)
+        for position, item in enumerate(rows_for_parts):
             at = parse_time(item["occurred_at"])
             match = next((index for index, start, end in intervals
                           if start <= at < end), None)
@@ -275,21 +289,60 @@ def _base(connection, operation, signature):
     }
 
 
-def apply_dashboard_observations(data, engine, previous, coverage):
-    """Expose only observations backed by complete collected windows."""
-    complete = coverage.get("pagingComplete") and not coverage.get("partial")
-    filters = engine.filters
-    all_results = not filters.get(
+def _all_results(filters):
+    return not filters.get(
         "failure_types", filters.get("failureTypes", []),
     ) and set(filters.get("statuses", [])) in (
         set(), {"SUCCESS", "FAILURE", "UNKNOWN"},
     )
-    if previous is not None and complete:
-        data["comparison"] = {
+
+
+def _inactivity(rows, end):
+    last = max(parse_time(row["occurred_at"]) for row in rows)
+    zone = ZoneInfo("Asia/Shanghai")
+    days = (end.astimezone(zone).date() - last.astimezone(zone).date()).days
+    return {
+        "state": "READY", "daysWithoutCalls": max(0, days - 1),
+        "lastObservedAt": last.isoformat(),
+        "limitedSample": len(rows) < 3, "reason": None,
+    }
+
+
+def _complete(coverage):
+    return coverage.get("pagingComplete") and not coverage.get("partial")
+
+
+def _comparison(previous, conflict=False, complete=True):
+    if previous is not None:
+        return {
             "state": "READY", "reason": None,
             "basis": "LOCAL_PUBLISHED_SNAPSHOT",
             "summary": summary(previous.global_rows),
         }
+    result = {
+        "state": "UNAVAILABLE",
+        "reason": "前期缺少完整快照，暂不可比",
+        "basis": "LOCAL_PUBLISHED_SNAPSHOT", "summary": None,
+    }
+    if conflict:
+        result.update(
+            reason="租户目录已变化，前期暂不可比",
+            reasonCode="SNAPSHOT_DIRECTORY_CHANGED",
+        )
+    elif not complete:
+        result.update(
+            reason="本期数据覆盖不完整，暂不可比",
+            reasonCode="CURRENT_WINDOW_PARTIAL",
+        )
+    return result
+
+
+def apply_dashboard_observations(data, engine, previous, coverage):
+    """Expose only observations backed by complete collected windows."""
+    complete = _complete(coverage)
+    all_results = _all_results(engine.filters)
+    if previous is not None and complete:
+        data["comparison"] = _comparison(previous)
     for customer in data["customers"]:
         cid = customer["customerTenantId"]
         current_rows = engine.customer_global_rows.get(cid, [])
@@ -309,16 +362,7 @@ def apply_dashboard_observations(data, engine, previous, coverage):
             )
         observed = current_rows + prior_rows
         if complete and all_results and observed:
-            last = max(parse_time(row["occurred_at"]) for row in observed)
-            zone = ZoneInfo("Asia/Shanghai")
-            days = max(0, (
-                engine.end.astimezone(zone).date() - last.astimezone(zone).date()
-            ).days - 1)
-            customer["inactivity"] = {
-                "state": "READY", "daysWithoutCalls": days,
-                "lastObservedAt": last.isoformat(),
-                "limitedSample": len(observed) < 3, "reason": None,
-            }
+            customer["inactivity"] = _inactivity(observed, engine.end)
         elif not all_results:
             customer["inactivity"] = {
                 "state": "FILTER_NOT_APPLICABLE", "daysWithoutCalls": None,
@@ -332,6 +376,126 @@ def apply_dashboard_observations(data, engine, previous, coverage):
     data["inactivityState"] = (
         "READY" if all(x == "READY" for x in states) else "PARTIAL"
     )
+
+
+def _read_snapshot(version_id, content_digest):
+    snapshot = NativePublishedSnapshot.objects.select_related(
+        "version",
+    ).get(version_id=version_id)
+    try:
+        validate_snapshot_data(snapshot.data, content_digest)
+    except (ValueError, APIException, ValidationError) as error:
+        raise AgioneOpsError(
+            "SNAPSHOT_CONTENT_INVALID", status_code=409,
+        ) from error
+    return snapshot
+
+
+def _verified_rows(snapshot, *args, **kwargs):
+    try:
+        yield from snapshot_rows(snapshot, *args, **kwargs)
+    except (ValueError, ValidationError) as error:
+        raise AgioneOpsError(
+            "SNAPSHOT_CONTENT_INVALID", status_code=409,
+        ) from error
+
+
+def _rows_in_window(snapshot, start, end):
+    return (
+        row for row in _verified_rows(snapshot, start, end)
+        if start <= parse_time(row["occurred_at"]) < end
+    )
+
+
+def _previous_rows(snapshot, signature, prior_start, start):
+    """Read only the comparable prior window, not the current call rows."""
+    if signature.get("previousParts"):
+        return _composite_rows(
+            signature["previousParts"], snapshot, signature["dataVersion"],
+        )
+    if prior_start >= parse_time(signature["windowStart"]):
+        prior = snapshot
+    elif signature.get("previousVersion"):
+        prior = _read_snapshot(
+            signature["previousVersion"], signature["previousDigest"],
+        )
+    else:
+        return None
+    if not _complete(prior.version.coverage):
+        return None
+    if prior.data["customers"].keys() != snapshot.data["customers"].keys():
+        _fail("SNAPSHOT_DIRECTORY_CHANGED")
+    return _rows_in_window(prior, prior_start, start)
+
+
+def _previous_engine(snapshot, signature, start, end, query, customers,
+                     account_types, overrides):
+    prior_start = start - (end - start)
+    try:
+        rows = _previous_rows(snapshot, signature, prior_start, start)
+        if rows is None:
+            return None, False
+        previous = LiveAnalytics(
+            customers, snapshot.data["models"],
+            external_rows(rows, account_types, overrides),
+            prior_start, start, query,
+        )
+    except AgioneOpsError as error:
+        if error.code != "SNAPSHOT_DIRECTORY_CHANGED":
+            raise
+        return None, True
+    return previous, False
+
+
+def _comparison_data(previous, conflict, end, complete):
+    """Return prior observations for merging into the validated core result."""
+    data = {
+        "comparison": _comparison(previous, conflict, complete),
+        "customers": {},
+    }
+    if previous is None:
+        return data
+    for cid in previous.selected or previous.customers:
+        rows = previous.customer_global_rows.get(cid, [])
+        data["customers"][cid] = {
+            "summary": summary(rows),
+            "inactivity": (
+                _inactivity(rows, end)
+                if rows and _all_results(previous.filters) else None
+            ),
+        }
+    return data
+
+
+def _snapshot_finance(
+    snapshot, connection, user, start, end, *, profile=False,
+):
+    from agione_ops.native_finance_refresh import _operator, finance_for
+    from agione_ops.tenant_directory import classification_version
+
+    finance = snapshot.data.get("finance", {})
+    recorded = finance.get("classificationVersion")
+    current = classification_version(connection, user)
+    changed = recorded != current and (
+        recorded or current != digest([{}, None])
+    )
+    if changed:
+        finance = unavailable_finance("CLASSIFICATION_CHANGED")
+    if finance.get("available") and (
+        finance.get("coverageBasis") != FINANCE_SCOPE_VERSION
+        or not _operator(connection, user)
+    ):
+        finance = unavailable_finance("NATIVE_FINANCE_NOT_COLLECTED")
+    if (changed and current != digest([{}, None])) or not getattr(
+        settings, "AGIONE_OPS_FINANCE_REFRESH_ON_SYNC", True,
+    ):
+        finance, _ = finance_for(connection, user)
+    if finance and not profile:
+        finance = finance_for_window(finance, start, end)
+    return {
+        **(finance or unavailable_finance("NATIVE_FINANCE_NOT_COLLECTED")),
+        "mode": "snapshot",
+    }
 
 
 def query_native_snapshot(connection, user, query):
@@ -348,25 +512,27 @@ def query_native_snapshot(connection, user, query):
         result["reason"] = "NATIVE_SNAPSHOT_NOT_COLLECTED"
         validate_native_snapshot(connection, user, query, signature)
         return result
-    snapshot = NativePublishedSnapshot.objects.select_related(
-        "version",
-    ).get(version_id=signature["dataVersion"])
-    try:
-        validate_snapshot_data(snapshot.data, snapshot.content_digest)
-    except (ValueError, APIException, ValidationError) as error:
-        raise AgioneOpsError(
-            "SNAPSHOT_CONTENT_INVALID", status_code=409,
-        ) from error
-
+    snapshot = _read_snapshot(
+        signature["dataVersion"], signature["contentDigest"],
+    )
     start, end = _window(query, signature)
+    coverage = snapshot.version.coverage
     if signature.get("parts"):
+        missing = signature.get("missingDays", [])
+        coverage = {
+            **coverage, "partial": bool(missing), "missingDays": missing,
+        }
+    current_snapshot = snapshot
+    if signature.get("parts") and operation not in {
+        "finance", "dashboard_comparison",
+    }:
         try:
             rows = _composite_rows(
                 signature["parts"], snapshot, signature["dataVersion"],
             )
         except AgioneOpsError as error:
             if (
-                operation != "dashboard"
+                operation not in {"dashboard", "dashboard_core"}
                 or not query.get("_cache_directory_conflict")
                 or error.code != "SNAPSHOT_DIRECTORY_CHANGED"
             ):
@@ -375,26 +541,39 @@ def query_native_snapshot(connection, user, query):
             result["reason"] = error.code
             validate_native_snapshot(connection, user, query, signature)
             return result
-        missing = signature.get("missingDays", [])
-        snapshot = SimpleNamespace(
-            data={**{k: v for k, v in snapshot.data.items() if k != "chunkDigests"}, "rows": rows},
-            version=SimpleNamespace(coverage={
-                **snapshot.version.coverage, "partial": bool(missing),
-                "missingDays": missing,
-            }),
+        current_snapshot = SimpleNamespace(
+            data={**snapshot.data, "rows": rows},
         )
-    from agione_ops.native_account_refresh import scope_for
-    from agione_ops.native_account_scope import tenant_classification
-    from agione_ops.tenant_directory import classification_version, overrides_for
+        current_snapshot.data.pop("chunkDigests", None)
+    if operation == "finance":
+        data = _snapshot_finance(snapshot, connection, user, start, end)
+        return _finish(result, data, snapshot, coverage, start, end,
+                       connection, user, query, signature)
 
-    account_types, _ = scope_for(connection, user)
+    from agione_ops.native_account_refresh import scope_for
+    from agione_ops.tenant_directory import overrides_for
+
+    account_types, names_version = scope_for(connection, user)
     overrides = overrides_for(connection, user)
-    customers = {key: value for key, value in snapshot.data["customers"].items()
-                 if tenant_classification(key, account_types, overrides)[0]
-                 != "internal"}
+    customers = {
+        key: value for key, value in snapshot.data["customers"].items()
+        if tenant_classification(key, account_types, overrides)[0]
+        != "internal"
+    }
+    previous, conflict = (None, False)
+    complete = _complete(coverage)
+    if operation in {"dashboard", "dashboard_comparison"} and complete:
+        previous, conflict = _previous_engine(
+            snapshot, signature, start, end, query, customers,
+            account_types, overrides,
+        )
+    if operation == "dashboard_comparison":
+        data = _comparison_data(previous, conflict, end, complete)
+        return _finish(result, data, snapshot, coverage, start, end,
+                       connection, user, query, signature)
+
     rows = external_rows(
-        (row for row in snapshot_rows(snapshot, start, end)
-         if start <= parse_time(row["occurred_at"]) < end),
+        _rows_in_window(current_snapshot, start, end),
         account_types, overrides,
     )
     engine = LiveAnalytics(
@@ -403,94 +582,26 @@ def query_native_snapshot(connection, user, query):
     )
     from agione_ops.native_sync_models import NativeAccountScope
 
-    scope = NativeAccountScope.objects.filter(connection=connection, user=user).first()
-    engine.user_names = scope.names if scope and scope_for(connection, user)[1] else {}
-    stats = summary(engine.global_rows)
-    finance = snapshot.data.get("finance", {})
-    from agione_ops.native_sync import digest
-
-    recorded = finance.get("classificationVersion")
-    current = classification_version(connection, user)
-    if recorded != current and (recorded or current != digest([{}, None])):
-        finance = unavailable_finance("CLASSIFICATION_CHANGED")
-    if (finance.get("available")
-            and finance.get("coverageBasis") != FINANCE_SCOPE_VERSION):
-        finance = unavailable_finance("NATIVE_FINANCE_NOT_COLLECTED")
-    if operation in {"dashboard", "finance", "profile"} and (
-        (recorded != current and current != digest([{}, None])) or not getattr(
-            settings, "AGIONE_OPS_FINANCE_REFRESH_ON_SYNC", True,
-        )
-    ):
-        from agione_ops.native_finance_refresh import finance_for
-
-        finance, _ = finance_for(connection, user)
-    if finance and operation in {"dashboard", "finance"}:
-        finance = finance_for_window(finance, start, end)
-    if operation == "dashboard":
+    if names_version and operation in {
+        "schema", "analysis", "profile", "requests", "evidence",
+    }:
+        scope = NativeAccountScope.objects.filter(
+            connection=connection, user=user,
+        ).values_list("names", flat=True).first()
+        if scope and digest(scope) == names_version.rsplit(":", 1)[-1]:
+            engine.user_names = scope
+    if operation in {"dashboard", "dashboard_core"}:
         data = engine.dashboard()
-        prior_start = start - (end - start)
-        prior_snapshot = None
-        if prior_start >= parse_time(signature["windowStart"]):
-            prior_snapshot = snapshot
-        elif signature.get("previousVersion"):
-            prior_snapshot = NativePublishedSnapshot.objects.select_related(
-                "version",
-            ).get(version_id=signature["previousVersion"])
-            try:
-                validate_snapshot_data(
-                    prior_snapshot.data, signature["previousDigest"],
-                )
-            except (ValueError, APIException, ValidationError) as error:
-                raise AgioneOpsError(
-                    "SNAPSHOT_CONTENT_INVALID", status_code=409,
-                ) from error
-        previous = None
-        comparison_conflict = False
-        if signature.get("previousParts"):
-            try:
-                prior_rows = _composite_rows(
-                    signature["previousParts"], snapshot,
-                    None if signature.get("parts") else signature["dataVersion"],
-                )
-            except AgioneOpsError as error:
-                if error.code != "SNAPSHOT_DIRECTORY_CHANGED":
-                    raise
-                comparison_conflict = True
-            else:
-                previous = LiveAnalytics(
-                    customers, snapshot.data["models"],
-                    external_rows(prior_rows, account_types, overrides),
-                    prior_start, start, query,
-                )
-        elif prior_snapshot and prior_snapshot.version.coverage.get(
-            "pagingComplete"
-        ) and not prior_snapshot.version.coverage.get("partial"):
-            comparison_conflict = (
-                prior_snapshot.data["customers"].keys()
-                != snapshot.data["customers"].keys()
+        apply_dashboard_observations(data, engine, previous, coverage)
+        data["comparison"] = _comparison(previous, conflict, complete)
+        if operation == "dashboard":
+            data["finance"] = _snapshot_finance(
+                snapshot, connection, user, start, end,
             )
-            if not comparison_conflict:
-                prior_rows = [
-                    row for row in external_rows(
-                        snapshot_rows(prior_snapshot, prior_start, start),
-                        account_types, overrides,
-                    ) if prior_start <= parse_time(row["occurred_at"]) < start
-                ]
-                previous = LiveAnalytics(
-                    customers, snapshot.data["models"],
-                    prior_rows, prior_start, start, query,
-                )
-        apply_dashboard_observations(
-            data, engine, previous, snapshot.version.coverage,
-        )
-        if comparison_conflict:
-            data["comparison"].update({
-                "reason": "租户目录已变化，前期暂不可比",
-                "reasonCode": "SNAPSHOT_DIRECTORY_CHANGED",
-            })
-        data["finance"] = finance or unavailable_finance(
-            "NATIVE_FINANCE_NOT_COLLECTED"
-        )
+        elif complete:
+            data["comparison"].update(
+                state="PENDING", reason="正在读取前期数据",
+            )
     elif operation == "schema":
         data = engine.schema()
     elif operation == "analysis":
@@ -503,7 +614,8 @@ def query_native_snapshot(connection, user, query):
         data["clearProfile"] = not data["items"]
     elif operation == "trend":
         data = {
-            "summary": summary(engine.local_rows), "globalSummary": stats,
+            "summary": summary(engine.local_rows),
+            "globalSummary": summary(engine.global_rows),
             "series": engine.trend(
                 series_by=payload.get("series_by", payload.get("seriesBy")),
                 granularity=payload.get("granularity", "day"),
@@ -515,6 +627,9 @@ def query_native_snapshot(connection, user, query):
     elif operation == "profile":
         cid = entity(payload.get("customer_id", payload.get("customerId")))
         data = engine.profile(cid)
+        finance = _snapshot_finance(
+            snapshot, connection, user, start, end, profile=True,
+        )
         customer_finance = finance.get("customerFinance", {}).get(cid)
         if customer_finance is None:
             data["value"]["finance"] = unavailable_finance(
@@ -551,8 +666,6 @@ def query_native_snapshot(connection, user, query):
                     },
                 },
             }
-    elif operation == "finance":
-        data = finance or unavailable_finance("NATIVE_FINANCE_NOT_COLLECTED")
     elif operation == "requests":
         data = engine.requests()
     else:
@@ -563,6 +676,13 @@ def query_native_snapshot(connection, user, query):
         if record is None:
             _fail("EVIDENCE_NOT_FOUND", 404)
         data = {"record": engine.evidence(record)}
+    return _finish(result, data, snapshot, coverage, start, end,
+                   connection, user, query, signature)
+
+
+def _finish(result, data, snapshot, coverage, start, end,
+            connection, user, query, signature):
+    """Keep response metadata tied to the data version and effective window."""
     result.update({
         "data": data,
         "window": {
@@ -570,7 +690,7 @@ def query_native_snapshot(connection, user, query):
             "timezone": "Asia/Shanghai",
         },
         "coverage": {
-            **snapshot.version.coverage, "mode": "snapshot",
+            **coverage, "mode": "snapshot",
             "fetchedAt": snapshot.data["metadata"]["collectedAt"],
         },
     })
@@ -578,8 +698,9 @@ def query_native_snapshot(connection, user, query):
         "roleState": snapshot.data["metadata"]["roleState"],
         "fetchedAt": snapshot.data["metadata"]["collectedAt"],
     })
-    if operation == "dashboard":
-        count = snapshot.version.coverage["directoryTotal"]
+    if result["operation"] in {"dashboard", "dashboard_core"}:
+        count = coverage["directoryTotal"]
+        stats = data["summary"]
         result["overview"] = {
             "summary": stats, "metrics": stats,
             "directory": {
