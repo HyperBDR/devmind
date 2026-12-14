@@ -145,7 +145,7 @@ def _cache_get(key):
     return None
 
 
-def _release(key, owner):
+def release_cache_lease(key, owner):
     """Release Redis locks atomically; never delete another owner's lease."""
     try:
         backend = getattr(cache, "_cache", None)
@@ -204,7 +204,7 @@ def _shared_compute(key, compute):
         return result
     finally:
         if locked:
-            _release(lock_key, owner)
+            release_cache_lease(lock_key, owner)
 
 
 def cached_operation(connection, user, query, compute, validate=None):

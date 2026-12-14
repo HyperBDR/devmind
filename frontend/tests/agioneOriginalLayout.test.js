@@ -17,6 +17,38 @@ test('finance distinguishes a pending retry from a final timeout', () => {
     /财务接口超时 · 保留上次数据/)
 })
 
+test('finance failure does not show the latest attempt as data freshness', () => {
+  const html = dashboardFinance({
+    available: true, refreshState: 'failed', dataStale: true,
+    refreshError: 'SOURCE_HTTP_5XX',
+    refreshDiagnostic: { stage: 'finance_current', httpStatus: 500 },
+    latestReadAt: '2026-12-14T01:05:00Z',
+    lastSuccessAt: '2026-12-14T01:05:00Z',
+    refreshUpdatedAt: '2026-12-14T03:29:42Z',
+    periodSummaries: [{ period: '2026-12', consumed: '20' }],
+  })
+  assert.match(html, /本月财务概览 · HTTP 500/)
+  assert.match(html, /未更新/)
+  assert.match(html, /上次完整采集：12\/14 09:05/)
+  assert.doesNotMatch(html, /11:29/)
+})
+
+test('partial finance shows coverage but never labels a subtotal as total', () => {
+  const data = {
+    available: true, refreshState: 'partial', partial: true,
+    processedCustomers: 9, coveredCustomers: 9, totalCustomers: 10,
+    periodSummaries: [{ period: '2026-12', consumed: '12345' }],
+    refreshDiagnostic: { stage: 'finance_current', httpStatus: 500 },
+  }
+  const zh = dashboardFinance(data)
+  assert.match(zh, /覆盖 9 \/ 10/)
+  assert.match(zh, /全量合计不展示/)
+  assert.doesNotMatch(zh, /12,345|全量采集完成/)
+  const english = dashboardFinance(data, { locale: 'en-US' })
+  assert.match(english, /Current-month finance overview · HTTP 500/)
+  assert.match(english, /Full totals are unavailable/)
+})
+
 test('balance-only refresh shows the source time and pending details', () => {
   const html = dashboardFinance({
     available: true, partial: true, balanceSnapshotOnly: true,

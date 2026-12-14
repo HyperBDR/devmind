@@ -92,6 +92,7 @@ class NativeFinanceRun(models.Model):
     generation = models.CharField(max_length=32, unique=True)
     status = models.CharField(max_length=16, default="queued")
     error_code = models.CharField(max_length=80, blank=True, default="")
+    diagnostic = models.JSONField(default=dict, db_default={}, blank=True)
     attempt = models.PositiveSmallIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
     started_at = models.DateTimeField(null=True, blank=True)
@@ -124,6 +125,8 @@ class NativeFinanceProjection(models.Model):
     error_code = models.CharField(max_length=80, default="", blank=True)
     data = models.JSONField(null=True, blank=True)
     content_digest = models.CharField(max_length=64, default="", blank=True)
+    preview = models.JSONField(null=True, blank=True)
+    diagnostic = models.JSONField(default=dict, db_default={}, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:

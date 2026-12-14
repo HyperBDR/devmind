@@ -346,6 +346,40 @@ def test_http_status_survives_even_for_non_json_error(status):
     assert "PRIVATE" not in str(error.value.diagnostic)
 
 
+@pytest.mark.parametrize("trace_id, expected", [
+    ("fe11d121-21fe-41c1-879a-870e0ec24ed1",
+     "fe11d121-21fe-41c1-879a-870e0ec24ed1"),
+    ("PRIVATE-RESPONSE-WITH-CUSTOMER", None),
+])
+def test_monthly_finance_failure_keeps_safe_http_evidence(trace_id, expected):
+    def handler(request):
+        if request.url.path.endswith("/admin/user/info"):
+            return response()
+        return httpx.Response(
+            500, text="PRIVATE-BODY", headers={"x-request-id": trace_id},
+        )
+
+    with client(handler) as source, pytest.raises(AgioneOpsError) as error:
+        source.get(
+            "/financial/api/finance/v1/admin/customers/101/overview",
+            {"range": "thisMonth"},
+        )
+    assert error.value.diagnostic["http_status"] == 500
+    assert error.value.diagnostic.get("trace_id") == expected
+    assert "PRIVATE" not in str(error.value.diagnostic)
+    assert "PRIVATE" not in str(error.value)
+
+
+def test_expired_finance_io_budget_does_not_start_a_request():
+    seen = []
+    with client(lambda request: seen.append(request) or response()) as source:
+        source.identity()
+        source.request_deadline = time.monotonic() - 1
+        with pytest.raises(AgioneOpsError, match="SOURCE_TIMEOUT"):
+            source.get("/financial/api/finance/v1/admin/customers/101/accounts")
+    assert len(seen) == 1
+
+
 def test_stream_limit_applies_without_content_length(monkeypatch):
     monkeypatch.setattr("agione_ops.native_client.MAX_BYTES", 32)
 

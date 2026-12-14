@@ -568,19 +568,14 @@ def _record_auto_run_result(run_id, result):
         )
 
 
-@shared_task(bind=True, name="agione_ops.tasks.refresh_native_finance",
-             acks_late=True, max_retries=2, time_limit=1260,
+@shared_task(name="agione_ops.tasks.refresh_native_finance",
+             acks_late=True, max_retries=0, time_limit=1260,
              soft_time_limit=1230)
-def refresh_native_finance(self, projection_id, run_id, generation=None):
+def refresh_native_finance(projection_id, run_id, generation=None):
     """Refresh finance independently of the published call-log snapshot."""
     from agione_ops.native_finance_refresh import execute_finance
 
-    reason = execute_finance(
-        projection_id, run_id, can_retry=self.request.retries < 2,
-        checkpoint_scope=generation,
-    )
-    if reason:
-        raise self.retry(countdown=60 if self.request.retries == 0 else 180)
+    execute_finance(projection_id, run_id, checkpoint_scope=generation)
 
 
 @shared_task(name="agione_ops.tasks.refresh_classification_finance")

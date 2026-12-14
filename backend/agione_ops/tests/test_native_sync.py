@@ -138,6 +138,39 @@ def submit(native, key=None):
     )[0]
 
 
+def test_legacy_worker_can_write_finance_after_diagnostics_migration(native):
+    from django.db import connection
+    from django.db.migrations.loader import MigrationLoader
+
+    from agione_ops.native_sync_models import NativeFinanceProjection, NativeFinanceRun
+
+    legacy = MigrationLoader(connection).project_state(
+        [("agione_ops", "0026_native_snapshot_chunks")]
+    ).apps
+    source = native["connection"]
+    run = submit(native)
+    common = {
+        "connection_id": source.pk, "user_id": native["user"].pk, "run_id": run.pk,
+    }
+    old_run = legacy.get_model("agione_ops", "NativeFinanceRun").objects.create(
+        **common, generation=uuid.uuid4().hex,
+    )
+    old_projection = legacy.get_model(
+        "agione_ops", "NativeFinanceProjection",
+    ).objects.create(
+        **common, operator_id=source.pk,
+        config_version=source.config_version,
+        credential_version=source.credential_version,
+        operator_config_version=source.config_version,
+        operator_credential_version=source.credential_version,
+    )
+
+    assert NativeFinanceRun.objects.get(pk=old_run.pk).diagnostic == {}
+    projection = NativeFinanceProjection.objects.get(pk=old_projection.pk)
+    assert projection.diagnostic == {}
+    assert projection.preview is None
+
+
 def collect(native, run=None):
     run = run or submit(native)
     return run, execute_native_sync(run.pk, client_factory=native["factory"])
@@ -1214,7 +1247,177 @@ def test_independent_finance_failure_keeps_last_result(native, settings, monkeyp
     assert row.error_code == "SOURCE_TIMEOUT"
 
 
-def test_transient_finance_failure_is_queued_for_retry(native, settings, monkeypatch):
+@pytest.fixture
+def monthly_finance(native, settings, monkeypatch):
+    import httpx
+
+    from agione_ops.native_client import NativeClient
+    from agione_ops.native_finance_refresh import execute_finance, schedule_finance
+    from agione_ops.native_sync_models import NativeFinanceProjection, NativeFinanceRun
+
+    settings.AGIONE_OPS_FINANCE_REFRESH_ON_SYNC = False
+    settings.AGIONE_OPS_FINANCE_CONCURRENCY = 1
+    settings.AGIONE_OPS_QUERY_CACHE_ENABLED = False
+    operator = SourceConnection(
+        name="Operator", platform="pro", principal_kind="operator",
+        source_kind="native", endpoint="https://fake-native.example",
+        expected_tenant_id="101", enabled=True, created_by=native["user"],
+    )
+    operator.set_credentials({"access_key": "PRIVATE-AK", "secret_key": "PRIVATE-SK"})
+    operator.save()
+    operator_grant = ConnectionGrant.objects.create(
+        connection=operator, user=native["user"], can_view=True,
+    )
+    run, result = collect(native)
+    assert result["status"] == "succeeded"
+    row = NativeFinanceProjection.objects.get(run=run)
+    months = timezone.now().astimezone(ZONE).date().replace(day=1)
+    selected_days = [(native["start"] + timedelta(days=i)).date()
+                     for i in range(2)]
+    state = {
+        "customers": ["200", "201"], "failure": {}, "reads": [],
+        "run": run, "version": result["dataVersion"], "grant": operator_grant,
+    }
+
+    def handler(request):
+        path = request.url.path
+        if path.endswith("/admin/user/info"):
+            data = {"sysUser": {"tenantId": "101"}, "roles": ["ROLE_OPERATOR"]}
+        elif path.endswith("op-customers"):
+            data = {"total": len(state["customers"]), "data": [
+                {"tenantId": tenant, "customerName": "Customer"}
+                for tenant in state["customers"]
+            ]}
+        elif path.endswith("op-customer-overviews"):
+            data = {"total": 0, "data": []}
+        elif path.endswith("/accounts"):
+            tenant = path.split("/")[-2]
+            data = [{"id": "7" + tenant, "tenantId": tenant,
+                     "accountPurpose": "USER_AVAILABLE", "currency": "Credit",
+                     "balance": "12.50"}]
+        elif path.endswith("/overview"):
+            tenant = path.split("/")[-2]
+            current = request.url.params.get("range") == "thisMonth"
+            period = (months if current else months - timedelta(days=1)
+                      ).strftime("%Y-%m")
+            if current:
+                state["reads"].append(tenant)
+                if status := state["failure"].get(tenant):
+                    return httpx.Response(status, text="PRIVATE-BODY", headers={
+                        "x-request-id": "fe11d121-21fe-41c1-879a-870e0ec24ed1",
+                    })
+            data = {"tenantId": tenant, "currentCycle": period,
+                    "cycleConsumedCredit": "2.50", "cycleTopUpCredit": "1",
+                    "trend": [{"date": day.isoformat(), "consumedCredit": "2.50",
+                               "topUpCredit": "1"} for day in selected_days
+                              if day.isoformat().startswith(period)]}
+        else:
+            assert path.endswith("/recharge/pageQuery")
+            data = {"total": 0, "data": []}
+        return httpx.Response(200, json={"status": 200, "result": data})
+
+    monkeypatch.setattr("agione_ops.native_queries.NativeClient", lambda source:
+                        NativeClient(source, transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr("agione_ops.native_queries.time.sleep", lambda _: None)
+
+    def refresh():
+        schedule_finance(run.pk)
+        history = NativeFinanceRun.objects.filter(run=run).latest("id")
+        execute_finance(row.pk, str(run.pk), checkpoint_scope=history.generation)
+        history.refresh_from_db()
+        return history
+
+    def query(operation="finance", **extra):
+        return query_native_snapshot(native["connection"], native["user"], {
+            "operation": operation, "data_version": result["dataVersion"],
+            **extra,
+        })["data"]
+
+    return {**state, "refresh": refresh, "query": query}
+
+
+def test_all_finance_500_without_history_keeps_calls_live(monthly_finance):
+    from rest_framework.test import APIClient
+
+    case = monthly_finance
+    case["failure"].update({"200": 500, "201": 500})
+
+    run = case["refresh"]()
+    dashboard = case["query"]("dashboard")
+
+    assert dashboard["summary"]["requestCount"] == 2
+    assert dashboard["finance"]["available"] is False
+    assert dashboard["finance"]["refreshState"] == "failed"
+    assert dashboard["finance"]["lastSuccessAt"] is None
+    assert run.error_code == "SOURCE_HTTP_5XX"
+    assert run.diagnostic["stage"] == "finance_current"
+    assert run.diagnostic["http_status"] == 500
+    assert run.diagnostic["succeeded_customers"] == 0
+    assert run.diagnostic["failed_customers"] == 2
+    assert run.diagnostic["trace_id"] == "fe11d121-21fe-41c1-879a-870e0ec24ed1"
+    assert "PRIVATE" not in json.dumps(run.diagnostic)
+    client = APIClient()
+    client.force_authenticate(case["run"].initiated_by)
+    response = client.get(
+        f'/api/v1/agione-ops/connections/{run.connection_id}/notification-rules/'
+    )
+    assert response.status_code == 200
+    data = response.data["data"]
+    history = next(x for x in data["recentRuns"] if x["trigger"] == "finance")
+    assert history["diagnostic"]["httpStatus"] == 500
+    assert data["refreshStatus"]["finance"]["lastSuccessAt"] is None
+
+
+def test_partial_finance_does_not_overwrite_complete_history(monthly_finance):
+    case = monthly_finance
+    assert case["refresh"]().status == "succeeded"
+    timestamp = case["query"]()["lastSuccessAt"]
+    assert timestamp
+    case["failure"]["201"] = 500
+
+    run = case["refresh"]()
+    partial = case["query"]()
+    assert run.status == "partial"
+    assert partial["refreshState"] == "partial"
+    assert partial["lastSuccessAt"] == timestamp
+    assert partial["processedCustomers"] == 1
+    assert set(partial["customerFinance"]) == {"200"}
+    assert partial["periodSummaries"][0]["consumed"] is None
+    assert partial["balances"] == []
+
+    case["failure"]["200"] = 500
+    assert case["refresh"]().status == "failed"
+    stale = case["query"]()
+    assert stale["dataStale"] is True
+    assert stale["lastSuccessAt"] == timestamp
+    assert stale["fetchedAt"] == timestamp
+    assert stale["periodSummaries"][0]["consumed"] == "10.00"
+
+
+@pytest.mark.parametrize("invalidated_by", ["source_401", "source_403", "grant", "directory"])
+def test_finance_failure_does_not_serve_unverified_history(
+    monthly_finance, invalidated_by,
+):
+    case = monthly_finance
+    assert case["refresh"]().status == "succeeded"
+    assert case["query"]()["available"]
+    case["failure"].update({"200": 500, "201": 500})
+    if invalidated_by == "grant":
+        case["grant"].can_view = False
+        case["grant"].save()
+    elif invalidated_by == "directory":
+        case["customers"].remove("201")
+        case["refresh"]()
+    else:
+        case["failure"]["200"] = int(invalidated_by[-3:])
+        case["refresh"]()
+    data = case["query"]()
+    assert not data["available"]
+    assert not data.get("customerFinance")
+    assert not data.get("lastSuccessAt")
+
+
+def test_transient_finance_failure_is_terminal_without_a_batch_retry(native, settings, monkeypatch):
     from agione_ops.native_finance import unavailable_finance
     from agione_ops.native_finance_refresh import execute_finance
     from agione_ops.native_sync import digest
@@ -1238,15 +1441,15 @@ def test_transient_finance_failure_is_queued_for_retry(native, settings, monkeyp
         "agione_ops.native_queries.collect_native_finance",
         Mock(side_effect=AgioneOpsError("SOURCE_TIMEOUT", status_code=504)),
     )
-    result = execute_finance(row.pk, str(run.pk), can_retry=True)
+    result = execute_finance(row.pk, str(run.pk))
     row.refresh_from_db()
-    assert result == "SOURCE_TIMEOUT"
-    assert row.status == "retrying"
+    assert result is None
+    assert row.status == "failed"
     assert row.error_code == "SOURCE_TIMEOUT"
     assert row.data == old
 
 
-def test_finance_task_stops_retrying_after_three_failures(
+def test_finance_task_never_replays_the_batch_after_a_source_failure(
     native, settings, monkeypatch,
 ):
     from agione_ops.native_sync_models import NativeFinanceProjection, NativeFinanceRun
@@ -1266,28 +1469,14 @@ def test_finance_task_stops_retrying_after_three_failures(
     generation = NativeFinanceRun.objects.get(run=run).generation
     reader = Mock(side_effect=AgioneOpsError("SOURCE_TIMEOUT", status_code=504))
     monkeypatch.setattr("agione_ops.native_queries.collect_native_finance", reader)
-    from celery.exceptions import Retry
-
-    monkeypatch.setattr(refresh_native_finance, "retry", Mock(side_effect=Retry()))
-    for attempt in range(3):
-        refresh_native_finance.push_request(retries=attempt)
-        try:
-            if attempt < 2:
-                with pytest.raises(Retry):
-                    refresh_native_finance.run(
-                        row.pk, str(run.pk), generation,
-                    )
-            else:
-                refresh_native_finance.run(row.pk, str(run.pk), generation)
-        finally:
-            refresh_native_finance.pop_request()
+    refresh_native_finance.run(row.pk, str(run.pk), generation)
     row.refresh_from_db()
-    assert reader.call_count == 3
+    assert reader.call_count == 1
     assert row.status == "failed"
     assert row.error_code == "SOURCE_TIMEOUT"
     history = NativeFinanceRun.objects.get(generation=generation)
     assert history.status == "failed"
-    assert history.attempt == 3
+    assert history.attempt == 1
     assert history.started_at is not None
     assert history.finished_at is not None
 

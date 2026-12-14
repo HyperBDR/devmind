@@ -518,11 +518,16 @@ def query_native_snapshot(connection, user, query):
         customer_finance = finance.get("customerFinance", {}).get(cid)
         if customer_finance is None:
             data["value"]["finance"] = unavailable_finance(
-                "NATIVE_FINANCE_NOT_COLLECTED" if not finance.get("available")
-                else "CUSTOMER_FINANCE_NOT_AVAILABLE",
+                "FINANCE_PARTIAL" if finance.get("reason") == "FINANCE_PARTIAL"
+                else "NATIVE_FINANCE_NOT_COLLECTED"
+                if not finance.get("available") else "CUSTOMER_FINANCE_NOT_AVAILABLE",
             )
         else:
             fetched_at = finance.get("fetchedAt")
+            state = "STALE" if finance.get("dataStale") else "FRESH"
+            overview_state = (
+                "ERROR" if finance.get("balanceSnapshotOnly") else state
+            )
             data["value"]["finance"] = {
                 "available": True,
                 "reason": None,
@@ -531,13 +536,15 @@ def query_native_snapshot(connection, user, query):
                     "fetchedAt": fetched_at,
                     "summarySections": {
                         "accounts": {
-                            "state": "FRESH", "read_at": fetched_at,
+                            "state": state, "read_at": fetched_at,
                         },
                         "overview": {
-                            "state": "FRESH", "read_at": fetched_at,
+                            "state": overview_state, "read_at": fetched_at,
                         },
                         "recharge": {
-                            "state": "ERROR" if customer_finance.get("rechargeError") else "FRESH",
+                            "state": "ERROR" if customer_finance.get(
+                                "rechargeError"
+                            ) else state,
                             "read_at": fetched_at,
                             "error": {"code": customer_finance.get("rechargeError")},
                         },

@@ -22,6 +22,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from django.conf import settings
 
 from agione_ops.client import AgioneOpsError
+from agione_ops.collection_diagnostics import safe_diagnostic
 from agione_ops.observability import add_counter
 
 logger = logging.getLogger(__name__)
@@ -328,7 +329,11 @@ class NativeClient:
     @contextmanager
     def _locked(self):
         """Do not wait indefinitely behind authentication or identity IO."""
-        if not self._lock.acquire(timeout=MAX_RESPONSE_SECONDS):
+        deadline = getattr(self, "request_deadline", None)
+        timeout = MAX_RESPONSE_SECONDS if deadline is None else min(
+            MAX_RESPONSE_SECONDS, max(0, deadline - time.monotonic()),
+        )
+        if not self._lock.acquire(timeout=timeout):
             failure = _error("SOURCE_TIMEOUT", 504)
             failure.diagnostic = {"network": "response_deadline"}
             raise failure
@@ -404,6 +409,12 @@ class NativeClient:
             failure = _error("SOURCE_TIMEOUT", 504)
             failure.diagnostic = {"stage": "identity", "network": "response_deadline"}
             raise failure
+        request_deadline = getattr(self, "request_deadline", None)
+        if request_deadline is not None and time.monotonic() >= request_deadline:
+            failure = _error("SOURCE_TIMEOUT", 504)
+            failure.diagnostic = {"network": "response_deadline"}
+            self._add_diagnostic(failure, path, None)
+            raise failure
         login = (
             method == "POST"
             and path == "/auth/oauth2/token"
@@ -427,6 +438,7 @@ class NativeClient:
         if guard is not None:
             guard()
         status = None
+        trace_id = None
         started = time.monotonic()
         is_models = path == "/xapi/observability/models/options"
         if is_models:
@@ -437,13 +449,15 @@ class NativeClient:
         deadline = min(started + MAX_RESPONSE_SECONDS, identity_deadline) if (
             identity_deadline is not None
         ) else started + MAX_RESPONSE_SECONDS
+        if request_deadline is not None:
+            deadline = min(deadline, request_deadline)
 
         def check_deadline():
             if self._closed or time.monotonic() >= deadline:
                 raise ResponseDeadlineExceeded("response deadline exceeded")
 
         def perform():
-            nonlocal status
+            nonlocal status, trace_id
             check_deadline()
             self._check_dns()
             if is_models:
@@ -467,6 +481,8 @@ class NativeClient:
             ) as response:
                 check_deadline()
                 status = response.status_code
+                if path.startswith("/financial/"):
+                    trace_id = response.headers.get("x-request-id")
                 if is_models:
                     logger.info(
                         "AGIOne model response headers connection_id=%s "
@@ -536,6 +552,7 @@ class NativeClient:
             raise failure from None
         except AgioneOpsError as error:
             self._add_diagnostic(error, path, status)
+            error.diagnostic.update(safe_diagnostic({"trace_id": trace_id}))
             raise
         finally:
             if is_models:

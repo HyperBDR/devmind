@@ -1,9 +1,11 @@
 """Native business operations must stay direct, scoped and nonpersistent."""
 
 import json
+from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
@@ -26,12 +28,12 @@ def test_finance_request_retries_transient_errors_only(monkeypatch):
 
     def flaky():
         calls.append(1)
-        if len(calls) < 3:
+        if len(calls) < 2:
             raise AgioneOpsError("SOURCE_TIMEOUT", status_code=504)
         return "ok"
 
     assert module.retry_finance_request(flaky) == "ok"
-    assert len(calls) == 3
+    assert len(calls) == 2
     calls.clear()
 
     def forbidden():
@@ -49,7 +51,7 @@ def test_finance_request_retries_transient_errors_only(monkeypatch):
 
     with pytest.raises(AgioneOpsError):
         module.retry_finance_request(timed_out)
-    assert len(calls) == 3
+    assert len(calls) == 2
 
 
 def test_finance_checkpoint_contains_only_normalized_customer_data():
@@ -96,50 +98,13 @@ def test_batch_balance_requires_complete_fresh_directory():
     assert batch_balance([{**rows[0], "balances": []}], {CID}, now) is None
 
 
-def test_automatic_finance_cache_is_scoped_and_manual_bypasses(
-    monkeypatch, settings,
-):
-    from django.core.cache import cache
-
-    settings.CACHES = {"default": {
-        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
-        "LOCATION": "agione-finance-cache-test",
-    }}
-    cache.clear()
-    operator = SimpleNamespace(
-        pk="operator", platform="pro", principal_kind="operator",
-        config_version=1, credential_version=1, endpoint="https://example.test",
-    )
-    user = SimpleNamespace(pk=1)
-    calls = []
-    monkeypatch.setattr(
-        "agione_ops.tenant_directory.classification_version",
-        lambda *args: "version",
-    )
-    monkeypatch.setattr(module, "connections_for", lambda *args: SimpleNamespace(
-        filter=lambda **kwargs: [operator],
-    ))
-    monkeypatch.setattr(module, "_legacy_live_operation", lambda *args, **kwargs: (
-        calls.append(1) or {"data": {"available": True, "partial": False}}
-    ))
-    clock = [datetime(2026, 10, 31, 15, 59, tzinfo=timezone.utc)]
-    monkeypatch.setattr(module.timezone, "now", lambda: clock[0])
-    module.collect_native_finance(operator, user, reuse_cache=True)
-    module.collect_native_finance(operator, user, reuse_cache=True)
-    assert len(calls) == 1
-    module.collect_native_finance(operator, SimpleNamespace(pk=2), reuse_cache=True)
-    operator.credential_version = 2
-    module.collect_native_finance(operator, user, reuse_cache=True)
-    module.collect_native_finance(operator, user)
-    assert len(calls) == 4
-    clock[0] = datetime(2026, 10, 31, 16, 1, tzinfo=timezone.utc)
-    module.collect_native_finance(operator, user, reuse_cache=True)
-    assert len(calls) == 5
-
-
 @pytest.fixture
 def live(monkeypatch, settings):
     settings.AGIONE_OPS_NATIVE_ENABLED = True
+    settings.CACHES = {"default": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "LOCATION": str(uuid4()),
+    }}
     state = {
         "denied": set(),
         "calls": [],
@@ -260,11 +225,12 @@ def live(monkeypatch, settings):
                 rows = (
                     [
                         {
-                            key: CID,
+                            key: tenant,
                             "customerName": "Business Organization",
                             "organizationName": "Business Organization",
                             "contact": "PRIVATE",
                         }
+                        for tenant in state.get("finance_customers", [CID])
                     ]
                     if page == 1
                     else []
@@ -288,10 +254,12 @@ def live(monkeypatch, settings):
                     "total": len(state["rows"]),
                 }
             if path.endswith("/accounts"):
+                tenant = path.split("/")[-2]
                 return [
                     {
-                        "id": "700",
-                        "tenantId": state["financial_owner"],
+                        "id": "700" + tenant,
+                        "tenantId": state["financial_owner"] if tenant == CID
+                        else tenant,
                         "accountPurpose": "USER_AVAILABLE",
                         "currency": "Credit",
                         "balance": "-3.25",
@@ -299,10 +267,15 @@ def live(monkeypatch, settings):
                     }
                 ]
             if path.endswith("/overview"):
+                tenant = path.split("/")[-2]
+                if params.get("range") == "thisMonth":
+                    failures = state.get("current_errors", {}).get(tenant)
+                    if failures:
+                        raise failures.pop(0)
                 if params.get("range") == "lastMonth" and "previous" in state:
                     return deepcopy(state["previous"])
                 return {
-                    "tenantId": CID,
+                    "tenantId": tenant,
                     "currentCycle": "2026-10",
                     "cycleConsumedCredit": "5.50",
                     "cycleTopUpCredit": None,
@@ -409,6 +382,130 @@ def test_operator_finance_reads_directory_once(live):
     assert result["data"]["available"]
     assert sum(path.endswith("op-customers")
                for _, path, _ in live["calls"]) == 1
+
+
+def finance_http_500():
+    error = AgioneOpsError("SOURCE_REJECTED", status_code=502)
+    error.diagnostic = {"http_status": 500, "stage": "finance"}
+    return error
+
+
+def current_reads(live):
+    return Counter(
+        path.split("/")[-2] for _, path, params in live["calls"]
+        if path.endswith("/overview") and params == {"range": "thisMonth"}
+    )
+
+
+def test_finance_serves_other_customers_without_a_partial_total(
+    live, monkeypatch, settings,
+):
+    settings.AGIONE_OPS_FINANCE_CONCURRENCY = 1
+    monkeypatch.setattr(module.time, "sleep", lambda _: None)
+    live["finance_customers"] = [CID, OTHER]
+    live["current_errors"] = {CID: [finance_http_500(), finance_http_500()]}
+
+    data = live["query"]("finance")["data"]
+
+    assert data["partial"] is True
+    assert data["processedCustomers"] == 1
+    assert data["totalCustomers"] == 2
+    assert data["nextOffset"] is None
+    assert set(data["customerFinance"]) == {OTHER}
+    assert data["periodSummaries"] == []
+    assert data["cycles"] == []
+    assert data["balances"] == []
+    assert current_reads(live) == {CID: 2, OTHER: 1}
+
+
+@pytest.mark.parametrize("upstream_status", [200, 500])
+def test_current_finance_retries_http_500_not_a_business_rejection(
+    live, monkeypatch, upstream_status,
+):
+    monkeypatch.setattr(module.time, "sleep", lambda _: None)
+    error = finance_http_500()
+    error.diagnostic["http_status"] = upstream_status
+    live["current_errors"] = {CID: [error]}
+
+    if upstream_status == 500:
+        assert live["query"]("finance")["data"]["available"]
+        assert current_reads(live) == {CID: 2}
+    else:
+        with pytest.raises(AgioneOpsError) as failure:
+            live["query"]("finance")
+        assert failure.value.code == "SOURCE_REJECTED"
+        assert current_reads(live) == {CID: 1}
+
+
+def test_automatic_finance_checks_authority_even_after_recent_success(
+    live, monkeypatch,
+):
+    operator = live["connections"]["operator"]
+    user = SimpleNamespace(pk=1)
+    live["query"]("dashboard")
+    monkeypatch.setattr(module, "NativeClient", type(live["clients"][0]))
+    monkeypatch.setattr(
+        "agione_ops.tenant_directory.classification_version",
+        lambda *_: "test",
+    )
+    assert module.collect_native_finance(operator, user, reuse_cache=True)[
+        "available"
+    ]
+    error = AgioneOpsError("SOURCE_FORBIDDEN", status_code=403)
+    live["current_errors"] = {CID: [error]}
+    with pytest.raises(AgioneOpsError, match="SOURCE_FORBIDDEN"):
+        module.collect_native_finance(operator, user, reuse_cache=True)
+
+
+def test_persistent_current_failure_stops_new_reads_until_a_probe(
+    live, monkeypatch, settings,
+):
+    settings.AGIONE_OPS_FINANCE_CONCURRENCY = 1
+    monkeypatch.setattr(module.time, "sleep", lambda _: None)
+    wall = [1000]
+    monkeypatch.setattr(module.time, "time", lambda: wall[0])
+    ids = [str(100 + i) for i in range(10)]
+    live["finance_customers"] = ids
+    live["current_errors"] = {
+        tenant: [finance_http_500() for _ in range(6)] for tenant in ids
+    }
+
+    with pytest.raises(AgioneOpsError) as failure:
+        live["query"]("finance", {"limit": 10})
+    assert failure.value.diagnostic["http_status"] == 500
+    assert sum(current_reads(live).values()) == 3
+
+    live["calls"].clear()
+    with pytest.raises(AgioneOpsError):
+        live["query"]("finance", {"limit": 10})
+    assert not current_reads(live)
+    wall[0] += 300
+    with pytest.raises(AgioneOpsError):
+        live["query"]("finance", {"limit": 10})
+    assert sum(current_reads(live).values()) == 1
+
+    live["calls"].clear()
+    live["current_errors"] = {}
+    wall[0] += 300
+    data = live["query"]("finance", {"limit": 10})["data"]
+    assert data["partial"] is False
+    assert data["processedCustomers"] == 10
+    assert len(current_reads(live)) == 10
+
+
+def test_finance_authorization_failure_stops_reading_other_customers(
+    live, settings,
+):
+    settings.AGIONE_OPS_FINANCE_CONCURRENCY = 1
+    live["finance_customers"] = [CID, OTHER]
+    error = AgioneOpsError("SOURCE_FORBIDDEN", status_code=403)
+    error.diagnostic = {"http_status": 403}
+    live["current_errors"] = {CID: [error]}
+
+    with pytest.raises(AgioneOpsError) as failure:
+        live["query"]("finance")
+    assert failure.value.code == "SOURCE_FORBIDDEN"
+    assert current_reads(live) == {CID: 1}
 
 
 def test_finance_fast_balance_and_batch_error_fallback(live):
@@ -676,6 +773,8 @@ def test_finance_date_filter_uses_complete_daily_values_only():
         ]}),
     ]
     finance = aggregate_finance(records, 2, "2026-10", START)
+    assert finance["available"] is True
+    assert finance["coveredCustomers"] == 2
     start = datetime.fromisoformat("2026-10-01T00:00:00+08:00")
     end = datetime.fromisoformat("2026-10-02T00:00:00+08:00")
     selected = finance_for_window(finance, start, end)["periodSummaries"][0]
@@ -688,6 +787,25 @@ def test_finance_date_filter_uses_complete_daily_values_only():
     assert missing["consumed"] is None
     records[1][2]["trend"].pop()
     assert aggregate_finance(records, 2, "2026-10", START)["trend"] == []
+
+
+def test_failed_finance_does_not_fall_back_outside_the_selected_dates():
+    start = datetime.fromisoformat(START)
+    end = datetime.fromisoformat(END)
+    finance = {
+        "available": True, "dataStale": True, "refreshState": "failed",
+        "refreshError": "SOURCE_HTTP_5XX",
+        "balances": [{"unit": "Credit", "value": "18"}],
+        "customerFinance": {CID: {"accounts": []}},
+        "trend": [{"date": "2026-09-30", "value": "5"}],
+    }
+
+    data = finance_for_window(finance, start, end)
+
+    assert data["available"] is False
+    assert data["refreshError"] == "SOURCE_HTTP_5XX"
+    assert data["periodSummaries"] == []
+    assert not data.get("customerFinance")
 
 
 def test_finance_reads_previous_month_using_trend_dates(live):

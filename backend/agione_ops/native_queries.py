@@ -1,20 +1,23 @@
 """DevMind-owned live operations; no Demo transport or dataset persistence."""
 
 import json
-import math
 import logging
+import math
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, nullcontext
 from datetime import datetime, timedelta, timezone as dt_timezone
 from decimal import Decimal
-from threading import Lock
+from random import uniform
+from threading import Event, Lock
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.utils import timezone
 
 from agione_ops.client import AgioneOpsError
+from agione_ops.collection_diagnostics import safe_diagnostic
 from agione_ops.native_account_scope import (
     FINANCE_SCOPE_VERSION, external_finance_directory,
 )
@@ -32,8 +35,12 @@ from agione_ops.native_client import NativeClient
 from agione_ops.native_finance import (
     aggregate_finance,
     amount,
+    finance_directory_digest,
     read_recharge,
     unavailable_finance,
+)
+from agione_ops.native_finance_limits import (
+    FINANCE_MAX_SECONDS, finance_collection_slot, retryable_finance_error,
 )
 from agione_ops.permissions import connections_for, get_connection_for
 from agione_ops.native_snapshot_queries import (
@@ -54,18 +61,20 @@ OPERATIONS = {
 logger = logging.getLogger(__name__)
 
 
-def retry_finance_request(function, *args, **kwargs):
-    """Retry temporary source failures with bounded backoff."""
-    for attempt in range(3):
+def retry_finance_request(function, can_retry=lambda: True):
+    """Retry a temporary read once, with jitter and the caller's budget."""
+    try:
+        return function()
+    except AgioneOpsError as error:
+        if not retryable_finance_error(error) or not can_retry():
+            raise
+        time.sleep(uniform(0.25, 0.75))
         try:
-            return function(*args, **kwargs)
-        except AgioneOpsError as error:
-            if attempt == 2 or error.code not in {
-                "SOURCE_TIMEOUT", "SOURCE_UNREACHABLE", "SOURCE_UNAVAILABLE",
-                "SOURCE_RATE_LIMITED",
-            }:
-                raise
-            time.sleep(1 if attempt == 0 else 3)
+            return function()
+        except AgioneOpsError as retry_error:
+            if retry_error.code == "FINANCE_CURRENT_COOLDOWN":
+                raise error from None
+            raise
 
 
 def finance_checkpoint(cid, accounts, overview, previous, recharge,
@@ -115,7 +124,8 @@ def _epoch(connection):
 class LiveSource:
     """Reauthorize each page and source section before and after its IO."""
 
-    def __init__(self, connection, user, factory, heartbeat=None):
+    def __init__(self, connection, user, factory, heartbeat=None,
+                 request_deadline=None):
         self.user, self.id = user, connection.pk
         self.heartbeat = heartbeat
         self.connection = get_connection_for(user, self.id, "view_business")
@@ -124,6 +134,8 @@ class LiveSource:
         if self.connection.source_kind != "native":
             fail("SOURCE_KIND_FORBIDDEN", 403)
         self.client = factory(self.connection)
+        if request_deadline is not None:
+            self.client.request_deadline = request_deadline
         self.client.io_guard = self.guard
         self.pages_read = 0
         try:
@@ -400,7 +412,7 @@ def batch_balance(rows, directory, now):
 
 def _finance(source, user, factory, payload, fetched_at, customer=None,
              historical_cache=False, history_write=False, on_balance=None,
-             checkpoint_scope=None):
+             checkpoint_scope=None, deadline=None, observations=None):
     selected = source.connection
     candidates = list(
         connections_for(user, "view_business").filter(
@@ -420,8 +432,11 @@ def _finance(source, user, factory, payload, fetched_at, customer=None,
     else:
         operator = LiveSource(
             candidates[0], user, factory, heartbeat=source.heartbeat,
+            request_deadline=deadline,
         )
-    try:
+    with ExitStack() as resources:
+        if operator is not source:
+            resources.callback(operator.close)
 
         def finance_guard():
             source.guard()
@@ -430,8 +445,7 @@ def _finance(source, user, factory, payload, fetched_at, customer=None,
         operator.client.io_guard = finance_guard
         rows = getattr(operator, "_operator_directory", None)
         if rows is None:
-            rows = retry_finance_request(
-                operator.pages,
+            rows = operator.pages(
                 "/coperation/tenant/op-customers", {"identityCode": "EU"},
                 directory=True, key="tenantId",
             )
@@ -458,6 +472,16 @@ def _finance(source, user, factory, payload, fetched_at, customer=None,
                 fail("INVALID_PAGINATION", 400)
             total = len(directory)
             selected_customers = sorted(directory)[offset : offset + limit]
+        finance_guard()
+        facts = observations if observations is not None else {}
+        facts.update(
+            directory_digest=finance_directory_digest(directory),
+            total_customers=total, succeeded_customers=0, failed_customers=0,
+            skipped_customers=len(selected_customers),
+        )
+        circuit = resources.enter_context(
+            finance_collection_slot(operator.connection)
+        )
         if on_balance is not None and customer is None and offset == 0:
             try:
                 batch = operator.pages(
@@ -488,31 +512,79 @@ def _finance(source, user, factory, payload, fetched_at, customer=None,
         history_times = []
         timings = {}
         timings_lock = Lock()
+        abort = Event()
+        retries = 3
+
+        def can_retry():
+            nonlocal retries
+            with timings_lock:
+                if not retries or abort.is_set():
+                    return False
+                if deadline is not None and deadline - time.monotonic() <= 1:
+                    return False
+                retries -= 1
+            return True
 
         def timed(name, function, *args, **kwargs):
-            started = time.perf_counter()
-            failed = False
-            try:
-                return retry_finance_request(function, *args, **kwargs)
-            except Exception:
-                failed = True
-                raise
-            finally:
-                elapsed = (time.perf_counter() - started) * 1000
-                with timings_lock:
-                    entry = timings.setdefault(name, [0, 0, 0.0])
-                    entry[0] += 1
-                    entry[1] += int(failed)
-                    entry[2] += elapsed
+            def read():
+                if abort.is_set():
+                    fail("FINANCE_READ_ABORTED", 503)
+                if deadline is not None and time.monotonic() >= deadline:
+                    fail("FINANCE_REFRESH_TIMEOUT", 504)
+                if name == "current":
+                    circuit.check()
+                started = time.perf_counter()
+                failed = False
+                try:
+                    value = function(*args, **kwargs)
+                    if name == "current":
+                        circuit.record()
+                    return value
+                except AgioneOpsError as error:
+                    failed = True
+                    error.diagnostic = dict(
+                        safe_diagnostic(getattr(error, "diagnostic", None))
+                    )
+                    if error.diagnostic.get("stage") not in {
+                        "authentication", "identity",
+                    }:
+                        error.diagnostic["stage"] = f"finance_{name}"
+                    if name == "current" and retryable_finance_error(error):
+                        circuit.record(error)
+                    raise
+                finally:
+                    elapsed = (time.perf_counter() - started) * 1000
+                    with timings_lock:
+                        entry = timings.setdefault(name, [0, 0, 0.0])
+                        entry[0] += 1
+                        entry[1] += int(failed)
+                        entry[2] += elapsed
+
+            def retry_allowed():
+                if name == "current":
+                    if circuit.probe:
+                        return False
+                    try:
+                        circuit.check()
+                    except AgioneOpsError:
+                        return False
+                return can_retry()
+
+            if name == "recharge":
+                return read()
+            return retry_finance_request(read, retry_allowed)
 
         def read_customer(cid):
             """Read one customer through the shared task-owned client."""
             finance_guard()
             checkpoint_key = None
-            if checkpoint_scope:
+            if checkpoint_scope and not circuit.probe:
                 from django.core.cache import cache
 
-                checkpoint_key = f"agione:finance-checkpoint:{checkpoint_scope}:{cid}"
+                checkpoint_key = (
+                    f"agione:finance-checkpoint:{checkpoint_scope}:"
+                    f"{month:%Y-%m}:{cid}"
+                )
                 try:
                     saved = cache.get(checkpoint_key)
                 except Exception:
@@ -556,10 +628,8 @@ def _finance(source, user, factory, payload, fetched_at, customer=None,
                         path + "/overview", {"range": "lastMonth"}
                     )
                 except AgioneOpsError as exc:
-                    if exc.code not in {
-                        "SOURCE_TIMEOUT", "SOURCE_RATE_LIMITED",
-                        "SOURCE_UNAVAILABLE", "SOURCE_UNREACHABLE",
-                        "SOURCE_REJECTED",
+                    if not retryable_finance_error(exc) and exc.code not in {
+                        "SOURCE_REJECTED", "SOURCE_RATE_LIMITED",
                     }:
                         raise
                     previous = None
@@ -583,6 +653,11 @@ def _finance(source, user, factory, payload, fetched_at, customer=None,
                 recharge = timed("recharge", read_recharge, finance_client, cid)
                 recharge_error = None
             except AgioneOpsError as exc:
+                if exc.status_code in {401, 403} or exc.code in {
+                    "SOURCE_AUTH_FAILED", "CONNECTION_CHANGED",
+                    "FINANCE_READ_ABORTED", "FINANCE_REFRESH_TIMEOUT",
+                }:
+                    raise
                 recharge = None
                 recharge_error = exc.code if re.fullmatch(
                     r"[A-Z_0-9]{1,80}", str(exc.code)
@@ -599,17 +674,57 @@ def _finance(source, user, factory, payload, fetched_at, customer=None,
                     pass
             return cid, accounts, overview, previous, recharge, recharge_error
 
+        def read_selected(cid):
+            try:
+                if abort.is_set():
+                    return None
+                circuit.check()
+                return read_customer(cid)
+            except AgioneOpsError as error:
+                if error.code in {
+                    "FINANCE_CURRENT_COOLDOWN", "FINANCE_READ_ABORTED",
+                }:
+                    return None
+                if retryable_finance_error(error):
+                    return error
+                abort.set()
+                raise
+            except Exception:
+                abort.set()
+                raise
+
         configured_workers = getattr(settings, "AGIONE_OPS_FINANCE_CONCURRENCY", 5)
         if type(configured_workers) is not int or not 1 <= configured_workers <= 8:
             configured_workers = 5
         workers = min(configured_workers, len(selected_customers))
+        outcomes = []
         try:
             if workers:
-                with ThreadPoolExecutor(max_workers=workers) as executor:
-                    readings = list(executor.map(read_customer, selected_customers))
-            else:
-                readings = []
+                remaining = selected_customers.copy()
+                if circuit.probe:
+                    index = circuit.probe_index % len(remaining)
+                    outcomes.append(read_selected(remaining.pop(index)))
+                if not circuit.probe:
+                    pool = (ThreadPoolExecutor(max_workers=workers)
+                            if workers > 1 else nullcontext())
+                    with pool as executor:
+                        read_batch = executor.map if executor else map
+                        for i in range(0, len(remaining), workers):
+                            try:
+                                circuit.check()
+                            except AgioneOpsError:
+                                break
+                            outcomes.extend(read_batch(
+                                read_selected, remaining[i:i + workers],
+                            ))
         finally:
+            errors = [x for x in outcomes if isinstance(x, AgioneOpsError)]
+            readings = [x for x in outcomes if isinstance(x, tuple)]
+            facts.update(
+                succeeded_customers=len(readings), failed_customers=len(errors),
+                skipped_customers=len(selected_customers) - len(readings)
+                - len(errors), request_count=sum(x[0] for x in timings.values()),
+            )
             logger.info(
                 "AGIOne finance request timing workers=%s metrics=%s",
                 workers,
@@ -617,6 +732,16 @@ def _finance(source, user, factory, payload, fetched_at, customer=None,
                         "total_ms": round(item[2])}
                  for name, item in timings.items()},
             )
+        if errors:
+            facts.update(safe_diagnostic(
+                getattr(errors[0], "diagnostic", None)
+            ))
+        incomplete = len(readings) != len(selected_customers)
+        if incomplete and not readings:
+            if errors:
+                raise errors[0]
+            circuit.check()
+            fail("FINANCE_REFRESH_FAILED")
         if timezone.now().astimezone(ZoneInfo("Asia/Shanghai")).strftime(
             "%Y-%m"
         ) != month.strftime("%Y-%m"):
@@ -656,12 +781,17 @@ def _finance(source, user, factory, payload, fetched_at, customer=None,
             if customer_data is not None:
                 customer_data["recharge"] = recharge
                 customer_data["rechargeError"] = recharge_error
+        if incomplete or result.get("partial"):
+            result.update(
+                partial=True, reason="FINANCE_PARTIAL",
+                nextOffset=offset + len(selected_customers)
+                if offset + len(selected_customers) < total else None,
+                balanceDistributions=[], periodSummaries=[], balances=[],
+                cycles=[], trend=[], trendTotal=None, trendCustomers=0,
+            )
         finance_guard()
         result["coverageBasis"] = FINANCE_SCOPE_VERSION
         return result
-    finally:
-        if operator is not source:
-            operator.close()
 
 
 def _overview(stats, directory_count, fetched_at):
@@ -682,9 +812,9 @@ def _overview(stats, directory_count, fetched_at):
 
 def collect_native_finance(
     connection, user, *, client_factory=None, heartbeat=None, reuse_cache=False,
-    on_balance=None, checkpoint_scope=None,
+    on_balance=None, checkpoint_scope=None, observations=None,
 ):
-    """Collect one complete authorized Operator finance projection."""
+    """Refresh authorized Operator data without reusing a whole projection."""
     from agione_ops.tenant_directory import classification_version
 
     version = classification_version(connection, user)
@@ -707,24 +837,14 @@ def collect_native_finance(
         operator = None
     else:
         operator = candidates[0]
-    cache_key = None
-    if operator is not None and reuse_cache and client_factory is None:
-        from django.core.cache import cache
-
-        cache_key = (
-            f"agione:finance:v1:{operator.pk}:{user.pk}:"
-            f"{operator.config_version}:{operator.credential_version}:{version}:"
-            f"{timezone.now().astimezone(ZoneInfo('Asia/Shanghai')):%Y-%m}"
-        )
-        try:
-            cached = cache.get(cache_key)
-        except Exception:
-            cached = None
-        if cached is not None:
-            if classification_version(connection, user) != version:
-                raise AgioneOpsError("CLASSIFICATION_CHANGED", status_code=409)
-            return cached
     if operator is not None:
+        def authorize_source():
+            current = get_connection_for(user, connection.pk, "view_business")
+            if _epoch(current) != _epoch(connection):
+                fail("CONNECTION_CHANGED", 409)
+            if heartbeat is not None:
+                heartbeat()
+
         result = _legacy_live_operation(
             operator,
             user,
@@ -733,9 +853,11 @@ def collect_native_finance(
                 "payload": {"offset": 0, "limit": 500},
             },
             client_factory=client_factory,
-            heartbeat=heartbeat,
+            heartbeat=authorize_source if operator.pk != connection.pk
+            else heartbeat,
             historical_cache=reuse_cache,
             history_write=True,
+            observations=observations,
             checkpoint_scope=(
                 f"{checkpoint_scope}:{operator.pk}:{user.pk}:"
                 f"{operator.config_version}:{operator.credential_version}:{version}"
@@ -755,11 +877,6 @@ def collect_native_finance(
         "scopeLabel": "Operator 已授权目录财务快照，独立于调用筛选",
         "coverageBasis": FINANCE_SCOPE_VERSION,
     }
-    if cache_key and result.get("available") and not result.get("partial"):
-        try:
-            cache.set(cache_key, result, timeout=300)
-        except Exception:
-            pass
     return result
 
 
@@ -779,7 +896,7 @@ def query_live_operation(connection, user, query, *, client_factory=None):
 def _legacy_live_operation(
     connection, user, query, *, client_factory=None, heartbeat=None,
     historical_cache=False, history_write=False, on_balance=None,
-    checkpoint_scope=None,
+    checkpoint_scope=None, observations=None,
 ):
     """Legacy source helper retained for explicit background use only."""
     if not isinstance(query, dict) or query.get("operation") not in OPERATIONS:
@@ -793,10 +910,24 @@ def _legacy_live_operation(
         fail("INVALID_PAYLOAD", 400)
     start, end = _window(query)
     fetched_at = timezone.now().isoformat()
-    source = LiveSource(connection, user, factory, heartbeat=heartbeat)
+    deadline = (
+        time.monotonic() + FINANCE_MAX_SECONDS
+        if operation == "finance" else None
+    )
+    source = LiveSource(connection, user, factory, heartbeat=heartbeat,
+                        request_deadline=deadline)
     try:
-        customers = (retry_finance_request(source.directory)
-                     if operation == "finance" else source.directory())
+        try:
+            customers = source.directory()
+        except AgioneOpsError as error:
+            if operation == "finance":
+                error.diagnostic = {
+                    "stage": "finance_directory",
+                    **safe_diagnostic(getattr(error, "diagnostic", None)),
+                }
+                if error.diagnostic["stage"] == "source":
+                    error.diagnostic["stage"] = "finance_directory"
+            raise
         directory_count = len(customers)
         if connection.principal_kind == "provider":
             own_tenant = entity(connection.expected_tenant_id)
@@ -814,7 +945,8 @@ def _legacy_live_operation(
                             historical_cache=historical_cache,
                             history_write=history_write,
                             on_balance=on_balance,
-                            checkpoint_scope=checkpoint_scope)
+                            checkpoint_scope=checkpoint_scope,
+                            deadline=deadline, observations=observations)
             quarantined, boundary_excluded, count = 0, 0, 0
             stats = summary([])
         else:

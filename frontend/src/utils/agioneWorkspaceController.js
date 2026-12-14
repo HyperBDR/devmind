@@ -485,15 +485,30 @@ export function createAgioneWorkspaceController(api, onChange = () => {}) {
     try {
       const result = await call('finance')
       if (valid(generation, seq)) {
-        const previous = state.finance?.refreshState
-        publish({ finance: result.data, ...(state.dashboard ? {
-          dashboard: { ...state.dashboard, finance: result.data }
+        const previous = state.finance
+        const finance = result.data
+        const active = ['stale', 'queued', 'running', 'retrying'].includes(
+          finance?.refreshState
+        )
+        const changed = !active && (finance?.refreshState !== previous?.refreshState ||
+          finance?.refreshUpdatedAt !== previous?.refreshUpdatedAt ||
+          finance?.available !== previous?.available)
+        const refreshProfile = changed && state.view === 'portrait' &&
+          state.selectedCustomerId
+        if (changed) {
+          profileCache.clear()
+          pageCache.clear()
+        }
+        const profile = refreshProfile && state.profile?.value
+          ? { ...state.profile, value: { ...state.profile.value,
+              finance: { available: false, reason: finance?.reason } } }
+          : state.profile
+        publish({ finance, profile, ...(state.dashboard ? {
+          dashboard: { ...state.dashboard, finance }
         } : {}) })
         remember(key, generation, seq)
-        if (previous !== 'ready' &&
-            result.data?.refreshState === 'ready' && state.view === 'portrait' &&
-            state.selectedCustomerId) void selectCustomer(state.selectedCustomerId)
-        scheduleFinance(result.data, generation, seq, key)
+        if (refreshProfile) void selectCustomer(refreshProfile)
+        scheduleFinance(finance, generation, seq, key)
       }
     } catch (error) {
       if (valid(generation, seq) && !cancelled(error)) {

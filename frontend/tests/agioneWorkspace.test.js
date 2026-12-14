@@ -945,6 +945,33 @@ test('finance refresh keeps the dashboard and updates after background completio
   c.dispose()
 })
 
+test('a failed refresh removes finance from an already open customer profile', async () => {
+  let revoked = false
+  const { c, api } = setup((id, body) => {
+    if (body.operation === 'customers')
+      return wrap(body, { items: [{ customerTenantId: '10' }] })
+    if (body.operation === 'profile') return wrap(body, {
+      summary: { requestCount: 8 },
+      value: { finance: revoked ? { available: false } : {
+        available: true, finance: { accounts: [{ balance: '90' }] }
+      } }
+    })
+    return wrap(body, {
+      available: !revoked, refreshState: revoked ? 'failed' : 'ready',
+      refreshError: revoked ? 'SOURCE_FORBIDDEN' : null,
+      refreshUpdatedAt: revoked ? 'new' : 'old'
+    })
+  })
+  api.refreshFinance = async () => { revoked = true }
+  await c.attach(frame, 'a')
+  await c.setView('portrait')
+  assert.equal(c.snapshot().profile.value.finance.available, true)
+  await c.refreshFinance()
+  assert.equal(c.snapshot().profile.value.finance.available, false)
+  assert.equal(c.snapshot().profile.summary.requestCount, 8)
+  c.dispose()
+})
+
 test('aggregate export reads all pages with the selected grouping', async () => {
   const { c, calls } = setup((id, body) => {
     if (body.operation !== 'analysis') return Promise.resolve(wrap(body))

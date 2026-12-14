@@ -19,7 +19,7 @@ export function rechargeRecords(p){
 function rechargeCard(p,loading,locale='zh-CN'){
  const fin=p.value?.finance,data=fin?.recharge,state=fin?.summary_sections?.recharge;
  const forbidden=state?.error?.code==='SOURCE_FORBIDDEN';
- const status=loading?'读取中…':forbidden?'此客户财务接口未授权':state?.state==='ERROR'?(data?'更新失败 · 保留上次值':'读取失败'):data?'读取成功':'尚未获取';
+ const status=loading?'读取中…':forbidden?'此客户财务接口未授权':state?.state==='ERROR'?(data?'更新失败 · 保留上次值':'读取失败'):data?(state?.state==='STALE'?'未更新 · 显示上次数据':'读取成功'):'尚未获取';
  const dated=data?.orders.filter(row=>paidTime(row.payTime)).sort((a,b)=>paidTime(b.payTime)-paidTime(a.payTime))||[];
  const total=data?(data.paidTotals.length?data.paidTotals.map(row=>`<strong>${e(row.currency)} ${e(row.amount)}</strong>`).join(''):'<strong>—</strong><small>暂无成功充值记录</small>'):'<strong>—</strong>';
  return `<section class="profile-recharge-card" aria-label="充值概况"><div class="recharge-heading"><h3>充值概况</h3><span class="recharge-status ${state?.state==='ERROR'?'is-warning':''}" role="status">${status}</span><button class="link" data-recharge-records ${data?'':'disabled'}>查看记录 →</button></div><div class="recharge-totals"><div><small>累计实付充值</small>${total}</div><div><small>成功订单次数</small><strong>${data?fmt(data.successfulCount)+' 次':'—'}</strong></div></div><div class="recharge-latest"><small>最近成功订单</small><strong>${data?.orders.length?e(timeLabel(dated[0]?.payTime,locale)):'—'}</strong></div><p class="recharge-footnote"><span>包含系统赠送，实付金额按币种统计 · 不随调用日期变化。</span>${state?.read_at?`<span title="${e(timeLabel(state.read_at,locale))}">${state.state==='ERROR'?'最近尝试':'采集于'} ${e(timeLabel(state.read_at,locale).slice(5))}</span>`:''}</p></section>`;

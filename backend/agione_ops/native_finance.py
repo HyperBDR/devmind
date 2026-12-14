@@ -4,9 +4,15 @@ import re
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from hashlib import sha256
 from zoneinfo import ZoneInfo
 
 from agione_ops.native_analytics import entity, fail
+
+
+def finance_directory_digest(customers):
+    """Fingerprint exact eligible tenant IDs without logging them."""
+    return sha256(",".join(sorted(customers)).encode("ascii")).hexdigest()
 
 
 def amount(value):
@@ -242,6 +248,7 @@ def aggregate_finance(records, total, month, fetched_at, offset=0):
                 else None}
             for day in sorted(daily_series[0])
         ]
+        covered.update(cid for cid, _, _ in records)
     return {
         "available": bool(covered),
         "readOnly": True,
@@ -309,8 +316,6 @@ def aggregate_finance(records, total, month, fetched_at, offset=0):
 
 def finance_for_window(finance, start, end):
     """Use daily consumption only when the entire selected range is covered."""
-    from zoneinfo import ZoneInfo
-
     finance = current_balance_policy(finance)
     zone = ZoneInfo("Asia/Shanghai")
     first = start.astimezone(zone).date()
@@ -322,6 +327,13 @@ def finance_for_window(finance, start, end):
     top_ups = {row["date"]: amount(row.get("topUp"))
                for row in finance.get("trend", [])}
     complete = bool(days) and all(points.get(day) is not None for day in days)
+    if not complete and finance.get("dataStale"):
+        return {
+            **unavailable_finance("FINANCE_WINDOW_NOT_COVERED"),
+            "mode": "snapshot", "lastSuccessAt": None,
+            **{key: value for key, value in finance.items()
+               if key.startswith("refresh")},
+        }
     value = (
         str(sum((points[day] for day in days), Decimal()))
         if complete else None
@@ -330,7 +342,7 @@ def finance_for_window(finance, start, end):
         days and all(top_ups.get(day) is not None for day in days)
     ) else None
     label = f"{first.isoformat()} — {last.isoformat()}"
-    if finance.get("balanceSnapshotOnly") is True:
+    if finance.get("balanceSnapshotOnly") is True or not finance.get("available"):
         return {**finance, "requestedMonth": label, "periodSummaries": []}
     return {
         **finance,

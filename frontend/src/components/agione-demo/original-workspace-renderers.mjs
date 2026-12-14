@@ -180,7 +180,7 @@ function financeTime(value){
 function financeView(profile){
  const fin=profile.value.finance,overview=fin?.overview,sections=fin?.summary_sections||{};
  const loading=S.financeLoading===profile.customerTenantId;
- const status=(key,hasValue)=>loading?'读取中…':sections[key]?.error?.code==='SOURCE_FORBIDDEN'?'此客户财务接口未授权':sections[key]?.state==='ERROR'?(hasValue?'更新失败 · 保留上次值':'读取失败'):hasValue?'读取成功':sections[key]?.state==='READY'?(key==='accounts'?'暂无账户':'平台未提供消耗'):'尚未获取';
+ const status=(key,hasValue)=>loading?'读取中…':sections[key]?.error?.code==='SOURCE_FORBIDDEN'?'此客户财务接口未授权':sections[key]?.state==='ERROR'?(hasValue?'更新失败 · 保留上次值':'读取失败'):hasValue?(sections[key]?.state==='STALE'?'未更新 · 显示上次数据':'读取成功'):sections[key]?.state==='READY'?(key==='accounts'?'暂无账户':'平台未提供消耗'):'尚未获取';
  const time=key=>{
   const readAt=sections[key]?.read_at||fin?.fetchedAt;
   return readAt?`${sections[key]?.state==='ERROR'?'最近尝试':'采集于'} ${financeTime(readAt)}`:'采集时间未记录';
