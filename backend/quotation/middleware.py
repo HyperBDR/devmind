@@ -53,7 +53,11 @@ def _classify(method: str, path: str):
         return "quotation", "generate", "quotation"
     if re.fullmatch(r"quotations/[^/]+/exports", relative):
         return "quotation", "export", "quotation"
-    if re.fullmatch(r"exports/[^/]+/retry-upload", relative):
+    if re.fullmatch(
+        r"exports/[^/]+/retry-upload"
+        r"|quotations/[^/]+/versions/\d+/feishu-archive",
+        relative,
+    ):
         return "replica", "sync_started", "quotation"
     if re.fullmatch(r"exports/[^/]+", relative) and method == "GET":
         return None

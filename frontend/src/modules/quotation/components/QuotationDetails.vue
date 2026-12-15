@@ -14,9 +14,9 @@ import {
   Settings,
   XCircle,
 } from 'lucide-vue-next'
-import type { ArchiveRemoteStatus, Quotation, QuoteStatus, QuoteVersion } from '../types'
+import type { Quotation, QuoteStatus, QuoteVersion } from '../types'
 import { listAuditEvents, type AuditEvent } from '../api/audit'
-import { checkQuotationArchive, getQuotationVersion } from '../api/quotations'
+import { getQuotationVersion, type QuotationArchiveCheck } from '../api/quotations'
 import {
   exportQuotationFile,
   quotationPdfExportError,
@@ -33,6 +33,7 @@ import {
   type VersionDiffResult,
 } from '../utils/versionDiff'
 import QuotationPreview from './QuotationPreview.vue'
+import QuotationArchiveStatus from './QuotationArchiveStatus.vue'
 import PublicAttachmentPicker from './PublicAttachmentPicker.vue'
 import StatusBadge from './StatusBadge.vue'
 import { useQuotationI18n } from '../composables/useQuotationI18n'
@@ -47,28 +48,11 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   back: []
-  archiveChecked: [id: string, status: ArchiveRemoteStatus]
+  archiveChecked: [id: string, result: QuotationArchiveCheck]
+  archiveSettled: [id: string]
   updateQuoteStatus: [id: string, updatedFields: Partial<Quotation>, notes?: string]
   editQuote: [id: string]
 }>()
-
-const archiveStatus = ref<ArchiveRemoteStatus | null>(null)
-watch(() => props.quote.id, async (id, _, onCleanup) => {
-  let active = true
-  onCleanup(() => { active = false })
-  archiveStatus.value = null
-  if (props.quote.status === 'Draft' || props.quote.sourceType === 'document_import') return
-  try {
-    const { remote_status } = await checkQuotationArchive(id)
-    if (!active) return
-    archiveStatus.value = remote_status
-    if (remote_status) emit('archiveChecked', id, remote_status)
-  } catch {
-    if (active && props.quote.feishuArchive?.status === 'completed') {
-      archiveStatus.value = 'unknown'
-    }
-  }
-}, { immediate: true })
 
 const selectedVersionForModal = ref<QuoteVersion | null>(null)
 const activityEvents = ref<AuditEvent[]>([])
@@ -245,19 +229,18 @@ function getVersionDiff(version: QuoteVersion): VersionDiffResult {
 }
 
 async function openVersion(version: QuoteVersion) {
-  const loaded = loadedVersions.get(version.id)
-  if (loaded) {
-    selectedVersionForModal.value = loaded
-    return
-  }
+  const quoteId = props.quote.id
   versionLoadingId.value = version.id
   try {
-    const detail = await getQuotationVersion(props.quote.id, version.id)
+    const detail = await getQuotationVersion(quoteId, version.id)
+    if (props.quote.id !== quoteId || versionLoadingId.value !== version.id) return
     loadedVersions.set(version.id, detail)
     loadedVersionRevision.value += 1
     selectedVersionForModal.value = detail
   } catch {
-    selectedVersionForModal.value = null
+    if (props.quote.id === quoteId && versionLoadingId.value === version.id) {
+      selectedVersionForModal.value = null
+    }
   } finally {
     if (versionLoadingId.value === version.id) versionLoadingId.value = null
   }
@@ -341,6 +324,7 @@ async function handleDownloadExcel() {
   exportingFormat.value = 'xlsx'
   try {
     await exportQuotationFile(props.quote.id, 'xlsx', {
+      quotationVersion: props.quote.versionCurrent || undefined,
       onProgress: (job) => trackExportProgress(job.status),
     })
     const formattedDate = formatNow()
@@ -441,9 +425,6 @@ function setStatus(status: QuoteStatus) {
           </h1>
           <p class="mt-1 text-sm text-dm-text-tertiary">
             {{ t('quotation.pages.details.headerSubtitle') }}
-          </p>
-          <p v-if="archiveStatus" class="mt-1 text-sm text-dm-text-secondary" role="status">
-            {{ t(`quotation.common.feishuArchiveRemote.${archiveStatus}`) }}
           </p>
         </div>
 
@@ -560,11 +541,25 @@ function setStatus(status: QuoteStatus) {
         class="dm-card min-w-0 p-4"
         :class="embedded ? 'p-0 sm:p-2' : 'p-4'"
       >
-        <div class="mb-3 flex items-center gap-2">
+        <div class="mb-3 flex flex-wrap items-center gap-2">
           <FileText class="h-4 w-4 text-dm-primary" />
           <h2 class="text-sm font-semibold text-dm-text">
             {{ t('quotation.pages.details.documentTitle') }}
           </h2>
+          <QuotationArchiveStatus
+            v-if="quote.sourceType !== 'document_import'
+              && quote.status !== 'Draft' && quote.versionCurrent"
+            :key="`${quote.id}:${quote.versionCurrent}`"
+            :quote-id="quote.id"
+            :version-no="quote.versionCurrent"
+            :archive="quote.feishuArchive"
+            :manual-pdf-id="quote.feishuPdfDocumentId !== quote.feishuArchive?.documentId
+              ? quote.feishuPdfDocumentId : undefined"
+            :allow-recovery="quote.status !== 'Cancelled'"
+            verify-current
+            @checked="(id, result) => emit('archiveChecked', id, result)"
+            @settled="(id) => emit('archiveSettled', id)"
+          />
         </div>
         <div class="overflow-auto rounded-xl border border-dm-border bg-slate-200 p-3">
           <QuotationPreview
@@ -864,6 +859,19 @@ function setStatus(status: QuoteStatus) {
               <h3 class="text-sm font-extrabold text-dm-text">{{ t('quotation.pages.details.snapshotTitle') }}</h3>
               <StatusBadge :status="displayVersion.status" />
             </div>
+            <QuotationArchiveStatus
+              v-if="quote.sourceType !== 'document_import'
+                && displayVersion.status !== 'Draft'
+                && displayVersion.status !== 'Cancelled'"
+              :key="displayVersion.id"
+              :quote-id="quote.id"
+              :version-no="displayVersion.versionNumber"
+              :archive="displayVersion.feishuArchive"
+              :manual-pdf-id="displayVersion.feishuPdfDocumentId"
+              verify-current
+              :allow-recovery="quote.status !== 'Cancelled'"
+              @settled="(id) => emit('archiveSettled', id)"
+            />
             <p class="text-sm font-medium text-dm-text-tertiary">
               {{
                 t('quotation.pages.details.snapshotMeta', {

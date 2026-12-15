@@ -1,7 +1,45 @@
-import type { Quotation, QuotationLineItem, QuoteVersion } from '../types';
+import type {
+  ArchiveRemoteStatus,
+  Quotation,
+  QuotationArchive,
+  QuotationLineItem,
+  QuoteVersion,
+} from '../types';
 import type { LineItemDescriptionHistory } from '../utils/descriptionCatalog';
 import { apiRequest } from './client';
 import type { QuotationExportStatus } from './exports';
+
+interface ApiQuotationArchive {
+  job_id: string;
+  version_no: number;
+  status: QuotationExportStatus;
+  document_id?: string | null;
+  remote_status?: ArchiveRemoteStatus | null;
+  error_code?: string | null;
+  error_message?: string | null;
+}
+
+export interface QuotationArchiveCheck {
+  job_id: string | null;
+  version_no: number;
+  remote_status: ArchiveRemoteStatus | null;
+}
+
+function mapArchive(
+  archive: ApiQuotationArchive | null | undefined,
+  versionNo?: number,
+): QuotationArchive | undefined {
+  if (!archive || archive.version_no !== versionNo) return undefined;
+  return {
+    jobId: archive.job_id,
+    versionNo: archive.version_no,
+    status: archive.status,
+    documentId: archive.document_id,
+    remoteStatus: archive.remote_status,
+    errorCode: archive.error_code,
+    errorMessage: archive.error_message,
+  };
+}
 
 interface ApiQuotationItem {
   id?: string;
@@ -28,6 +66,8 @@ interface ApiQuotationVersion {
   currency?: string | null;
   grand_total?: number | string | null;
   snapshot?: Record<string, unknown> | null;
+  feishu_archive?: ApiQuotationArchive | null;
+  feishu_pdf_document_id?: string | null;
 }
 
 interface ApiQuotation {
@@ -91,6 +131,7 @@ interface ApiQuotation {
   feishu_pdf_document_id?: string | null;
   feishu_pdf_path?: string | null;
   feishu_pdf_uploaded_at?: string | null;
+  feishu_archive?: ApiQuotationArchive | null;
   created_at: string;
   updated_at: string;
   items: ApiQuotationItem[];
@@ -112,6 +153,7 @@ interface ApiQuotationListItem {
   currency: string;
   grand_total: number | string;
   status: string;
+  version_current?: number;
   source_type: 'manual' | 'document_import';
   source_document_type?: 'excel' | 'pdf' | null;
   source_document?: {
@@ -130,12 +172,7 @@ interface ApiQuotationListItem {
   item_count: number;
   latest_excel_document_id?: string | null;
   latest_pdf_document_id?: string | null;
-  feishu_archive?: {
-    remote_status?: import("../types").ArchiveRemoteStatus | null;
-    job_id: string;
-    status: QuotationExportStatus;
-    error_message: string;
-  } | null;
+  feishu_archive?: ApiQuotationArchive | null;
 }
 
 interface ApiQuotationFormContextItem {
@@ -366,6 +403,9 @@ function mapApiVersion(version: ApiQuotationVersion): QuoteVersion {
   return {
     id: version.id,
     versionNo: `V${version.version_no}`,
+    versionNumber: version.version_no,
+    feishuArchive: mapArchive(version.feishu_archive, version.version_no),
+    feishuPdfDocumentId: version.feishu_pdf_document_id || undefined,
     updateTime: formatVersionTime(version.created_at),
     operator: version.operator_email || '',
     status: mapStatus(
@@ -519,6 +559,7 @@ export function mapApiQuotation(api: ApiQuotation): Quotation {
     feishuPdfDocumentId: api.feishu_pdf_document_id || undefined,
     feishuPdfPath: api.feishu_pdf_path || undefined,
     feishuPdfUploadedAt: api.feishu_pdf_uploaded_at || undefined,
+    feishuArchive: mapArchive(api.feishu_archive, api.version_current),
     versions: (api.versions || []).map(mapApiVersion),
   };
 }
@@ -529,6 +570,7 @@ function mapApiQuotationListItem(api: ApiQuotationListItem): Quotation {
     quoteNo: api.display_quote_no || api.quote_no || api.draft_quote_no || '',
     quoteNoMode: api.numbering_mode,
     sourceType: api.source_type || 'manual',
+    versionCurrent: api.version_current,
     sourceDocumentType: api.source_document_type || undefined,
     sourceDocument: api.source_document
       ? {
@@ -569,14 +611,7 @@ function mapApiQuotationListItem(api: ApiQuotationListItem): Quotation {
     feishuExcelDocumentId:
       api.latest_excel_document_id || undefined,
     feishuPdfDocumentId: api.latest_pdf_document_id || undefined,
-    feishuArchive: api.feishu_archive
-      ? {
-          jobId: api.feishu_archive.job_id,
-          remoteStatus: api.feishu_archive.remote_status,
-          status: api.feishu_archive.status,
-          errorMessage: api.feishu_archive.error_message,
-        }
-      : undefined,
+    feishuArchive: mapArchive(api.feishu_archive, api.version_current),
   };
 }
 
@@ -809,10 +844,13 @@ export async function generateQuotation(
   return mapApiQuotation(generated);
 }
 
-export function checkQuotationArchive(quoteId: string) {
-  return apiRequest<{ remote_status: import('../types').ArchiveRemoteStatus | null }>(
-    `/quotations/${encodeURIComponent(quoteId)}/feishu-archive`,
-    { method: 'POST' },
+export function checkQuotationArchive(
+  quoteId: string, signal?: AbortSignal, versionNo?: number,
+) {
+  const version = versionNo === undefined ? '' : `?version=${versionNo}`
+  return apiRequest<QuotationArchiveCheck>(
+    `/quotations/${encodeURIComponent(quoteId)}/feishu-archive${version}`,
+    { method: 'POST', signal },
   )
 }
 

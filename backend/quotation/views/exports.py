@@ -25,8 +25,11 @@ from quotation.models import (
     ExportJob,
     ExportJobStatus,
     Quotation,
+    QuotationSourceType,
     QuotationTemplate,
     QuotationTemplateStatus,
+    QuotationVersion,
+    QuoteStatus,
     SyncJob,
     SyncJobStatus,
     SyncJobType,
@@ -317,24 +320,20 @@ class ExportJobDetailView(APIView):
 
 
 class ExportJobRetryUploadView(APIView):
+    """Recover an authorized archive by job or by formal quotation version."""
+
     permission_classes = [IsAuthenticated]
 
-    def post(self, request, job_id: str):
+    def post(self, request, job_id=None, quotation_id=None, version_no=None):
         from quotation.services.export_pipeline import queue_replica_uploads
 
-        quotation_id = (
-            ExportJob.objects.filter(pk=job_id)
-            .values_list(
-                "quotation_id",
-                flat=True,
+        if job_id is not None:
+            quotation_id = (
+                ExportJob.objects.filter(pk=job_id)
+                .values_list("quotation_id", flat=True)
+                .first()
             )
-            .first()
-        )
-        if quotation_id is None:
-            return Response(
-                {"detail": "export job not found"},
-                status=404,
-            )
+
         with transaction.atomic():
             quotation = (
                 Quotation.objects.select_for_update()
@@ -342,25 +341,47 @@ class ExportJobRetryUploadView(APIView):
                 .first()
             )
             if quotation is None:
-                return Response(
-                    {"detail": "export job not found"},
-                    status=404,
+                detail = (
+                    "export job not found" if job_id else "quotation not found"
                 )
-            job = (
-                ExportJob.objects.select_for_update()
-                .select_related("quotation")
-                .prefetch_related("assets")
-                .filter(pk=job_id)
-                .first()
-            )
-            if job is None or job.quotation_id != quotation.id:
                 return Response(
-                    {"detail": "export job not found"},
-                    status=404,
+                    {"detail": detail}, status=404,
                 )
-            if not can_access_quotation(request.user, job.quotation):
+            if not can_access_quotation(request.user, quotation):
                 return forbidden_response()
-            if job.automatic_archive:
+            set_request_audit_target(
+                request, target_id=quotation.pk,
+                target_label=quotation_audit_label(quotation),
+            )
+            jobs = (
+                ExportJob.objects.select_for_update()
+                .filter(quotation=quotation)
+                .prefetch_related("assets")
+            )
+            if version_no is None:
+                job = jobs.filter(pk=job_id).first()
+                if job is None:
+                    return Response({"detail": "export job not found"}, 404)
+            else:
+                version = QuotationVersion.objects.filter(
+                    quotation=quotation, version_no=version_no,
+                ).first()
+                if version is None:
+                    return Response({"detail": "version not found"}, 404)
+                if (
+                    quotation.source_type != QuotationSourceType.MANUAL
+                    or version.status in {
+                        QuoteStatus.DRAFT, QuoteStatus.CANCELLED,
+                    }
+                ):
+                    return Response(
+                        {"detail": "Only formal system quotes can be archived"},
+                        status=409,
+                    )
+                job = jobs.filter(
+                    quotation_version=version, automatic_archive=True,
+                ).first()
+            if job is None or job.automatic_archive:
                 try:
                     automatic_quote_route(quotation, request.user)
                 except UploadAuthorizationError:
@@ -370,16 +391,35 @@ class ExportJobRetryUploadView(APIView):
                         {"detail": "The quotation archive folder is missing."},
                         status=409,
                     )
-                job.requested_by = request.user
             elif not can_upload_to_folder(
-                request.user,
-                job.archive_folder_token,
+                request.user, job.archive_folder_token,
             ):
                 return upload_forbidden_response()
-            if job.status != ExportJobStatus.UPLOAD_FAILED:
+
+            if version_no is not None and (
+                job is None
+                or job.status == ExportJobStatus.RENDER_FAILED
+                or export_worker_failed(job)
+            ):
+                job, _ = create_export_job(
+                    quotation=quotation,
+                    quotation_version_no=version_no,
+                    actor=request.user,
+                    formats=["pdf"],
+                    archive_to_feishu=True,
+                    automatic_archive=True,
+                    request=request,
+                )
                 return Response(
-                    {"detail": "only failed uploads can be retried"},
-                    status=409,
+                    {"job_id": job.id, "status": job.status}, status=202,
+                )
+            if job.status != ExportJobStatus.UPLOAD_FAILED:
+                if version_no is not None:
+                    return Response(
+                        {"job_id": job.id, "status": job.status}, status=202,
+                    )
+                return Response(
+                    {"detail": "only failed uploads can be retried"}, 409,
                 )
             active_uploads = SyncJob.objects.filter(
                 asset__export_job=job,
@@ -405,6 +445,8 @@ class ExportJobRetryUploadView(APIView):
             job.status = ExportJobStatus.UPLOAD_QUEUED
             if job.error_code != ARCHIVE_UPLOAD_UNCONFIRMED:
                 job.error_code = ""
+            if job.automatic_archive:
+                job.requested_by = request.user
             job.error_message = ""
             job.finished_at = None
             job.save(

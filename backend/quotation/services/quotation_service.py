@@ -525,13 +525,14 @@ def formalize_quotation(
                 "updated_at",
             ]
         )
+        previous_version_no = locked.version_current
         version = create_version_snapshot(
             locked,
             operator_email=operator_email,
             notes=notes,
         )
-        if was_draft:
-            _queue_first_pdf_archive(locked, version, archive_actor)
+        if was_draft and version.version_no != previous_version_no:
+            _queue_version_pdf_archive(locked, version, archive_actor)
         quotation.refresh_from_db()
         return quotation
 
@@ -773,22 +774,23 @@ def update_quotation(
         locked.save()
         version = None
         if current_formal and (became_formal or content_changed):
+            previous_version_no = locked.version_current
             version = create_version_snapshot(
                 locked,
                 operator_email=operator_email,
                 notes=notes,
             )
-            if became_formal:
-                _queue_first_pdf_archive(locked, version, archive_actor)
+            if version.version_no != previous_version_no:
+                _queue_version_pdf_archive(locked, version, archive_actor)
         return locked, version, content_changed
 
 
-def _queue_first_pdf_archive(quotation, version, actor) -> None:
-    """Start the archive only for the first explicitly formalized quote."""
+def _queue_version_pdf_archive(quotation, version, actor) -> None:
+    """Archive a newly issued system quotation version after commit."""
     if (
         actor is None
         or quotation.source_type != QuotationSourceType.MANUAL
-        or version.version_no != 1
+        or version.status in {QuoteStatus.DRAFT, QuoteStatus.CANCELLED}
     ):
         return
     from quotation.services.export_jobs import create_export_job

@@ -16,10 +16,12 @@ from quotation.models import (
     AuditEvent,
     DocumentAsset,
     DocumentParseResult,
+    DocumentType,
     ItemType,
     Quotation,
     QuotationItem,
     QuotationNote,
+    QuotationSourceType,
     QuotationVersion,
     ReplicaSyncStatus,
     UserQuotationCatalog,
@@ -477,6 +479,8 @@ class QuotationItemWriteSerializer(serializers.Serializer):
 
 class QuotationVersionSerializer(serializers.ModelSerializer):
     snapshot = serializers.JSONField(source="snapshot_json", read_only=True)
+    feishu_archive = serializers.DictField(allow_null=True, read_only=True)
+    feishu_pdf_document_id = serializers.CharField(allow_null=True, read_only=True)
 
     class Meta:
         model = QuotationVersion
@@ -488,6 +492,8 @@ class QuotationVersionSerializer(serializers.ModelSerializer):
             "operator_email",
             "created_at",
             "snapshot",
+            "feishu_archive",
+            "feishu_pdf_document_id",
         ]
         read_only_fields = fields
 
@@ -596,6 +602,7 @@ class QuotationListSerializer(serializers.ModelSerializer):
             "currency",
             "grand_total",
             "status",
+            "version_current",
             "source_type",
             "source_document_type",
             "source_document",
@@ -682,6 +689,7 @@ class QuotationSerializer(serializers.ModelSerializer):
     feishu_excel_document_id = serializers.SerializerMethodField()
     feishu_pdf_document_id = serializers.SerializerMethodField()
     source_document_type = serializers.SerializerMethodField()
+    feishu_archive = serializers.DictField(allow_null=True, read_only=True)
 
     def get_display_quote_no(self, obj: Quotation) -> str:
         return quotation_audit_label(obj)
@@ -726,18 +734,32 @@ class QuotationSerializer(serializers.ModelSerializer):
         prefetched = getattr(obj, "_prefetched_objects_cache", {}).get(
             "documents"
         )
+        scope_pdf = obj.source_type == QuotationSourceType.MANUAL
         if prefetched is not None:
+            current_version_id = None
+            if scope_pdf and doc_type != DocumentType.EXCEL:
+                current_version_id = next((
+                    version.pk for version in obj.versions.all()
+                    if version.version_no == obj.version_current
+                ), None)
             uploads = [
                 document
                 for document in prefetched
-                if remote_document_reference(document).token
+                if (doc_type is None or document.doc_type == doc_type)
+                and (
+                    not scope_pdf
+                    or document.doc_type != DocumentType.PDF
+                    or (
+                        document.quotation_version_id is not None
+                        and document.quotation_version_id == current_version_id
+                    )
+                    or (
+                        document.quotation_version_id is None
+                        and obj.version_current <= 1
+                    )
+                )
+                and remote_document_reference(document).token
             ]
-            if doc_type:
-                uploads = [
-                    document
-                    for document in uploads
-                    if document.doc_type == doc_type
-                ]
             latest = max(
                 uploads, key=lambda document: document.created_at, default=None
             )
@@ -745,6 +767,11 @@ class QuotationSerializer(serializers.ModelSerializer):
             qs = obj.documents.all()
             if doc_type:
                 qs = qs.filter(doc_type=doc_type)
+            if scope_pdf:
+                version = Q(quotation_version__version_no=obj.version_current)
+                if obj.version_current <= 1:
+                    version |= Q(quotation_version__isnull=True)
+                qs = qs.filter(~Q(doc_type=DocumentType.PDF) | version)
             remote_reference_filter = (
                 Q(feishu_file_token__isnull=False) & ~Q(feishu_file_token="")
             ) | (
@@ -895,6 +922,7 @@ class QuotationSerializer(serializers.ModelSerializer):
             "feishu_pdf_document_id",
             "feishu_pdf_path",
             "feishu_pdf_uploaded_at",
+            "feishu_archive",
             "created_at",
             "updated_at",
             "items",

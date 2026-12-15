@@ -8,8 +8,8 @@ import {
   TransitionRoot
 } from '@headlessui/vue'
 import { LoaderCircle, RefreshCw, X } from 'lucide-vue-next'
-import { getQuotation } from '../api/quotations'
-import type { ArchiveRemoteStatus, Quotation } from '../types'
+import { getQuotation, type QuotationArchiveCheck } from '../api/quotations'
+import type { Quotation } from '../types'
 import type { PreviewUser } from '../utils/quotationPreviewModel'
 import { useQuotationI18n } from '../composables/useQuotationI18n'
 import QuotationDetails from './QuotationDetails.vue'
@@ -22,7 +22,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
-  archiveChecked: [id: string, status: ArchiveRemoteStatus]
+  archiveChecked: [id: string, result: QuotationArchiveCheck]
+  archiveSettled: [id: string]
   editQuote: [id: string]
   updateQuoteStatus: [
     id: string,
@@ -32,11 +33,6 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useQuotationI18n()
-const quotationDetailCache = new Map<
-  string,
-  { quote: Quotation; expiresAt: number }
->()
-const DETAIL_CACHE_TTL_MS = 30_000
 const quote = ref<Quotation | null>(null)
 const loading = ref(false)
 const error = ref('')
@@ -62,13 +58,6 @@ async function loadQuote() {
   if (!quoteId) return
 
   const requestId = ++detailRequestId
-  const cachedQuote = quotationDetailCache.get(quoteId)
-  if (cachedQuote && cachedQuote.expiresAt > Date.now()) {
-    quote.value = cachedQuote.quote
-    loading.value = false
-    error.value = ''
-    return
-  }
   loading.value = true
   error.value = ''
   quote.value = null
@@ -76,10 +65,6 @@ async function loadQuote() {
     const result = await getQuotation(quoteId)
     if (requestId === detailRequestId) {
       quote.value = result
-      quotationDetailCache.set(quoteId, {
-        quote: result,
-        expiresAt: Date.now() + DETAIL_CACHE_TTL_MS,
-      })
     }
   } catch (err: unknown) {
     if (requestId === detailRequestId) {
@@ -101,7 +86,6 @@ function close() {
 }
 
 function handleEditQuote(id: string) {
-  quotationDetailCache.delete(id)
   emit('editQuote', id)
   close()
 }
@@ -113,10 +97,6 @@ function handleUpdateQuoteStatus(
 ) {
   if (quote.value?.id === id) {
     quote.value = { ...quote.value, ...updatedFields }
-    quotationDetailCache.set(id, {
-      quote: quote.value,
-      expiresAt: Date.now() + DETAIL_CACHE_TTL_MS,
-    })
   }
   emit('updateQuoteStatus', id, updatedFields, notes)
 }
@@ -261,7 +241,8 @@ onBeforeUnmount(() => {
                     :current-user="currentUser"
                     @back="close"
                     @edit-quote="handleEditQuote"
-                    @archive-checked="(id, status) => emit('archiveChecked', id, status)"
+                    @archive-checked="(id, result) => emit('archiveChecked', id, result)"
+                    @archive-settled="(id) => emit('archiveSettled', id)"
                     @update-quote-status="handleUpdateQuoteStatus"
                   />
                 </div>
