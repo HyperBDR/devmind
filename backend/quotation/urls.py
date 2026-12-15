@@ -149,6 +149,11 @@ urlpatterns = [
         QuotationArchiveCheckView.as_view(),
     ),
     path(
+        "quotations/<str:quotation_id>/versions/"
+        "<int:version_no>/feishu-archive",
+        ExportJobRetryUploadView.as_view(),
+    ),
+    path(
         "quotations/<str:quotation_id>/generate",
         QuotationGenerateView.as_view(),
     ),

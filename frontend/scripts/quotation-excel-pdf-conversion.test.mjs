@@ -34,6 +34,10 @@ const quotationDetails = readFileSync(
   new URL('../src/modules/quotation/components/QuotationDetails.vue', import.meta.url),
   'utf8',
 )
+const archiveStatus = readFileSync(
+  new URL('../src/modules/quotation/components/QuotationArchiveStatus.vue', import.meta.url),
+  'utf8',
+)
 
 test('quotation exports use the asynchronous backend contract', () => {
   assert.match(api, /\/quotations\/\$\{encodeURIComponent\(quotationId\)\}\/exports/)
@@ -41,14 +45,26 @@ test('quotation exports use the asynchronous backend contract', () => {
   assert.match(api, /status === 'render_failed'/)
   assert.match(api, /TERMINAL_STATUSES[\s\S]*?'upload_failed'/)
   assert.match(api, /\/retry-upload/)
+  assert.match(api, /\/versions\/\$\{versionNo\}\/feishu-archive/)
 })
 
 test('quotation export progress and upload-only retry are visible', () => {
   assert.match(api, /onProgress/)
-  assert.match(quotationList, /retryQuotationUpload/)
-  assert.match(quotationList, /quote\.feishuArchive\?\.status === 'upload_failed'/)
+  assert.match(archiveStatus, /retryQuotationUpload/)
+  assert.match(archiveStatus, /existing\?\.status === 'upload_failed'/)
   assert.match(quotationList, /exportProgressByQuote/)
   assert.match(quotationDetails, /activeExportStatus/)
+})
+
+test('list and details render the same version-specific archive status', () => {
+  for (const component of [quotationList, quotationDetails]) {
+    assert.match(component, /<QuotationArchiveStatus[\s\S]*?:version-no="quote\.versionCurrent"/)
+  }
+  assert.match(quotationDetails, /:version-no="displayVersion\.versionNumber"/)
+  assert.match(archiveStatus, /feishuArchivePendingVerification/)
+  assert.match(archiveStatus, /result\.version_no !== props\.versionNo/)
+  assert.match(archiveStatus, /current\?\.jobId !== result\.job_id/)
+  assert.doesNotMatch(archiveStatus, /remoteStatus\s*\|\|\s*'present'/)
 })
 
 test('the backend worker includes LibreOffice and consumes quotation queues', () => {

@@ -72,7 +72,8 @@ function buildQuotationFeishuBatchItems(
         document_id: quote.feishuExcelDocumentId,
       })
     }
-    if (quote.feishuPdfDocumentId) {
+    if (quote.feishuPdfDocumentId
+      && quote.feishuPdfDocumentId !== quote.feishuArchive?.documentId) {
       items.push({
         document_id: quote.feishuPdfDocumentId,
       })

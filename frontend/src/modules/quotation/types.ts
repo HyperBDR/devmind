@@ -34,6 +34,8 @@ export interface QuotationLineItem {
 export interface QuoteVersion {
   id: string;
   versionNo: string;
+  versionNumber?: number;
+  feishuPdfDocumentId?: string;
   updateTime: string;
   operator: string;
   status: QuoteStatus;
@@ -80,6 +82,7 @@ export interface QuoteVersion {
   excelGeneratedAt?: string;
   excelFileName?: string;
   snapshotLoaded?: boolean;
+  feishuArchive?: QuotationArchive;
 }
 
 export interface Quotation {
@@ -164,18 +167,23 @@ export interface Quotation {
   feishuPdfDocumentId?: string;
   feishuPdfPath?: string;
   feishuPdfUploadedAt?: string;
-  feishuArchive?: {
-    remoteStatus?: ArchiveRemoteStatus | null;
-    jobId: string;
-    status: import('./api/exports').QuotationExportStatus;
-    errorMessage: string;
-  };
+  feishuArchive?: QuotationArchive;
 
   // Version history
   versions?: QuoteVersion[];
 }
 
 export type ArchiveRemoteStatus = "present" | "missing" | "unknown";
+
+export interface QuotationArchive {
+  jobId: string;
+  versionNo: number;
+  status: import('./api/exports').QuotationExportStatus;
+  documentId?: string | null;
+  remoteStatus?: ArchiveRemoteStatus | null;
+  errorCode?: string | null;
+  errorMessage?: string | null;
+}
 
 export interface Product {
   id: string;

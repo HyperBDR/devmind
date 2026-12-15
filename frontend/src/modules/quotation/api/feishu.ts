@@ -248,6 +248,7 @@ export async function uploadBlobToFeishu(
   fileName: string,
   options?: {
     quotationId?: string;
+    quotationVersion?: number;
     conflictAction?: FeishuUploadConflictAction;
     folderToken?: string;
   },
@@ -255,6 +256,9 @@ export async function uploadBlobToFeishu(
   const form = new FormData();
   form.append('file', blob, fileName);
   if (options?.quotationId) form.append('quotation_id', options.quotationId);
+  if (options?.quotationVersion !== undefined) {
+    form.append('quotation_version', String(options.quotationVersion));
+  }
   if (options?.conflictAction) form.append('conflict_action', options.conflictAction);
   if (options?.folderToken) form.append('folder_token', options.folderToken);
 

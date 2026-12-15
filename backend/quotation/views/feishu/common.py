@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections import deque
 
 from django.conf import settings
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils import timezone
 from rest_framework.response import Response
 
@@ -198,7 +198,14 @@ def _clear_feishu_file_links(
     asset_ids = list(qs.values_list("id", flat=True).distinct())
     cleared = _mark_feishu_reference_missing(asset_ids, token)
     if cleared and quotation_id:
-        if not base_qs.filter(quotation_id=quotation_id).exists():
+        # Losing a historical PDF must not downgrade the live quotation.
+        current_link_cleared = DocumentAsset.objects.filter(
+            quotation_id=quotation_id, pk__in=asset_ids,
+        ).filter(
+            Q(quotation_version__isnull=True)
+            | Q(quotation_version__version_no=F("quotation__version_current")),
+        ).exists()
+        if not current_link_cleared:
             return cleared
         live_qs = base_qs
         has_live_feishu_file = (

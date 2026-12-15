@@ -98,6 +98,10 @@
       "pdfExportTimeout": "PDF export took too long. Try again or select fewer attachments.",
       "pdfExportUnavailable": "The PDF export service is temporarily unavailable. Try again later.",
       "feishuArchiveCompleted": "Archived in Feishu",
+      "feishuArchiveNotArchived": "Not archived in Feishu",
+      "feishuArchivePendingVerification": "Uploaded · Awaiting verification",
+      "feishuArchiveUnconfirmed": "Upload outcome unconfirmed",
+      "feishuArchiveRecover": "Archive this version",
       "feishuArchiveRemote": {"present": "Archived in Feishu", "missing": "Feishu file no longer exists", "unknown": "Could not verify the Feishu file"},
       "exportStatuses": {
         "queued": "Export queued",

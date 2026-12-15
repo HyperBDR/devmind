@@ -161,6 +161,7 @@ class QuotationExportApiTests(QuotationExportFixture):
         )
 
         meta = provider.return_value.client.batch_query_file_meta
+        meta.return_value = {"doc_token": "qa-archive", "doc_type": "file"}
         for error, state in [
             (None, "present"),
             (FeishuAPIError("forbidden", code=1061004), "unknown"),

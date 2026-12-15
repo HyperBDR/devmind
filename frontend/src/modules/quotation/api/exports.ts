@@ -112,12 +112,25 @@ export function getQuotationExport(
   )
 }
 
+export function archiveQuotationVersion(
+  quoteId: string,
+  versionNo: number,
+  signal?: AbortSignal,
+): Promise<CreateQuotationExportResponse> {
+  const quote = encodeURIComponent(quoteId)
+  return apiRequest<CreateQuotationExportResponse>(
+    `/quotations/${quote}/versions/${versionNo}/feishu-archive`,
+    { method: 'POST', signal },
+  )
+}
+
 export function retryQuotationUpload(
   jobId: string,
+  signal?: AbortSignal,
 ): Promise<CreateQuotationExportResponse> {
   return apiRequest<CreateQuotationExportResponse>(
     `/exports/${encodeURIComponent(jobId)}/retry-upload`,
-    { method: 'POST', body: JSON.stringify({}) },
+    { method: 'POST', signal },
   )
 }
 
@@ -129,6 +142,7 @@ export async function waitForQuotationExport(
     onProgress?: (job: QuotationExportJob) => void
     signal?: AbortSignal
     readyFormat?: QuotationExportFormat
+    retryTransient?: boolean
   } = {},
 ): Promise<QuotationExportJob> {
   const deadline = Date.now() + (options.timeoutMs ?? 600_000)
@@ -139,7 +153,16 @@ export async function waitForQuotationExport(
       : AbortSignal.timeout(Math.max(1, deadline - Date.now()))
     )
     signal?.throwIfAborted()
-    const job = await getQuotationExport(jobId, signal)
+    let job: QuotationExportJob
+    try {
+      job = await getQuotationExport(jobId, signal)
+    } catch (error) {
+      const transient = error instanceof ApiError
+        ? error.status === 429 || error.status >= 500 : error instanceof TypeError
+      if (!options.retryTransient || signal?.aborted || !transient) throw error
+      await delay(pollMs)
+      continue
+    }
     options.onProgress?.(job)
     if (TERMINAL_STATUSES.has(job.status) || (
       options.readyFormat && job.assets.some((asset) => asset.format === options.readyFormat)

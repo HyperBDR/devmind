@@ -26,13 +26,12 @@ import { checkFeishuFileAccess } from '../api/feishu'
 import {
   exportQuotationFile,
   quotationPdfExportError,
-  retryQuotationUpload,
-  waitForQuotationExport,
   type QuotationExportStatus,
 } from '../api/exports'
 import { downloadImportedDocument } from '../api/documents'
 import DocumentDeleteDialog from './DocumentDeleteDialog.vue'
 import PublicAttachmentPicker from './PublicAttachmentPicker.vue'
+import QuotationArchiveStatus from './QuotationArchiveStatus.vue'
 import type { QuotationListParams } from '../api/quotations'
 import type { Quotation } from '../types'
 import { FORM_SELECT_COMPACT_TRIGGER_CLASS } from '../utils/formFieldClasses'
@@ -324,7 +323,6 @@ async function openDeleteConfirmation(id: string) {
     if (request === deleteImpactRequest) deleteImpactFailed.value = true
   }
 }
-const uploadingQuoteId = ref<string | null>(null)
 const exportProgressByQuote = ref<Record<string, QuotationExportStatus>>({})
 const attachmentPickerOpen = ref(false)
 const pendingAttachmentDownload = ref<{
@@ -394,8 +392,9 @@ async function verifyPendingFeishuOpen() {
     const result = await checkFeishuFileAccess(pending.documentId, {
       auditSource: 'automatic',
     })
-    if (!result.exists) {
-      emit('updateQuoteStatus', pending.quoteId, clearedFeishuFields(pending.format))
+    if (!result.exists && markMissingFeishuLink(
+      pending.quoteId, pending.format, pending.documentId,
+    )) {
       emit(
         'toast',
         t('quotation.pages.list.toastFeishuFileMissing', {
@@ -406,7 +405,6 @@ async function verifyPendingFeishuOpen() {
         }),
         'error',
       )
-      scheduleFeishuLinkReconcile()
     }
   } catch {
     // Ignore background validation errors.
@@ -616,9 +614,11 @@ function feishuDocumentId(
   quote: Quotation,
   format: FeishuUploadFormat,
 ): string | undefined {
-  return format === 'excel'
-    ? quote.feishuExcelDocumentId
-    : quote.feishuPdfDocumentId
+  if (format === 'excel') return quote.feishuExcelDocumentId
+  const archive = quote.feishuArchive
+  if (archive?.remoteStatus === 'missing'
+    && archive.documentId === quote.feishuPdfDocumentId) return undefined
+  return quote.feishuPdfDocumentId
 }
 
 function feishuDocumentUrl(
@@ -626,6 +626,22 @@ function feishuDocumentUrl(
   format: FeishuUploadFormat,
 ): string | undefined {
   return format === 'excel' ? quote.feishuExcelUrl : quote.feishuPdfUrl
+}
+
+function markMissingFeishuLink(
+  quoteId: string,
+  format: FeishuUploadFormat,
+  documentId: string,
+) {
+  const current = props.quotations.find((quote) => quote.id === quoteId)
+  if (!current || feishuDocumentId(current, format) !== documentId) return false
+  if (format === 'pdf' && current.feishuArchive?.documentId === documentId) {
+    emit('feishuUploadDone', quoteId)
+  } else {
+    emit('updateQuoteStatus', quoteId, clearedFeishuFields(format))
+    scheduleFeishuLinkReconcile()
+  }
+  return true
 }
 
 async function openFeishuFile(quote: Quotation, format: FeishuUploadFormat) {
@@ -641,8 +657,8 @@ async function openFeishuFile(quote: Quotation, format: FeishuUploadFormat) {
     const result = await checkFeishuFileAccess(documentId)
     if (!result.exists) {
       pendingFeishuOpen.value = null
-      emit('updateQuoteStatus', quote.id, clearedFeishuFields(format))
-      scheduleFeishuLinkReconcile()
+      popup?.close()
+      if (!markMissingFeishuLink(quote.id, format, documentId)) return
       emit(
         'toast',
         t('quotation.pages.list.toastFeishuFileMissing', {
@@ -722,9 +738,12 @@ async function handleDownloadLocal(
   quotationVersion?: number,
 ) {
   if (quote.status === 'Cancelled') return
+  const versionNo = quotationVersion ?? (
+    quote.status === 'Draft' ? undefined : quote.versionCurrent || undefined
+  )
   if (format === 'pdf') {
     closeActionMenu()
-    pendingAttachmentDownload.value = { quote, quotationVersion }
+    pendingAttachmentDownload.value = { quote, quotationVersion: versionNo }
     attachmentPickerOpen.value = true
     return
   }
@@ -741,7 +760,7 @@ async function handleDownloadLocal(
     const exportFormat = format === 'excel' ? 'xlsx' : 'pdf'
     await exportQuotationFile(quote.id, exportFormat, {
       onProgress: (job) => updateExportProgress(quote.id, job.status),
-      quotationVersion,
+      quotationVersion: versionNo,
     })
     if (format === 'excel') {
       if (quote.sourceType !== 'document_import') {
@@ -796,48 +815,6 @@ async function handleAttachmentDownload(ids: string[]) {
     emit('toast', quotationPdfExportError(error, t), 'error')
   } finally {
     delete exportProgressByQuote.value[pending.quote.id]
-  }
-}
-
-async function retryFailedUpload(quote: Quotation) {
-  const archive = quote.feishuArchive
-  if (archive?.status !== 'upload_failed') return
-  uploadingQuoteId.value = quote.id
-  try {
-    const created = await retryQuotationUpload(archive.jobId)
-    const job = await waitForQuotationExport(created.job_id, {
-      onProgress: (progressJob) => {
-        updateExportProgress(quote.id, progressJob.status)
-      },
-    })
-    if (job.status !== 'completed') {
-      emit('feishuUploadDone', quote.id)
-      emit(
-        'toast',
-        job.error_message || t('quotation.pages.list.toastUploadFailed'),
-        'error',
-      )
-      return
-    }
-    emit('feishuUploadDone', quote.id)
-    emit(
-      'toast',
-      t('quotation.pages.list.toastUploadRetrySucceeded', {
-        quoteNo: quote.quoteNo,
-      }),
-      'success',
-    )
-  } catch (error) {
-    emit(
-      'toast',
-      error instanceof Error
-        ? error.message
-        : t('quotation.pages.list.toastUploadFailed'),
-      'error',
-    )
-  } finally {
-    delete exportProgressByQuote.value[quote.id]
-    uploadingQuoteId.value = null
   }
 }
 
@@ -1273,17 +1250,18 @@ function displayQuoteDate(quote: Quotation): string {
                 >
                   {{ exportProgressLabel(quote.id) }}
                 </p>
-                <p
-                  v-else-if="quote.feishuArchive"
-                  class="mt-1 text-xs text-dm-text-secondary"
-                  :title="quote.feishuArchive.errorMessage"
-                >
-                  {{
-                    quote.feishuArchive.status === 'completed'
-                      ? t(`quotation.common.feishuArchiveRemote.${quote.feishuArchive.remoteStatus || 'present'}`)
-                      : t(`quotation.common.exportStatuses.${quote.feishuArchive.status}`)
-                  }}
-                </p>
+                <QuotationArchiveStatus
+                  v-if="quote.sourceType !== 'document_import'
+                    && quote.status !== 'Draft' && quote.versionCurrent"
+                  v-show="!exportProgressByQuote[quote.id]"
+                  :key="`${quote.id}:${quote.versionCurrent}`"
+                  :quote-id="quote.id"
+                  :version-no="quote.versionCurrent"
+                  :archive="quote.feishuArchive"
+                  :allow-recovery="quote.status !== 'Cancelled'"
+                  class="mt-1"
+                  @settled="(id) => emit('feishuUploadDone', id)"
+                />
               </td>
               <td v-if="visibleColumnKeys.includes('project')" class="px-3 py-1">
                 <div class="min-w-0">
@@ -1408,18 +1386,6 @@ function displayQuoteDate(quote: Quotation): string {
                       <Download class="w-4 h-4" />
                     </button>
                   </div>
-
-                  <button
-                    v-if="quote.feishuArchive?.status === 'upload_failed'"
-                    type="button"
-                    :aria-label="t('quotation.pages.list.retryUpload')"
-                    :title="quote.feishuArchive.errorMessage || t('quotation.pages.list.retryUpload')"
-                    :disabled="uploadingQuoteId === quote.id || quote.status === 'Cancelled'"
-                    class="cursor-pointer rounded-sm p-1 text-amber-600 transition duration-100 hover:bg-amber-50 hover:text-amber-700 disabled:cursor-not-allowed disabled:text-slate-300"
-                    @click="void retryFailedUpload(quote)"
-                  >
-                    <RotateCcw class="h-4 w-4" />
-                  </button>
 
                   <button
                     v-if="feishuDocumentId(quote, 'excel')"

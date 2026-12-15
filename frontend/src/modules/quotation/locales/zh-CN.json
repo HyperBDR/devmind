@@ -98,6 +98,10 @@
       "pdfExportTimeout": "PDF 导出等待超时，请重试或减少附件数量。",
       "pdfExportUnavailable": "PDF 导出服务暂不可用，请稍后重试。",
       "feishuArchiveCompleted": "已归档到飞书",
+      "feishuArchiveNotArchived": "未归档到飞书",
+      "feishuArchivePendingVerification": "已上传，待核验",
+      "feishuArchiveUnconfirmed": "上传结果待核对",
+      "feishuArchiveRecover": "补传该版本",
       "feishuArchiveRemote": {"present": "已归档到飞书", "missing": "飞书文件已不存在", "unknown": "暂无法核实飞书文件"},
       "exportStatuses": {
         "queued": "导出任务已排队",

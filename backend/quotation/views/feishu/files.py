@@ -4,6 +4,7 @@ from collections import deque
 from hashlib import sha256
 from uuid import uuid4
 
+import httpx
 from django.conf import settings
 from django.core.cache import cache
 from django.db import IntegrityError, transaction
@@ -25,6 +26,7 @@ from quotation.models import (
     DocumentAsset,
     DocumentParseStatus,
     DocumentType,
+    ExportJob,
     FeishuFileSnapshot,
     FeishuSyncDifference,
     FeishuSyncDifferenceStatus,
@@ -41,6 +43,11 @@ from quotation.permissions import user_display_email
 from quotation.serializers import (
     build_feishu_file_url,
     trusted_feishu_file_url,
+)
+from quotation.services.archive_verification import (
+    archive_check_key,
+    archive_file_missing,
+    quote_archive_receipt_id,
 )
 from quotation.services.document_parsing.excel_parser import (
     QuotationExcelParseError,
@@ -1590,6 +1597,17 @@ class FeishuSyncJobDetailView(APIView):
         )
 
 
+def _automatic_pdf_job_ids(assets):
+    """Identify PDF receipts that must survive read-only link checks."""
+    job_ids = {
+        asset.export_job_id for asset in assets
+        if asset.doc_type == DocumentType.PDF and asset.export_job_id
+    }
+    return set(ExportJob.objects.filter(
+        pk__in=job_ids, automatic_archive=True,
+    ).values_list("pk", flat=True))
+
+
 class FeishuFileAccessView(APIView):
     """Check the remote state of one authorized document asset."""
 
@@ -1614,6 +1632,10 @@ class FeishuFileAccessView(APIView):
         reference = remote_document_reference(asset)
         file_token = reference.token
         if not file_token:
+            if asset.export_job_id in _automatic_pdf_job_ids([asset]):
+                return Response(
+                    {"detail": "Could not verify the Feishu file"}, status=502,
+                )
             return Response(
                 {
                     "exists": False,
@@ -1639,6 +1661,8 @@ class FeishuFileAccessView(APIView):
                     "url": direct_url,
                 }
             )
+        automatic_pdf = asset.export_job_id in _automatic_pdf_job_ids([asset])
+        metadata_returned = False
         try:
             client, access_token = _drive_context_for_reference(reference)
             meta = client.batch_query_file_meta(
@@ -1647,11 +1671,45 @@ class FeishuFileAccessView(APIView):
                 doc_type="file",
                 with_url=True,
             )
+            metadata_returned = True
             resolved_token = str(meta.get("doc_token") or file_token)
             if str(meta.get("doc_type") or "").lower() == "file":
                 client.download_file(access_token, resolved_token)
-        except FeishuAPIError as exc:
-            if common._feishu_file_not_found(exc):
+        except (FeishuAPIError, httpx.HTTPError, ValueError) as exc:
+            if automatic_pdf:
+                missing = (
+                    not metadata_returned and isinstance(exc, FeishuAPIError)
+                    and archive_file_missing(exc)
+                )
+                if reference.replica is not None:
+                    receipt_id = quote_archive_receipt_id(
+                        asset.export_job_id, reference.replica,
+                    )
+                    cache.set(
+                        archive_check_key("quote", receipt_id),
+                        "missing" if missing else "unknown",
+                        timeout=86400,
+                    )
+                if missing:
+                    return Response({
+                        "exists": False,
+                        "cleared": False,
+                        "document_id": asset.id,
+                    })
+                return Response(
+                    {"detail": "Could not verify the Feishu file"}, status=502,
+                )
+            if not isinstance(exc, FeishuAPIError):
+                raise
+            versioned_pdf = (
+                asset.doc_type == DocumentType.PDF
+                and asset.quotation_version_id is not None
+            )
+            missing = (
+                not metadata_returned and archive_file_missing(exc)
+                if versioned_pdf else common._feishu_file_not_found(exc)
+            )
+            if missing:
                 visible_assets = filter_accessible_documents(
                     request.user,
                     DocumentAsset.objects.filter(pk=asset.pk),
@@ -1731,6 +1789,11 @@ class FeishuFileAccessBatchView(APIView):
         reference_by_asset_id = {
             str(asset.id): remote_document_reference(asset) for asset in items
         }
+        automatic_job_ids = _automatic_pdf_job_ids(items)
+        automatic_tokens = {
+            reference_by_asset_id[str(asset.id)].token for asset in items
+            if asset.export_job_id in automatic_job_ids
+        } - {""}
         unique_tokens = list(
             dict.fromkeys(
                 reference.token
@@ -1748,16 +1811,19 @@ class FeishuFileAccessBatchView(APIView):
             ]
             if replica_references:
                 for reference in replica_references:
-                    client, access_token = _drive_context_for_reference(
-                        reference
-                    )
+                    automatic_pdf = reference.token in automatic_tokens
+                    metadata_returned = False
                     try:
+                        client, access_token = _drive_context_for_reference(
+                            reference,
+                        )
                         meta = client.batch_query_file_meta(
                             access_token,
                             reference.token,
                             doc_type="file",
                             with_url=False,
                         )
+                        metadata_returned = True
                         resolved_token = str(
                             meta.get("doc_token") or reference.token
                         )
@@ -1767,8 +1833,21 @@ class FeishuFileAccessBatchView(APIView):
                                 access_token,
                                 resolved_token,
                             )
-                    except FeishuAPIError as exc:
-                        if common._feishu_file_not_found(exc):
+                    except (
+                        FeishuAPIError, httpx.HTTPError, ValueError,
+                    ) as exc:
+                        if automatic_pdf and (
+                            metadata_returned
+                            or not isinstance(exc, FeishuAPIError)
+                            or not archive_file_missing(exc)
+                        ):
+                            return Response(
+                                {"detail": "Could not verify the Feishu file"},
+                                status=502,
+                            )
+                        if isinstance(exc, FeishuAPIError) and (
+                            automatic_pdf or common._feishu_file_not_found(exc)
+                        ):
                             existing_tokens.discard(reference.token)
                             missing_tokens.add(reference.token)
                             continue
@@ -1780,6 +1859,11 @@ class FeishuFileAccessBatchView(APIView):
                 not in {reference.token for reference in replica_references}
             ]
             if legacy_tokens:
+                if automatic_tokens.intersection(legacy_tokens):
+                    return Response(
+                        {"detail": "Could not verify the Feishu file"},
+                        status=502,
+                    )
                 client, access_token, _ = common._system_drive_context()
                 for chunk in common._chunked_file_tokens(legacy_tokens):
                     metas, failed_list = client.batch_query_files_meta(
@@ -1818,6 +1902,11 @@ class FeishuFileAccessBatchView(APIView):
         for asset in items:
             file_token = reference_by_asset_id[str(asset.id)].token
             if not file_token:
+                if asset.export_job_id in automatic_job_ids:
+                    return Response(
+                        {"detail": "Could not verify the Feishu file"},
+                        status=502,
+                    )
                 results.append(
                     {
                         "document_id": asset.id,
@@ -1827,13 +1916,15 @@ class FeishuFileAccessBatchView(APIView):
                 )
                 continue
             if file_token in missing_tokens:
-                cleared = common._clear_feishu_file_links(
-                    file_token=file_token,
-                    base_qs=visible_assets.filter(pk=asset.pk),
-                    quotation_id=asset.quotation_id,
-                    doc_type=asset.doc_type,
-                    document_id=asset.id,
-                )
+                cleared = 0
+                if asset.export_job_id not in automatic_job_ids:
+                    cleared = common._clear_feishu_file_links(
+                        file_token=file_token,
+                        base_qs=visible_assets.filter(pk=asset.pk),
+                        quotation_id=asset.quotation_id,
+                        doc_type=asset.doc_type,
+                        document_id=asset.id,
+                    )
                 if cleared:
                     cleared_count += cleared
                 results.append(

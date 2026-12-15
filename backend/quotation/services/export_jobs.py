@@ -13,12 +13,14 @@ from quotation.models import (
     ExportJobStatus,
     PublicAttachment,
     Quotation,
+    QuotationSourceType,
     QuotationTemplate,
     QuotationTemplateStatus,
     QuotationVersion,
     QuoteStatus,
 )
 from quotation.permissions import user_display_email
+from quotation.services.export_archive import ARCHIVE_UPLOAD_UNCONFIRMED
 from quotation.services.export_renderer import (
     CURRENT_RENDERER_VERSION,
     ensure_default_template,
@@ -85,6 +87,16 @@ def _resolve_version(
         if version is None:
             raise ExportRequestError("quotation version not found")
         return version
+    if (
+        quotation.source_type == QuotationSourceType.MANUAL
+        and quotation.version_current
+    ):
+        # A status-only change must not create a new official PDF version.
+        version = quotation.versions.filter(
+            version_no=quotation.version_current,
+        ).first()
+        if version is not None:
+            return version
     return create_version_snapshot(
         quotation,
         operator_email=user_display_email(actor),
@@ -263,6 +275,11 @@ def create_export_job(
         )
         if not created:
             job = ExportJob.objects.select_for_update().get(pk=job.pk)
+            if automatic_archive and (
+                job.status == ExportJobStatus.COMPLETED
+                or job.error_code == ARCHIVE_UPLOAD_UNCONFIRMED
+            ):
+                return job, False
         required_doc_types = {
             DocumentType.EXCEL if fmt == "xlsx" else fmt
             for fmt in normalized_formats
@@ -291,6 +308,8 @@ def create_export_job(
             or missing_assets
             or export_worker_failed(job)
         ):
+            if automatic_archive:
+                job.requested_by = actor
             job.status = ExportJobStatus.QUEUED
             job.error_code = ""
             job.error_message = ""
@@ -303,6 +322,7 @@ def create_export_job(
                     "error_message",
                     "finished_at",
                     "celery_task_id",
+                    "requested_by",
                     "updated_at",
                 ]
             )

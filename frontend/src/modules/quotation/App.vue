@@ -54,6 +54,7 @@ import {
   getQuotation as getQuotationApi,
   getQuotationFormContext,
   listQuotations,
+  type QuotationArchiveCheck,
   type QuotationListParams,
   updateQuotation as updateQuotationApi,
 } from './api/quotations'
@@ -727,9 +728,12 @@ function handleOpenDetailDrawer(id: string) {
   drawerQuoteId.value = id
 }
 
-function handleCheckedArchive(id: string, remoteStatus: import('./types').ArchiveRemoteStatus) {
+function handleCheckedArchive(id: string, result: QuotationArchiveCheck) {
   const quote = quotations.value.find((item) => item.id === id)
-  if (quote?.feishuArchive) quote.feishuArchive.remoteStatus = remoteStatus
+  if (quote?.versionCurrent === result.version_no
+    && quote.feishuArchive?.jobId === result.job_id) {
+    quote.feishuArchive.remoteStatus = result.remote_status
+  }
 }
 
 function handleCloseDetailDrawer() {
@@ -1244,6 +1248,7 @@ function reloadPage() {
         <QuotationDetails
           v-if="currentTab === 'details' && activeQuote"
           @archive-checked="handleCheckedArchive"
+          @archive-settled="handleFeishuUploadDone"
           :quote="activeQuote"
           :current-user="auth.currentUser"
           @back="handleBackToList"
@@ -1292,6 +1297,7 @@ function reloadPage() {
         :current-user="auth.currentUser"
         @close="handleCloseDetailDrawer"
         @archive-checked="handleCheckedArchive"
+        @archive-settled="handleFeishuUploadDone"
         @edit-quote="handleEditQuote"
         @update-quote-status="handleUpdateQuote"
       />

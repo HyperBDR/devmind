@@ -29,10 +29,10 @@ from quotation.audit import (
 from quotation.models import (
     AuditEvent,
     DocumentAsset,
-    DocumentType,
-    ExportJob,
-    ExportJobStatus,
+    DocumentLifecycleState,
     DocumentReplica,
+    DocumentType,
+    ExportJobStatus,
     Quotation,
     QuotationSourceType,
     QuotationVersion,
@@ -53,17 +53,19 @@ from quotation.serializers import (
     QuotationVersionSerializer,
     QuotationUpdateSerializer,
 )
-from quotation.services.archive_verification import check_archive
-from quotation.services.storage_control import (
-    active_replica_for_asset,
-    quotation_delete_has_remote_effect,
+from quotation.services.archive_verification import (
+    check_archive,
+    quote_archive_receipt_id,
 )
 from quotation.services.form_context import build_line_item_description_history
 from quotation.services.quotation_queries import (
     annotate_quotation_list,
     attach_quotation_document_summaries,
-    quotation_currency_facets,
     filter_quotation_list,
+    quotation_archive_jobs,
+    quotation_archive_receipts,
+    quotation_archive_summaries,
+    quotation_currency_facets,
     quotation_product_line_facets,
     quotation_salesperson_facets,
 )
@@ -77,6 +79,9 @@ from quotation.services.quotation_service import (
     get_next_auto_quote_number,
     update_quotation,
 )
+from quotation.services.storage_control import (
+    quotation_delete_has_remote_effect,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +90,14 @@ def _ensure_access(user, quotation: Quotation) -> Response | None:
     if can_access_quotation(user, quotation):
         return None
     return forbidden_response()
+
+
+def _attach_current_archive(quotation: Quotation) -> None:
+    """Expose the exact saved version's archive in list and detail flows."""
+    version = (quotation.pk, quotation.version_current)
+    quotation.feishu_archive = quotation_archive_summaries([version]).get(
+        version,
+    )
 
 
 QUOTATION_UPDATE_FIELDS = (
@@ -501,6 +514,7 @@ class QuotationDetailView(APIView):
         document_queryset = DocumentAsset.objects.only(
             "id",
             "quotation_id",
+            "quotation_version_id",
             "doc_type",
             "file_name",
             "source",
@@ -532,6 +546,7 @@ class QuotationDetailView(APIView):
             request,
             target_label=quotation_audit_label(quotation),
         )
+        _attach_current_archive(quotation)
         return Response(QuotationDetailSerializer(quotation).data)
 
     def post(self, request, quotation_id: str):
@@ -637,6 +652,7 @@ class QuotationDetailView(APIView):
         )
         set_request_audit_changed_fields(request, changed_fields)
         set_request_audit_change_details(request, change_details)
+        _attach_current_archive(quotation)
         return Response(QuotationSerializer(quotation).data)
 
     def delete(self, request, quotation_id: str):
@@ -692,6 +708,16 @@ class QuotationVersionDetailView(APIView):
         ).first()
         if not version:
             return Response({"detail": "version not found"}, status=404)
+        key = (quotation.pk, version.version_no)
+        version.feishu_archive = quotation_archive_summaries([key]).get(key)
+        version.feishu_pdf_document_id = version.document_assets.filter(
+            quotation=quotation,
+            doc_type=DocumentType.PDF,
+            source="feishu_upload",
+            lifecycle_state=DocumentLifecycleState.ACTIVE,
+        ).exclude(
+            Q(feishu_file_token__isnull=True) | Q(feishu_file_token=""),
+        ).order_by("-created_at", "-id").values_list("id", flat=True).first()
         return Response(QuotationVersionSerializer(version).data)
 
 
@@ -716,20 +742,34 @@ class QuotationArchiveCheckView(APIView):
         denied = _ensure_access(request.user, quotation)
         if denied:
             return denied
-        job = ExportJob.objects.filter(
-            quotation=quotation, automatic_archive=True,
-        ).first()
-        if job is None or job.status != ExportJobStatus.COMPLETED:
-            return Response({"remote_status": None})
-        asset = job.assets.filter(doc_type=DocumentType.PDF).first()
-        replica = active_replica_for_asset(asset) if asset else None
-        return Response({
-            "remote_status": check_archive(
-                "quote", job.pk,
-                replica.connection if replica else None,
-                replica.remote_file_token if replica else "",
-            ),
-        })
+        version_no = quotation.version_current
+        requested = request.query_params.get("version")
+        if requested is not None:
+            if not requested.isascii() or not requested.isdecimal() or len(requested) > 9:
+                return Response({"detail": "Invalid quotation version"}, status=400)
+            version_no = int(requested)
+            if not quotation.versions.filter(version_no=version_no).exists():
+                return Response({"detail": "version not found"}, status=404)
+        job = quotation_archive_jobs([(quotation.pk, version_no)]).first()
+        result = {
+            "job_id": job.pk if job else None,
+            "version_no": version_no,
+            "remote_status": None,
+        }
+        if job and job.status == ExportJobStatus.COMPLETED:
+            replica = quotation_archive_receipts([job.pk]).select_related(
+                "connection",
+            ).first()
+            result["remote_status"] = (
+                check_archive(
+                    "quote",
+                    quote_archive_receipt_id(job.pk, replica),
+                    replica.connection,
+                    replica.remote_file_token,
+                )
+                if replica else "unknown"
+            )
+        return Response(result)
 
 
 class QuotationGenerateView(APIView):
@@ -798,4 +838,5 @@ class QuotationGenerateView(APIView):
             target_label=quotation_audit_label(quotation),
         )
         set_request_audit_changed_fields(request, changed_fields)
+        _attach_current_archive(quotation)
         return Response(QuotationSerializer(quotation).data)

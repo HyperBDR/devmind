@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from hashlib import sha256
 from uuid import uuid4
 
 from django.conf import settings
@@ -26,13 +27,14 @@ from quotation.audit import (
 )
 from quotation.models import (
     DocumentAsset,
+    DocumentType,
     Quotation,
     QuotationSourceType,
     QuoteStatus,
 )
 from quotation.permissions import user_display_email
 from quotation.serializers import build_feishu_file_url
-from quotation.services.feishu_client import FeishuAPIError
+from quotation.services.feishu_client import FeishuAPIError, FeishuDownloadTooLargeError
 from quotation.services.quotation_service import create_version_snapshot
 from quotation.services.storage import (
     delete_document,
@@ -79,7 +81,18 @@ class FeishuUploadView(APIView):
             )
 
         quotation_id = request.data.get("quotation_id") or None
+        doc_type = common._guess_doc_type(file_name, upload.content_type)
+        requested_version = request.data.get("quotation_version")
+        if requested_version is not None and (
+            not quotation_id or doc_type != DocumentType.PDF
+        ):
+            return Response(
+                {"detail": "A quotation version requires a quotation PDF"},
+                status=400,
+            )
+
         quotation = None
+        version = None
         if quotation_id:
             quotation, denied = get_accessible_quotation(
                 request.user, quotation_id, DocumentAction.UPLOAD
@@ -95,6 +108,33 @@ class FeishuUploadView(APIView):
                     },
                     status=409,
                 )
+            if doc_type == DocumentType.PDF and (
+                requested_version is not None or quotation.version_current
+            ):
+                raw_version = str(
+                    quotation.version_current if requested_version is None
+                    else requested_version
+                )
+                if (
+                    not raw_version.isascii() or not raw_version.isdecimal()
+                    or len(raw_version) > 9 or int(raw_version) < 1
+                ):
+                    return Response(
+                        {"detail": "Invalid quotation version"}, status=400,
+                    )
+                version = quotation.versions.filter(
+                    version_no=int(raw_version),
+                ).first()
+                if version is None:
+                    return Response({"detail": "version not found"}, status=404)
+                if (
+                    version.status in {QuoteStatus.DRAFT, QuoteStatus.CANCELLED}
+                    or quotation.status in {QuoteStatus.DRAFT, QuoteStatus.CANCELLED}
+                ):
+                    return Response(
+                        {"detail": "Only formal quotation PDFs can be linked to a version"},
+                        status=409,
+                    )
             set_request_audit_target(
                 request,
                 target_label=quotation_audit_label(quotation),
@@ -157,6 +197,27 @@ class FeishuUploadView(APIView):
                 )
 
             if existing is not None and conflict_action == "reuse":
+                if version is not None:
+                    # A same-name file is not proof that it belongs to this revision.
+                    try:
+                        remote, _ = client.download_file(
+                            access_token, str(existing.get("token") or ""),
+                            max_bytes=upload_size,
+                        )
+                    except FeishuDownloadTooLargeError:
+                        return Response(
+                            {"detail": "The existing PDF differs; upload with a new name."},
+                            status=409,
+                        )
+                    digest = sha256()
+                    for chunk in upload.chunks():
+                        digest.update(chunk)
+                    upload.seek(0)
+                    if digest.digest() != sha256(remote).digest():
+                        return Response(
+                            {"detail": "The existing PDF differs; upload with a new name."},
+                            status=409,
+                        )
                 reused_existing = True
                 data = {
                     "file_token": existing.get("token"),
@@ -212,7 +273,6 @@ class FeishuUploadView(APIView):
                 status=400,
             )
 
-        doc_type = common._guess_doc_type(file_name, upload.content_type)
         feishu_url = data.get("url") or build_feishu_file_url(file_token)
         local_storage_key = None
         recorded_asset_id = None
@@ -235,6 +295,7 @@ class FeishuUploadView(APIView):
                             doc_type=doc_type,
                             source="feishu_upload",
                             feishu_file_token=file_token,
+                            quotation_version_id=version.pk if version else None,
                         ).select_related("quotation"),
                     )
                     existing_asset = matching_assets.order_by(
@@ -278,6 +339,7 @@ class FeishuUploadView(APIView):
                         DocumentAsset.objects.create(
                             id=asset_id,
                             quotation_id=quotation_id,
+                            quotation_version=version,
                             doc_type=doc_type,
                             source="feishu_upload",
                             feishu_file_token=file_token,
@@ -299,6 +361,7 @@ class FeishuUploadView(APIView):
                     DocumentAsset.objects.create(
                         id=asset_id,
                         quotation_id=quotation_id,
+                        quotation_version=version,
                         doc_type=doc_type,
                         source="feishu_upload",
                         feishu_file_token=file_token,
@@ -310,13 +373,17 @@ class FeishuUploadView(APIView):
                         feishu_url=feishu_url,
                         created_by_email=user_display_email(request.user),
                     )
-                if quotation_id:
-                    if quotation:
-                        if quotation.status != QuoteStatus.UPLOADED:
-                            quotation.status = QuoteStatus.UPLOADED
-                            quotation.save(
-                                update_fields=["status", "updated_at"]
-                            )
+                if quotation and (
+                    version is None or (
+                        quotation.version_current == version.version_no
+                        and quotation.status == QuoteStatus.GENERATED
+                    )
+                ):
+                    if quotation.status != QuoteStatus.UPLOADED:
+                        quotation.status = QuoteStatus.UPLOADED
+                        quotation.save(update_fields=["status", "updated_at"])
+                    if version is None:
+                        # Keep the legacy unversioned upload workflow intact.
                         create_version_snapshot(
                             quotation,
                             operator_email=user_display_email(request.user),
@@ -342,6 +409,7 @@ class FeishuUploadView(APIView):
 
         payload = {
             "document_id": recorded_asset_id,
+            "quotation_version": version.version_no if version else None,
             "file_name": file_name,
             "folder_token": folder_token,
             "file_token": file_token,

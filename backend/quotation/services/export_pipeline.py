@@ -54,6 +54,12 @@ from quotation.services.storage import (
 )
 
 logger = logging.getLogger(__name__)
+RENDER_CLAIMABLE_STATUSES = {
+    ExportJobStatus.QUEUED,
+    ExportJobStatus.RENDER_FAILED,
+    ExportJobStatus.RENDERING_EXCEL,
+    ExportJobStatus.CONVERTING_PDF,
+}
 
 
 def _record_export_audit(job_id: str) -> None:
@@ -336,12 +342,6 @@ def _reusable_quotation_pdf(job: ExportJob) -> bytes | None:
 def render_export_job(job_id: str) -> dict:
     """Render and persist all requested formats for one pinned export."""
     started = timezone.now()
-    claimable_statuses = {
-        ExportJobStatus.QUEUED,
-        ExportJobStatus.RENDER_FAILED,
-        ExportJobStatus.RENDERING_EXCEL,
-        ExportJobStatus.CONVERTING_PDF,
-    }
     quotation_id = ExportJob.objects.values_list(
         "quotation_id",
         flat=True,
@@ -351,7 +351,7 @@ def render_export_job(job_id: str) -> dict:
             pk=quotation_id,
         )
         job = ExportJob.objects.select_for_update().get(pk=job_id)
-        if job.status not in claimable_statuses:
+        if job.status not in RENDER_CLAIMABLE_STATUSES:
             return {"job_id": job.id, "status": job.status}
         if job.renderer_version not in SUPPORTED_RENDERER_VERSIONS:
             raise TemplateValidationError(
@@ -413,9 +413,14 @@ def render_export_job(job_id: str) -> dict:
     if "xlsx" in job.formats:
         outputs[DocumentType.EXCEL] = excel_bytes
     if "pdf" in job.formats:
-        ExportJob.objects.filter(pk=job.id).update(
+        changed = ExportJob.objects.filter(
+            pk=job.id, status__in=RENDER_CLAIMABLE_STATUSES,
+        ).update(
             status=ExportJobStatus.CONVERTING_PDF
         )
+        if not changed:
+            job.refresh_from_db(fields=["status"])
+            return {"job_id": job.id, "status": job.status}
         if quotation_pdf is None:
             if workbook_version != job.renderer_version:
                 excel_bytes = render_quotation_xlsx(
@@ -431,7 +436,6 @@ def render_export_job(job_id: str) -> dict:
                 outputs[DocumentType.PDF],
             )
 
-    assets = _persist_assets(job, outputs)
     now = timezone.now()
     if job.archive_to_feishu:
         if settings.QUOTATION_DOCUMENT_REPLICA_ENABLED:
@@ -450,6 +454,12 @@ def render_export_job(job_id: str) -> dict:
         error_message = ""
         finished_at = now
     with transaction.atomic():
+        # A redelivered render must not replace bytes already queued to upload.
+        Quotation.objects.select_for_update().get(pk=quotation_id)
+        job = ExportJob.objects.select_for_update().get(pk=job_id)
+        if job.status not in RENDER_CLAIMABLE_STATUSES:
+            return {"job_id": job.id, "status": job.status}
+        assets = _persist_assets(job, outputs)
         ExportJob.objects.filter(pk=job.id).update(
             status=next_status,
             error_code=error_code,
@@ -561,7 +571,9 @@ def _attachment_pdf_bytes(
 
 def mark_render_failed(job_id: str, exc: Exception) -> None:
     code = getattr(exc, "code", "render_failed")
-    ExportJob.objects.filter(pk=job_id).update(
+    ExportJob.objects.filter(
+        pk=job_id, status__in=RENDER_CLAIMABLE_STATUSES,
+    ).update(
         status=ExportJobStatus.RENDER_FAILED,
         error_code=str(code)[:100],
         error_message=str(exc)[:500],
@@ -572,7 +584,9 @@ def mark_render_failed(job_id: str, exc: Exception) -> None:
 
 def reset_render_for_retry(job_id: str, exc: Exception) -> None:
     code = getattr(exc, "code", "render_retry")
-    ExportJob.objects.filter(pk=job_id).update(
+    ExportJob.objects.filter(
+        pk=job_id, status__in=RENDER_CLAIMABLE_STATUSES,
+    ).update(
         status=ExportJobStatus.QUEUED,
         error_code=str(code)[:100],
         error_message="Transient render failure; retry queued",
