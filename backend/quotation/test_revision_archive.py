@@ -20,7 +20,7 @@ from quotation.services.archive_verification import (
 )
 from quotation.services.export_archive import ARCHIVE_UPLOAD_UNCONFIRMED
 from quotation.services.export_jobs import create_export_job
-from quotation.services.export_pipeline import render_export_job
+from quotation.services.export_pipeline import _persist_assets, render_export_job
 from quotation.services.export_renderer import render_quotation_xlsx
 from quotation.services.feishu_client import FeishuAPIError
 from quotation.services.quotation_service import update_quotation
@@ -126,9 +126,9 @@ class QuotationRevisionArchiveTests(QuotationExportFixture):
                 (call.kwargs["file_name"], call.kwargs["folder_token"])
                 for call in upload.call_args_list
             ], [
-                ("REVISION-Q_R2-v3.pdf", self.mount.root_folder_token),
-                ("REVISION-Q-v1.pdf", self.mount.root_folder_token),
-                ("REVISION-Q_R1-v2.pdf", self.mount.root_folder_token),
+                ("REVISION-Q_R2.pdf", self.mount.root_folder_token),
+                ("REVISION-Q.pdf", self.mount.root_folder_token),
+                ("REVISION-Q_R1.pdf", self.mount.root_folder_token),
             ])
             for preview in (True, False):
                 with self.captureOnCommitCallbacks(execute=True):
@@ -160,6 +160,34 @@ class QuotationRevisionArchiveTests(QuotationExportFixture):
                                         format="json")
         self.assertEqual(cancelled.status_code, 200)
         self.assertEqual(quote.export_jobs.count(), 3)
+
+    def test_archive_filename_keeps_previously_rendered_retry_targets(self):
+        job, _ = create_export_job(
+            quotation=self.quotation, quotation_version_no=1,
+            actor=self.user, formats=["pdf", "xlsx"], archive_to_feishu=True,
+            automatic_archive=True,
+        )
+        pdf, workbook = _persist_assets(job, {"pdf": b"%PDF-old", "excel": b"workbook"})
+        self.assertTrue(pdf.file_name.endswith(".pdf"))
+        self.assertFalse(pdf.file_name.endswith("-v1.pdf"))
+        self.assertTrue(workbook.file_name.endswith("-v1.xlsx"))
+
+        old_filename = pdf.file_name.removesuffix(".pdf") + "-v1.pdf"
+        pdf.file_name = old_filename
+        pdf.save(update_fields=["file_name"])
+        rerendered, = _persist_assets(job, {"pdf": b"%PDF-rerendered"})
+        self.assertEqual(rerendered.pk, pdf.pk)
+        self.assertEqual(rerendered.file_name, old_filename)
+
+        normal_job, _ = create_export_job(
+            quotation=self.quotation, quotation_version_no=1,
+            actor=self.user, formats=["pdf"], attachment_selection=[],
+        )
+        # A normal export may reuse the official PDF. Test its naming rule
+        # directly so it always covers a separate, non-archive export.
+        from quotation.services.export_pipeline import _asset_file_name
+        normal_job.automatic_archive = False
+        self.assertTrue(_asset_file_name(normal_job, "pdf", "pdf").endswith("-v1.pdf"))
 
     def test_unarchived_revision_never_inherits_old_receipt_or_link(self):
         job, _ = create_export_job(
