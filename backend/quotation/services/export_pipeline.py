@@ -194,30 +194,32 @@ def _persist_assets(
                 )
                 write_document_atomic(content, storage_key)
                 created_keys.append(storage_key)
+                defaults = {
+                    "id": asset_id,
+                    "quotation": job.quotation,
+                    "quotation_version": job.quotation_version,
+                    "template": job.template,
+                    "mime_type": mime_type,
+                    "storage_key": storage_key,
+                    "size_bytes": len(content),
+                    "content_hash": sha256(content).hexdigest(),
+                    "template_version": job.template_version,
+                    "renderer_version": job.renderer_version,
+                    "source": "generated",
+                    "created_by_email": (
+                        job.requested_by.email if job.requested_by_id else None
+                    ),
+                }
+                file_name = _asset_file_name(job, doc_type, extension)
+                if not (job.automatic_archive and doc_type == DocumentType.PDF):
+                    defaults["file_name"] = file_name
+                # Do not switch a previously rendered archive to a new remote
+                # name: a retry must still find an existing or unconfirmed upload.
                 asset, _ = DocumentAsset.objects.update_or_create(
                     export_job=job,
                     doc_type=doc_type,
-                    defaults={
-                        "id": asset_id,
-                        "quotation": job.quotation,
-                        "quotation_version": job.quotation_version,
-                        "template": job.template,
-                        "file_name": _asset_file_name(
-                            job,
-                            doc_type,
-                            extension,
-                        ),
-                        "mime_type": mime_type,
-                        "storage_key": storage_key,
-                        "size_bytes": len(content),
-                        "content_hash": sha256(content).hexdigest(),
-                        "template_version": job.template_version,
-                        "renderer_version": job.renderer_version,
-                        "source": "generated",
-                        "created_by_email": (
-                            job.requested_by.email if job.requested_by_id else None
-                        ),
-                    },
+                    defaults=defaults,
+                    create_defaults={**defaults, "file_name": file_name},
                 )
                 assets.append(asset)
             return assets
@@ -232,7 +234,9 @@ def _asset_file_name(
     doc_type: str,
     extension: str,
 ) -> str:
-    """Build distinct names for original and merged export artifacts."""
+    """Name archived PDFs by quotation number; suffix other export artifacts."""
+    if job.automatic_archive and doc_type == DocumentType.PDF:
+        return f"{_safe_file_stem(job)}.{extension}"
     suffix = "-with-attachments" if doc_type == DocumentType.MERGED_PDF else ""
     return (
         f"{_safe_file_stem(job)}-v{job.quotation_version_no}"
