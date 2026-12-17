@@ -95,6 +95,25 @@ def _pages(invoice) -> list[str]:
 
 
 class InvoicePdfRendererTests(SimpleTestCase):
+    def test_currency_and_unit_price_stay_on_one_pdf_line(self):
+        for price, expected in (
+            ("1552.95", "RM 1,552.95"),
+            ("99999999999999.9999", "RM 99,999,999,999,999.9999"),
+        ):
+            with self.subTest(price=price):
+                item = _item(1)
+                item.unit_price = Decimal(price)
+                item.input_decimals = {"unit_price": price}
+                invoice = _invoice(currency="MYR", items=_Items([item]))
+                with pymupdf.open(stream=render_invoice_pdf(invoice)) as document:
+                    page = document[0]
+                    self.assertIn("Unit Price", page.get_text())
+                    self.assertIn(expected, page.get_text().splitlines())
+                    unit_price = page.search_for(expected)
+                    self.assertEqual(len(unit_price), 1)
+                    self.assertGreater(unit_price[0].x0, 390)
+                    self.assertLess(unit_price[0].x1, 475)
+
     def test_longest_allowed_tax_label_renders_at_maximum_rate(self):
         for char, rate, shown in (
             ("W", "100.0000", "100"),

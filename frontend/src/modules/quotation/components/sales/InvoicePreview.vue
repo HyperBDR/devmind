@@ -62,9 +62,19 @@ const props = defineProps<{
 const ITEMS_PER_PAGE = 7
 
 const pages = computed(() => {
-  const chunks: InvoicePreviewItem[][] = []
-  for (let index = 0; index < props.invoice.items.length; index += ITEMS_PER_PAGE) {
-    chunks.push(props.invoice.items.slice(index, index + ITEMS_PER_PAGE))
+  const items = props.invoice.items.map((item) => ({
+    ...item,
+    unitPriceText: item.enteredUnitPrice
+      ? `${currencyPrefix(props.invoice.currency)} ${formatEnteredDecimal(item.enteredUnitPrice)}`
+      : formatAmount(item.unitPrice),
+    extendedPriceText: formatAmount(calculateInvoiceTotals([{
+      quantity: item.enteredQuantity || item.quantity,
+      unitPrice: item.enteredUnitPrice || item.unitPrice,
+    }], 0).subtotal),
+  }))
+  const chunks: (typeof items)[] = []
+  for (let index = 0; index < items.length; index += ITEMS_PER_PAGE) {
+    chunks.push(items.slice(index, index + ITEMS_PER_PAGE))
   }
   return chunks.length ? chunks : [[]]
 })
@@ -325,8 +335,8 @@ function formatAmount(value: number): string {
             <td>{{ pageIndex * ITEMS_PER_PAGE + itemIndex + 1 }}</td>
             <td>{{ item.description || '—' }}</td>
             <td>{{ item.enteredQuantity || item.quantity }}</td>
-            <td>{{ item.enteredUnitPrice ? `${currencyPrefix(invoice.currency)} ${formatEnteredDecimal(item.enteredUnitPrice)}` : formatAmount(item.unitPrice) }}</td>
-            <td>{{ formatAmount(calculateInvoiceTotals([{ quantity: item.enteredQuantity || item.quantity, unitPrice: item.enteredUnitPrice || item.unitPrice }], 0).subtotal) }}</td>
+            <td class="invoice-line-amount" :style="{ '--amount-length': item.unitPriceText.length }">{{ item.unitPriceText }}</td>
+            <td class="invoice-line-amount" :style="{ '--amount-length': item.extendedPriceText.length }">{{ item.extendedPriceText }}</td>
           </tr>
           <tr v-if="pageItems.length === 0">
             <td>1</td>
@@ -587,10 +597,11 @@ function formatAmount(value: number): string {
 }
 
 .invoice-item-number { width: 7%; }
-.invoice-item-description { width: 58%; }
+.invoice-item-description { width: 54%; }
+.delivery-note-items-table .invoice-item-description { width: 58%; }
 .invoice-item-quantity { width: 7%; }
-.invoice-item-price { width: 13%; }
-.invoice-item-extended { width: 15%; }
+.invoice-item-price { width: 16%; }
+.invoice-item-extended { width: 16%; }
 .delivery-note-date { width: 20%; }
 
 .invoice-items-table td:first-child,
@@ -601,6 +612,12 @@ function formatAmount(value: number): string {
 .invoice-items-table td:nth-child(4),
 .invoice-items-table td:nth-child(5) {
   text-align: right;
+}
+
+.invoice-line-amount {
+  white-space: nowrap;
+  /* Long values fit the fixed A4 columns without hiding digits or rounding. */
+  font-size: min(1em, calc(120px / var(--amount-length)));
 }
 
 .invoice-items-table td:nth-child(2) {
