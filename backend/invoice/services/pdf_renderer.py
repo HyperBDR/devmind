@@ -5,8 +5,6 @@ from __future__ import annotations
 import base64
 import binascii
 import re
-import textwrap
-from quotation.decimal_inputs import entered_value
 
 from decimal import Decimal
 from functools import lru_cache
@@ -15,6 +13,8 @@ from pathlib import Path
 
 import pymupdf
 from PIL import Image, UnidentifiedImageError
+
+from quotation.decimal_inputs import entered_value
 
 ITEMS_PER_PAGE = 7
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
@@ -31,6 +31,7 @@ FONT_FILES = {
 PAGE_BOTTOM = 800
 ITEMS_TOP = 357
 ITEMS_HEADER_HEIGHT = 18
+ITEM_COLUMN_WIDTHS = (36, 280, 36, 84, 83)
 BANK_ROW_HEIGHTS = (14, 14, 24, 14, 14, 14, 14)
 BILL_TO_BOTTOM = 252
 BILL_TO_TEXT_WIDTH = 231
@@ -203,14 +204,20 @@ def _bordered_cell(
     *,
     size: float = 7.5,
     align: int = pymupdf.TEXT_ALIGN_LEFT,
+    single_line: bool = False,
 ) -> None:
     page.draw_rect(rect, color=BORDER, width=0.6)
+    content = pymupdf.Rect(rect.x0 + 4, rect.y0 + 3, rect.x1 - 4, rect.y1 - 2)
+    if single_line:
+        preferred_width = _text_width(_plain(value), size)
+        if preferred_width > content.width - 0.5:
+            size *= (content.width - 0.5) / preferred_width
     _text(
         page,
-        pymupdf.Rect(rect.x0 + 4, rect.y0 + 3, rect.x1 - 4, rect.y1 - 2),
+        content,
         value,
         size=size,
-        minimum_size=6,
+        minimum_size=size if single_line else 6,
         align=align,
     )
 
@@ -418,10 +425,7 @@ def _draw_contact(page, invoice, shift: float) -> None:
 
 def _item_row_height(item) -> float:
     description = _plain(item.description or item.product_name)
-    line_count = sum(
-        max(1, len(textwrap.wrap(line, width=72)))
-        for line in description.splitlines() or [""]
-    )
+    line_count = _line_count(description, ITEM_COLUMN_WIDTHS[1] - 8, 7.5)
     return max(21, 7 + line_count * 9)
 
 
@@ -430,8 +434,8 @@ def _draw_items(page, invoice, items, start: int, shift: float,
     left = 38
     top = ITEMS_TOP + shift
     header_height = ITEMS_HEADER_HEIGHT
-    widths = [36, 301, 36, 67, 79]
-    headers = ["Item", "Description", "Qty", "Price", "Extended Price"]
+    widths = ITEM_COLUMN_WIDTHS
+    headers = ["Item", "Description", "Qty", "Unit Price", "Extended Price"]
     cursor = left
     for width, header in zip(widths, headers):
         _filled_cell(
@@ -469,13 +473,14 @@ def _draw_items(page, invoice, items, start: int, shift: float,
             pymupdf.TEXT_ALIGN_RIGHT,
             pymupdf.TEXT_ALIGN_RIGHT,
         ]
-        for width, value, align in zip(widths, values, aligns):
+        for column, (width, value, align) in enumerate(zip(widths, values, aligns)):
             _bordered_cell(
                 page,
                 pymupdf.Rect(cursor, top, cursor + width, top + row_height),
                 value,
                 size=7.5,
                 align=align,
+                single_line=column in (3, 4),
             )
             cursor += width
         top += row_height

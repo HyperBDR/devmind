@@ -41,3 +41,12 @@ test('preview shows tax on new invoices and preserves the old display', async ()
   assert.doesNotMatch(legacy, /Subtotal before tax:/)
   assert.doesNotMatch(legacy, /Digital Service Tax/)
 })
+
+test('invoice unit prices keep the currency and all entered digits together', async () => {
+  const html = await render({ ...invoice, items: [
+    { ...items[0], enteredUnitPrice: '1552.95' },
+    { ...items[1], enteredUnitPrice: '12345678901234.5678' },
+  ] })
+  assert.match(html, /class="invoice-line-amount"[^>]*>RM 1,552\.95<\/td>/)
+  assert.match(html, /class="invoice-line-amount"[^>]*>RM 12,345,678,901,234\.5678<\/td>/)
+})
