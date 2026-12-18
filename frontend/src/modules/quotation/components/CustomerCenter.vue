@@ -19,7 +19,7 @@ type Customer = {
 
 const props = defineProps<{ customers: Customer[] }>()
 
-const { t } = useQuotationI18n()
+const { t, locale } = useQuotationI18n()
 
 const emit = defineEmits<{
   navigateToCreate: [customer?: CustomerContact & { company: string }]
@@ -43,7 +43,7 @@ const customers = computed<Customer[]>(() => props.customers)
 
 function formatLastSynced() {
   if (!lastSyncedAt.value) return t('quotation.customerCenter.notSynced')
-  return new Intl.DateTimeFormat(undefined, {
+  return new Intl.DateTimeFormat(locale.value, {
     hour: '2-digit',
     minute: '2-digit',
   }).format(lastSyncedAt.value)
@@ -107,12 +107,12 @@ function useContactForQuote(customer: Customer, contact: CustomerContact) {
 function copyContact(value: string) {
   if (value === '-') return
   void navigator.clipboard?.writeText(value)
-  emit('toast', '联系方式已复制', 'success')
+  emit('toast', t('quotation.customerCenter.contactCopied'), 'success')
 }
 
 function saveContact() {
   if (!contactName.value.trim() || !selectedCustomer.value) return
-  emit('toast', '联系人已添加到当前页面', 'success')
+  emit('toast', t('quotation.customerCenter.contactAdded'), 'success')
   showContactForm.value = false
   contactName.value = ''
   contactEmail.value = ''
@@ -244,7 +244,7 @@ function saveContact() {
             {{ t('quotation.customerCenter.detailSubtitle', { count: selectedCustomer.contacts.length }) }}
           </p>
         </div>
-        <button type="button" class="cursor-pointer text-dm-text-tertiary" aria-label="关闭" @click="closePanels"><X class="h-5 w-5" /></button>
+        <button type="button" class="cursor-pointer text-dm-text-tertiary" :aria-label="t('quotation.common.close')" @click="closePanels"><X class="h-5 w-5" /></button>
       </div>
       <div v-if="showCustomerDetails" class="grid grid-cols-2 gap-3 border-b border-dm-border-light p-5 text-sm">
         <div class="rounded-dm bg-dm-page p-3"><p class="text-dm-text-tertiary">{{ t('quotation.customerCenter.columns.records') }}</p><p class="mt-1 text-lg font-semibold">{{ selectedCustomer.recordCount }}</p></div>
@@ -313,7 +313,7 @@ function saveContact() {
       <form class="dm-card w-full max-w-2xl space-y-5 p-6 shadow-2xl" @submit.prevent="saveContact">
         <div class="flex items-start justify-between"><div><h3 class="text-xl font-bold text-dm-text">{{ selectedCustomer ? t('quotation.customerCenter.addContact') : t('quotation.customerCenter.addCustomer') }}</h3><p class="mt-1 text-sm text-dm-text-tertiary">{{ t('quotation.customerCenter.formHint') }}</p></div><button type="button" class="text-dm-text-tertiary" @click="closePanels"><X class="h-5 w-5" /></button></div>
         <div v-if="!selectedCustomer"><label class="block text-sm font-medium text-dm-text-secondary">{{ t('quotation.customerCenter.companyNameRequired') }}<input class="mt-1 w-full rounded-dm border border-dm-border px-3 py-2 text-sm" :placeholder="t('quotation.customerCenter.companyPlaceholder')" required /></label></div>
-        <div class="grid gap-4 sm:grid-cols-2"><label class="text-sm font-medium text-dm-text-secondary">{{ t('quotation.customerCenter.contactNameRequired') }}<input v-model="contactName" class="mt-1 w-full rounded-dm border border-dm-border px-3 py-2 font-normal" :placeholder="t('quotation.customerCenter.contactNamePlaceholder')" required /></label><label class="text-sm font-medium text-dm-text-secondary">{{ t('quotation.customerCenter.role') }}<input v-model="contactRole" class="mt-1 w-full rounded-dm border border-dm-border px-3 py-2 font-normal" placeholder="Sales Manager" /></label><label class="text-sm font-medium text-dm-text-secondary">{{ t('quotation.customerCenter.emailRequired') }}<input v-model="contactEmail" type="email" class="mt-1 w-full rounded-dm border border-dm-border px-3 py-2 font-normal" placeholder="name@example.com" required /></label><label class="text-sm font-medium text-dm-text-secondary">{{ t('quotation.customerCenter.phone') }}<input v-model="contactPhone" class="mt-1 w-full rounded-dm border border-dm-border px-3 py-2 font-normal" placeholder="+60 12 345 6789" /></label></div>
+        <div class="grid gap-4 sm:grid-cols-2"><label class="text-sm font-medium text-dm-text-secondary">{{ t('quotation.customerCenter.contactNameRequired') }}<input v-model="contactName" class="mt-1 w-full rounded-dm border border-dm-border px-3 py-2 font-normal" :placeholder="t('quotation.customerCenter.contactNamePlaceholder')" required /></label><label class="text-sm font-medium text-dm-text-secondary">{{ t('quotation.customerCenter.role') }}<input v-model="contactRole" class="mt-1 w-full rounded-dm border border-dm-border px-3 py-2 font-normal" :placeholder="t('quotation.customerCenter.rolePlaceholder')" /></label><label class="text-sm font-medium text-dm-text-secondary">{{ t('quotation.customerCenter.emailRequired') }}<input v-model="contactEmail" type="email" class="mt-1 w-full rounded-dm border border-dm-border px-3 py-2 font-normal" placeholder="name@example.com" required /></label><label class="text-sm font-medium text-dm-text-secondary">{{ t('quotation.customerCenter.phone') }}<input v-model="contactPhone" class="mt-1 w-full rounded-dm border border-dm-border px-3 py-2 font-normal" placeholder="+60 12 345 6789" /></label></div>
         <div class="flex justify-end gap-3"><button type="button" class="dm-btn-default cursor-pointer px-4 py-2 text-sm" @click="closePanels">{{ t('quotation.common.cancel') }}</button><button type="submit" class="dm-btn-primary cursor-pointer px-4 py-2 text-sm">{{ t('quotation.common.save') }}</button></div>
       </form>
     </div>

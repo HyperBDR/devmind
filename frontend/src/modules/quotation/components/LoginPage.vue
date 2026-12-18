@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { Lock, Mail } from 'lucide-vue-next'
+import { useQuotationI18n } from '../composables/useQuotationI18n'
 import { login as loginApi } from '../api/auth'
+
+const { t } = useQuotationI18n()
 
 const emit = defineEmits<{
   loginSuccess: []
@@ -9,17 +12,17 @@ const emit = defineEmits<{
 
 const email = ref('alice.chen@oneprocloud.com')
 const password = ref('')
-const error = ref('')
+const failed = ref(false)
 const loading = ref(false)
 
 async function handleSubmit() {
-  error.value = ''
+  failed.value = false
   loading.value = true
   try {
     await loginApi(email.value.trim(), password.value)
     emit('loginSuccess')
-  } catch (err: unknown) {
-    error.value = err instanceof Error ? err.message : '登录失败，请检查邮箱或密码'
+  } catch {
+    failed.value = true
   } finally {
     loading.value = false
   }
@@ -35,8 +38,8 @@ async function handleSubmit() {
         >
           OP
         </div>
-        <h1 class="text-[22px] font-semibold tracking-tight text-dm-text">报价管理平台</h1>
-        <p class="mt-2 text-sm text-dm-text-tertiary">使用企业账号登录后继续业务操作</p>
+        <h1 class="text-[22px] font-semibold tracking-tight text-dm-text">{{ t('quotation.login.title') }}</h1>
+        <p class="mt-2 text-sm text-dm-text-tertiary">{{ t('quotation.login.hint') }}</p>
       </div>
 
       <form
@@ -45,7 +48,7 @@ async function handleSubmit() {
       >
         <div class="space-y-4">
           <div>
-            <label class="mb-1.5 block text-sm text-dm-text-secondary">邮箱</label>
+            <label class="mb-1.5 block text-sm text-dm-text-secondary">{{ t('quotation.login.email') }}</label>
             <div class="relative">
               <Mail
                 class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-dm-text-tertiary"
@@ -62,7 +65,7 @@ async function handleSubmit() {
           </div>
 
           <div>
-            <label class="mb-1.5 block text-sm text-dm-text-secondary">密码</label>
+            <label class="mb-1.5 block text-sm text-dm-text-secondary">{{ t('quotation.login.password') }}</label>
             <div class="relative">
               <Lock
                 class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-dm-text-tertiary"
@@ -73,17 +76,17 @@ async function handleSubmit() {
                 autocomplete="current-password"
                 required
                 class="w-full rounded-dm border border-dm-border bg-white py-2.5 pl-10 pr-3 text-sm text-dm-text outline-none transition focus:border-dm-primary focus:shadow-[0_0_0_2px_rgba(22,119,255,0.1)]"
-                placeholder="请输入密码"
+                :placeholder="t('quotation.login.passwordPlaceholder')"
               />
             </div>
           </div>
         </div>
 
         <p
-          v-if="error"
+          v-if="failed"
           class="mt-4 rounded-dm border border-[#ffccc7] bg-dm-error-bg px-3 py-2 text-sm text-dm-error"
         >
-          {{ error }}
+          {{ t('quotation.login.failed') }}
         </p>
 
         <button
@@ -91,13 +94,13 @@ async function handleSubmit() {
           :disabled="loading"
           class="dm-btn-primary mt-6 w-full py-2.5 text-sm disabled:cursor-not-allowed disabled:opacity-60"
         >
-          {{ loading ? '登录中…' : '登录' }}
+          {{ loading ? t('quotation.app.authLoading') : t('quotation.login.signIn') }}
         </button>
 
         <div class="mt-5 rounded-dm border border-dm-border-light bg-[#fafafa] px-3 py-3 text-sm leading-relaxed text-dm-text-tertiary">
-          <p class="font-medium text-dm-text-secondary">演示账号</p>
+          <p class="font-medium text-dm-text-secondary">{{ t('quotation.login.demoAccount') }}</p>
           <p class="mt-1">alice.chen@oneprocloud.com</p>
-          <p>默认密码：请通过环境变量配置</p>
+          <p>{{ t('quotation.login.demoPassword') }}</p>
         </div>
       </form>
     </div>

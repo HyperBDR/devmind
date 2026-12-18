@@ -309,7 +309,7 @@ async function handleGenerateExcel() {
       excelFileName: buildQuotationExportFileName(props.quote, 'xlsx'),
     })
   } catch (error) {
-    alert(error instanceof Error ? error.message : 'Quotation export failed')
+    alert(error instanceof Error ? error.message : t('quotation.pages.details.exportFailed'))
   } finally {
     exportingFormat.value = null
     activeExportStatus.value = null
@@ -342,7 +342,7 @@ async function handleDownloadExcel() {
       })
     }
   } catch (error) {
-    alert(error instanceof Error ? error.message : 'Quotation export failed')
+    alert(error instanceof Error ? error.message : t('quotation.pages.details.exportFailed'))
   } finally {
     exportingFormat.value = null
     activeExportStatus.value = null

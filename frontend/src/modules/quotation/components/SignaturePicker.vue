@@ -349,7 +349,7 @@ function handleRemoveFromGallery(dataUrl: string) {
         <div v-if="currentSignature()" class="flex flex-col items-center gap-2">
           <img
             :src="currentSignature()"
-            alt="Selected signature"
+            :alt="t('quotation.components.signature.selectedAlt')"
             data-testid="signature-image-preview"
             class="max-h-24 max-w-full object-contain"
           />
@@ -414,7 +414,7 @@ function handleRemoveFromGallery(dataUrl: string) {
             >
               <img
                 :src="item"
-                :alt="`Saved signature ${index + 1}`"
+                :alt="t('quotation.components.signature.savedAlt', { number: index + 1 })"
                 class="h-full w-full object-contain"
               />
             </button>

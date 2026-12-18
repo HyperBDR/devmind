@@ -951,7 +951,7 @@ function displayQuoteDate(quote: Quotation): string {
     <div
       id="filter-panel"
       data-filter-toolbar
-      aria-label="Quote filters"
+      :aria-label="t('quotation.pages.list.filterAriaLabel')"
       class="rounded-xl border border-dm-border-light bg-white p-2 shadow-xs"
     >
       <div class="grid grid-cols-1 items-end gap-2 md:grid-cols-2 xl:grid-cols-[minmax(0,1.2fr)_repeat(4,minmax(0,.65fr))_minmax(0,1.3fr)]">

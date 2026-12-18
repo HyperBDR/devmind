@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useQuotationI18n } from '../composables/useQuotationI18n'
 import DropdownOption from './DropdownOption.vue'
 import DropdownPanel from './DropdownPanel.vue'
 import { bindClickOutside } from './useClickOutside'
 import { FORM_SELECT_CLASS, FORM_SELECT_DISABLED_CLASS } from '../utils/formFieldClasses'
+
+const { t } = useQuotationI18n()
 
 export interface FormSelectOption {
   value: string
@@ -30,7 +33,6 @@ const props = withDefaults(
     className: '',
     triggerClassName: '',
     panelClassName: '',
-    placeholder: '请选择',
     compact: false,
   },
 )
@@ -51,7 +53,7 @@ const currentValue = computed(() => props.modelValue ?? props.value ?? '')
 const selectedOption = computed(() =>
   props.options.find((option) => option.value === currentValue.value),
 )
-const displayLabel = computed(() => selectedOption.value?.label || props.placeholder)
+const displayLabel = computed(() => selectedOption.value?.label || (props.placeholder ?? t('quotation.common.chooseOption')))
 
 function toggleOpen() {
   if (!props.disabled) open.value = !open.value

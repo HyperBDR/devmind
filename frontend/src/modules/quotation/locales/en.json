@@ -1,5 +1,41 @@
 {
   "quotation": {
+    "publicAttachmentPicker": {
+      "description": "Select public attachments to include with the download",
+      "quotationPdf": "Quotation PDF",
+      "selected": "Selected",
+      "notSelected": "Not selected",
+      "selectionUnavailable": "One or more selected attachments are no longer available. Reopen the picker and select again.",
+      "invalidAttachment": "A selected attachment could not be read. Try again or select fewer attachments.",
+      "reorder": "Drag to reorder attachments",
+      "downloadDirect": "Download without attachments",
+      "downloadMerged": "Merge and download",
+      "loadFailed": "Could not load public attachments. You can still download the quotation PDF."
+    },
+    "documentPreview": {
+      "selectFile": "Select a file on the left",
+      "selectHint": "Preview PDFs on the right. Download Excel files to view them.",
+      "noExcelPreview": "Online preview is unavailable for Excel",
+      "openWithExcel": "Download and open with Excel or WPS",
+      "excelDownloadOnly": "Excel files can be downloaded, but not previewed here.",
+      "unsupported": "Preview is unavailable for this file type",
+      "pdfReadOnly": "Full-height PDF preview · Read-only",
+      "loadingPdf": "Loading PDF…",
+      "failed": "Could not load the PDF preview",
+      "frameTitle": "Preview: {fileName}",
+      "empty": "No preview available"
+    },
+    "login": {
+      "title": "Quotation Management",
+      "hint": "Sign in with your company account to continue",
+      "email": "Email",
+      "password": "Password",
+      "passwordPlaceholder": "Enter your password",
+      "signIn": "Sign in",
+      "failed": "Could not sign in. Check your email and password.",
+      "demoAccount": "Demo account",
+      "demoPassword": "Set the default password through the environment configuration."
+    },
     "status": {
       "all": "All",
       "Draft": "Draft",
@@ -22,6 +58,9 @@
       "feishuSynced": "Synced to Feishu"
     },
     "customerCenter": {
+      "contactCopied": "Contact information copied",
+      "contactAdded": "Contact added to the current page",
+      "historyContactCount": "{count} past contacts",
       "menuLabel": "Customers",
       "title": "Customer records",
       "subtitle": "Manage customer companies, contacts, and quote history in one place",
@@ -46,6 +85,7 @@
       "companyNameRequired": "Company name *",
       "companyPlaceholder": "Enter the customer company name",
       "contactNameRequired": "Contact name *",
+      "rolePlaceholder": "Sales Manager",
       "contactNamePlaceholder": "Enter the contact name",
       "role": "Role",
       "emailRequired": "Email *",
@@ -66,11 +106,13 @@
       }
     },
     "common": {
+      "chooseOption": "Select an option",
       "enteredDecimalInvalid": "Enter a number with no more than four decimal places.",
       "view": "View",
       "edit": "Edit",
       "delete": "Delete",
       "download": "Download",
+      "uploading": "Uploading…",
       "upload": "Upload",
       "cancel": "Cancel",
       "confirm": "Confirm",
@@ -132,6 +174,8 @@
         "errorUploadFailed": "Upload failed. Try another image.",
         "errorProcessImage": "Unable to process the image",
         "errorReadImage": "Unable to read the image",
+        "selectedAlt": "Selected signature",
+        "savedAlt": "Saved signature {number}",
         "deleteAriaLabel": "Remove saved signature"
       },
       "folderPicker": {
@@ -277,6 +321,7 @@
         "securityDesc": "Quotes may include confidential commercial data. Access follows your Feishu tenant permissions."
       },
       "list": {
+        "filterAriaLabel": "Quote filters",
         "syncing": "Syncing quotes…",
         "userHint": "All quotes. Signed in as {name}. Past quotes are suggested when you create a new one.",
         "filterTitle": "Filters",
@@ -391,6 +436,7 @@
         "notePdfUploaded": "Uploaded PDF to Feishu archive"
       },
       "imports": {
+        "filterAriaLabel": "Imported file filters",
         "title": "Imported files",
         "subtitle": "Automatically syncs the configured Feishu archive and all of its subfolders.",
         "syncStatus": "Feishu sync status",
@@ -503,6 +549,7 @@
         "docTypeFile": "File"
       },
       "catalog": {
+        "attachmentUpdateFailed": "Could not update the attachment",
         "title": "Product Catalog",
         "subtitle": "Manage software licenses, Others pricing, and volume discounts.",
         "configuration": "Configuration",
@@ -668,6 +715,8 @@
         "mappingOthersCellRange": "B35 to H39"
       },
       "create": {
+        "productLineMissing": "This product line no longer exists",
+        "productLineProtected": "The default product line cannot be deleted",
         "titleCreate": "New Quote",
         "titleEdit": "Edit Quote",
         "subtitleCreate": "Fill in customer details, then add software, services, and discounts.",
@@ -845,6 +894,7 @@
         }
       },
       "details": {
+        "exportFailed": "Could not export the quotation",
         "cancelBannerTitle": "This quote is cancelled",
         "cancelBannerBody": "Cancelled on {time}. Status changes, downloads, and sending to customers are disabled.",
         "cancelReasonLabel": "Reason:",
@@ -1470,6 +1520,12 @@
       }
     },
     "app": {
+      "workspaceHeader": "Sales workspace",
+      "quoteListHeader": "Quote management",
+      "engineReady": "Quote template and local export engine ready",
+      "signOut": "Sign out",
+      "authSessionUnavailable": "Your DevMind session is unavailable. Sign in again.",
+      "importCopyUnavailable": "Imported quotations cannot be copied",
       "subtitle": "Quotation",
       "loadFailed": "Couldn’t load quotes",
       "feishuConnected": "Feishu connected. Drive is ready under Quotes.",

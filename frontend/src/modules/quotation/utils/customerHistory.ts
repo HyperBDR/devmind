@@ -39,10 +39,10 @@ export function getCompanyOptions(history: CustomerHistoryRecord[]): CustomerHis
   return uniqueBy(history.filter(record => record.clientCompany), record => record.clientCompany);
 }
 
-export function getCompanyOptionLabel(history: CustomerHistoryRecord[], clientCompany: string): string | undefined {
+export function getCompanyOptionContactCount(history: CustomerHistoryRecord[], clientCompany: string): number | undefined {
   const contacts = getContactOptions(history, clientCompany)
   if (contacts.length <= 1) return undefined
-  return `${contacts.length} 位历史联系人`
+  return contacts.length
 }
 
 export function getContactOptions(history: CustomerHistoryRecord[], clientCompany = ''): CustomerHistoryRecord[] {
@@ -138,13 +138,13 @@ export function getBillingCompanyOptions(history: BillingHistoryRecord[]): Billi
   return uniqueBy(history.filter(record => record.billingCompany), record => record.billingCompany);
 }
 
-export function getBillingCompanyOptionLabel(
+export function getBillingCompanyOptionContactCount(
   history: BillingHistoryRecord[],
   billingCompany: string,
-): string | undefined {
+): number | undefined {
   const contacts = getBillingContactOptions(history, billingCompany)
   if (contacts.length <= 1) return undefined
-  return `${contacts.length} 位历史联系人`
+  return contacts.length
 }
 
 export function getBillingContactOptions(

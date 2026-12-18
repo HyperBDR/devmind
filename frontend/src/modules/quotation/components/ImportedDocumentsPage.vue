@@ -825,7 +825,7 @@ async function handleRestore(doc: ImportedDocument, event?: Event) {
     <div
       id="import-filter-panel"
       data-filter-toolbar
-      aria-label="Imported file filters"
+      :aria-label="t('quotation.pages.imports.filterAriaLabel')"
       class="rounded-xl border border-dm-border-light bg-white p-3 shadow-xs"
     >
       <div class="flex flex-col gap-2 lg:flex-row lg:items-center">

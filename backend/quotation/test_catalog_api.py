@@ -74,6 +74,56 @@ class UserQuotationCatalogApiTests(TestCase):
         self.assertEqual(catalog.products[0]["name"], "Product A")
         self.assertEqual(catalog.products[0]["currency"], "CNY")
 
+    def test_empty_descriptions_round_trip_across_locales(self):
+        payload = catalog_payload()
+        product = payload["products"][0]
+        product["description"] = ""
+        payload["services"] = [{"id": "service-a", "description": ""}]
+        self.api.force_authenticate(self.alice)
+
+        for writer, reader in (("zh-CN", "en"), ("en", "zh-CN")):
+            with self.subTest(writer=writer, reader=reader):
+                response = self.api.put(
+                    "/api/v1/quotation/catalog",
+                    payload,
+                    format="json",
+                    HTTP_ACCEPT_LANGUAGE=writer,
+                )
+                self.assertEqual(response.status_code, 200)
+                catalog = UserQuotationCatalog.objects.get(user=self.alice)
+                self.assertEqual(catalog.products[0]["description"], "")
+                self.assertEqual(catalog.services[0]["description"], "")
+                response = self.api.get(
+                    "/api/v1/quotation/catalog", HTTP_ACCEPT_LANGUAGE=reader
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(
+                    response.data["products"][0]["description"], ""
+                )
+                self.assertEqual(
+                    response.data["services"][0]["description"], ""
+                )
+
+    def test_explicit_catalog_descriptions_are_not_rewritten(self):
+        descriptions = (
+            "No description",
+            "无详细描述内容",
+            "真实产品描述",
+        )
+        for description in descriptions:
+            with self.subTest(description=description):
+                payload = catalog_payload()
+                payload["products"][0]["description"] = description
+                self.api.force_authenticate(self.alice)
+                response = self.api.put(
+                    "/api/v1/quotation/catalog", payload, format="json"
+                )
+                self.assertEqual(response.status_code, 200)
+                catalog = UserQuotationCatalog.objects.get(user=self.alice)
+                self.assertEqual(
+                    catalog.products[0]["description"], description
+                )
+
     def test_catalog_data_is_isolated_per_user(self):
         UserQuotationCatalog.objects.create(
             user=self.alice,

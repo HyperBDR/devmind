@@ -91,7 +91,7 @@ async function toggleStatus(item: PublicAttachment) {
     const updated = await updatePublicAttachmentStatus(item.id, status)
     item.status = updated.status
   } catch (error) {
-    window.alert(error instanceof Error ? error.message : 'Update failed')
+    window.alert(error instanceof Error ? error.message : t('quotation.pages.catalog.attachmentUpdateFailed'))
   }
 }
 

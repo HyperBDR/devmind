@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import test from 'node:test'
 
 const picker = fs.readFileSync(
   new URL(
@@ -33,8 +34,6 @@ const quotationDetails = fs.readFileSync(
 
 assert.doesNotMatch(picker, />必选</)
 assert.match(picker, /accent-blue-600/)
-assert.match(picker, /未选择/)
-assert.match(picker, /拖动调整顺序/)
 assert.match(picker, /@dragend="stopDragging"/)
 assert.match(picker, /data-attachment-row/)
 assert.match(picker, /setDragImage\(row/)
@@ -49,13 +48,10 @@ assert.doesNotMatch(
   /selected\.value = items\.value\.map/,
 )
 assert.match(picker, /overflow-hidden rounded-xl/)
-assert.match(
-  picker,
-  /selected\.length \? '合并并下载' : '直接下载'/,
-)
 assert.match(manager, /accept="\.pdf,\.doc,\.docx,\.xls,\.xlsx"/)
 assert.doesNotMatch(manager, /accept="[^"]*\.png/)
 assert.match(quotationList, /attachmentSelection: ids/)
+assert.match(quotationList, /<PublicAttachmentPicker[\s\S]*?@confirm="handleAttachmentDownload"/)
 assert.match(quotationDetails, /@click="openPdfAttachmentPicker"/)
 assert.match(quotationDetails, /<PublicAttachmentPicker[\s\S]*?@confirm="handleExportPdf"/)
 assert.match(quotationDetails, /exportQuotationFile\(props\.quote\.id, 'pdf', \{[\s\S]*?attachmentSelection: ids/)
@@ -73,3 +69,26 @@ const auth = fs.readFileSync(
 assert.match(auth, /canManagePublicAttachments:\s*user\?\.access_profile\?\.can_manage_public_attachments === true/)
 assert.match(catalog, /v-if="canManagePublicAttachments" data-catalog-parent="attachment-library"/)
 assert.match(catalog, /:is-admin="canManagePublicAttachments"/)
+
+test('the shared picker renders system copy through the active locale', () => {
+  const template = picker.slice(picker.indexOf('<template>'))
+  assert.doesNotMatch(template, /\p{Script=Han}/u)
+  for (const key of [
+    'description', 'quotationPdf', 'selected', 'notSelected', 'reorder',
+    'downloadDirect', 'downloadMerged', 'loadFailed',
+  ]) {
+    assert.ok(picker.includes(`quotation.publicAttachmentPicker.${key}`), key)
+  }
+  assert.match(template, /role="dialog"/)
+  assert.match(template, /:title="t\('quotation.publicAttachmentPicker.reorder'\)"/)
+  assert.match(template, /role="alert"/)
+  assert.match(template, /item.file_name/)
+  assert.match(template, /item.scope/)
+})
+
+test('a failed list request does not carry over a previous attachment selection', () => {
+  assert.match(
+    picker,
+    /catch\s*\{[^}]*items\.value = \[\][^}]*selected\.value = \[\][^}]*loadFailed\.value = true/,
+  )
+})

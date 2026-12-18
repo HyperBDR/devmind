@@ -9,7 +9,7 @@ const source = readFileSync(
 
 test('quotation filters render as a compact toolbar with a date-range group', () => {
   assert.match(source, /const hasActiveFilters = computed/)
-  assert.match(source, /aria-label="Quote filters"/)
+  assert.match(source, /:aria-label="t\('quotation\.pages\.list\.filterAriaLabel'\)"/)
   assert.match(source, /data-filter-toolbar/)
   assert.match(source, /data-filter-date-range/)
   assert.match(source, /initialCreatedFrom/)
