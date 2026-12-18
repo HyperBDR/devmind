@@ -1,8 +1,10 @@
+from accounts.models import Role
 from django.contrib.auth import get_user_model
 from django.test import TestCase
+from invoice.models import InvoiceAccessGrant, InvoiceAccessRole
+from quotation.models import (QuotationMembership, QuotationMembershipRole,
+                              UserQuotationCatalog)
 from rest_framework.test import APIClient
-
-from quotation.models import UserQuotationCatalog
 
 
 def catalog_payload(name="Product A"):
@@ -44,7 +46,18 @@ class UserQuotationCatalogApiTests(TestCase):
             email="bob-catalog@example.com",
             password="password",
         )
+        role = Role.objects.create(
+            name="Quote catalog users",
+            visible_features=["quotation_management"],
+        )
+        role.users.add(self.alice, self.bob)
         self.api = APIClient()
+        self.admin_membership = QuotationMembership.objects.create(
+            user=self.alice, role=QuotationMembershipRole.ADMIN
+        )
+        QuotationMembership.objects.create(
+            user=self.bob, role=QuotationMembershipRole.USER
+        )
 
     def test_get_returns_empty_catalog_for_new_user(self):
         self.api.force_authenticate(self.alice)
@@ -213,3 +226,87 @@ class UserQuotationCatalogApiTests(TestCase):
             second.data["catalog"]["products"][0]["name"],
             "Default Product",
         )
+
+    def test_sales_can_read_own_catalog_but_cannot_maintain_it(self):
+        saved = UserQuotationCatalog.objects.create(
+            user=self.bob,
+            initialized=True,
+            products=catalog_payload("Keep this")["products"],
+        )
+        self.api.force_authenticate(self.bob)
+        path = "/api/v1/quotation/catalog"
+        self.assertEqual(self.api.get(path).status_code, 200)
+        for method, suffix in (
+            ("put", ""), ("post", "/import-legacy"), ("post", "/bootstrap")
+        ):
+            with self.subTest(method=method, suffix=suffix):
+                response = getattr(self.api, method)(
+                    path + suffix, catalog_payload("Replace this"),
+                    format="json",
+                )
+                self.assertEqual(response.status_code, 403)
+        saved.refresh_from_db()
+        self.assertEqual(saved.products[0]["name"], "Keep this")
+
+    def test_downgraded_admin_cannot_replace_catalog(self):
+        self.api.force_authenticate(self.alice)
+        self.admin_membership.role = QuotationMembershipRole.USER
+        self.admin_membership.save(update_fields=["role"])
+        response = self.api.put(
+            "/api/v1/quotation/catalog", catalog_payload(), format="json"
+        )
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(
+            UserQuotationCatalog.objects.filter(user=self.alice).exists()
+        )
+
+    def test_invoice_admin_can_add_only_a_product_line(self):
+        user = get_user_model().objects.create_user(username="invoice-only")
+        InvoiceAccessGrant.objects.create(
+            user=user, role=InvoiceAccessRole.ADMIN, granted_by=self.alice
+        )
+        saved = UserQuotationCatalog.objects.create(
+            user=user,
+            initialized=True,
+            products=catalog_payload()["products"],
+            discounts=catalog_payload()["discounts"],
+        )
+        self.api.force_authenticate(user)
+        path = "/api/v1/quotation/catalog"
+        self.assertEqual(self.api.get(path).status_code, 200)
+        self.assertEqual(
+            self.api.put(path, catalog_payload(), format="json").status_code,
+            403,
+        )
+        response = self.api.post(
+            path + "/product-lines",
+            {"value": "TestNew", "label": "Test line"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        saved.refresh_from_db()
+        self.assertEqual(
+            saved.product_lines, [{"value": "TestNew", "label": "Test line"}]
+        )
+        self.assertEqual(saved.products, catalog_payload()["products"])
+        self.assertEqual(saved.discounts, catalog_payload()["discounts"])
+
+    def test_quote_user_can_add_and_remove_own_custom_product_line(self):
+        self.api.force_authenticate(self.bob)
+        path = "/api/v1/quotation/catalog/product-lines"
+        self.assertEqual(
+            self.api.post(path, {"value": "BDR", "label": "Duplicate"},
+                          format="json").status_code,
+            400,
+        )
+        self.assertEqual(
+            self.api.post(path, {"value": "LocalTest", "label": "Local test"},
+                          format="json").status_code,
+            200,
+        )
+        self.assertEqual(
+            self.api.delete(path + "/LocalTest").status_code, 200
+        )
+        saved = UserQuotationCatalog.objects.get(user=self.bob)
+        self.assertEqual(saved.product_lines, [])
+        self.assertFalse(saved.initialized)

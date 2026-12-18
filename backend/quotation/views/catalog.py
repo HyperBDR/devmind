@@ -1,23 +1,28 @@
 from pathlib import Path
 
 from django.db import transaction
+from rest_framework import serializers
+from rest_framework.exceptions import ValidationError
 from rest_framework.parsers import JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.access import get_effective_feature_keys
+from invoice.permissions import InvoiceCapability, has_invoice_capability
 from quotation.access import forbidden_response
 from quotation.audit import record_audit_event
 from quotation.models import (
     AuditEvent,
     DocumentAsset,
-    DocumentType,
     PublicAttachment,
     PublicAttachmentStatus,
     UserQuotationCatalog,
 )
 from quotation.permissions import (
     can_manage_public_attachments,
+    is_quotation_platform_admin,
+    is_quotation_platform_user,
     user_display_email,
 )
 from quotation.serializers import (
@@ -72,6 +77,8 @@ class UserQuotationCatalogView(APIView):
         return Response(serialize_catalog(catalog))
 
     def put(self, request):
+        if not is_quotation_platform_admin(request.user):
+            return forbidden_response()
         serializer = UserQuotationCatalogWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         with transaction.atomic():
@@ -103,6 +110,8 @@ class LegacyCatalogImportView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        if not is_quotation_platform_admin(request.user):
+            return forbidden_response()
         serializer = UserQuotationCatalogWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         catalog, imported = initialize_catalog(
@@ -121,6 +130,8 @@ class CatalogBootstrapView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        if not is_quotation_platform_admin(request.user):
+            return forbidden_response()
         serializer = UserQuotationCatalogWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         catalog, created = initialize_catalog(
@@ -156,6 +167,80 @@ def public_attachment_data(item: PublicAttachment) -> dict:
         else "",
         "created_at": item.created_at,
     }
+
+
+DEFAULT_PRODUCT_LINE_PREFIXES = frozenset(
+    {"bdr", "motion", "agione", "service"}
+)
+
+
+class CatalogProductLineSerializer(serializers.Serializer):
+    value = serializers.RegexField(r"^[A-Za-z][A-Za-z0-9]{1,11}$")
+    label = serializers.CharField(max_length=120)
+
+
+def can_edit_quote_product_lines(user):
+    return is_quotation_platform_admin(user) or (
+        "quotation_management" in get_effective_feature_keys(user)
+        and is_quotation_platform_user(user)
+    )
+
+
+class CatalogProductLineView(APIView):
+    """Manage only custom product-line options for the current account."""
+
+    permission_classes = [IsAuthenticated]
+
+    @transaction.atomic
+    def post(self, request):
+        if not (
+            can_edit_quote_product_lines(request.user)
+            or has_invoice_capability(request.user, InvoiceCapability.EDIT)
+        ):
+            return forbidden_response()
+        serializer = CatalogProductLineSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        option = dict(serializer.validated_data)
+        prefix = option["value"].lower()
+        if prefix in DEFAULT_PRODUCT_LINE_PREFIXES:
+            raise ValidationError({"value": "Product line already exists."})
+
+        catalogs = UserQuotationCatalog.objects.select_for_update()
+        catalog, _ = catalogs.get_or_create(user=request.user)
+        lines = catalog.product_lines
+        if any(str(line.get("value", "")).lower() == prefix for line in lines):
+            raise ValidationError({"value": "Product line already exists."})
+        catalog.product_lines = [*lines, option]
+        catalog.save(update_fields=["product_lines", "updated_at"])
+        return Response(catalog.product_lines)
+
+
+class CatalogProductLineDetailView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @transaction.atomic
+    def delete(self, request, prefix):
+        if not can_edit_quote_product_lines(request.user):
+            return forbidden_response()
+        prefix = prefix.lower()
+        if prefix in DEFAULT_PRODUCT_LINE_PREFIXES:
+            raise ValidationError(
+                {"value": "Cannot remove a default product line."}
+            )
+
+        catalog = UserQuotationCatalog.objects.select_for_update().filter(
+            user=request.user
+        ).first()
+        if catalog is None:
+            return Response([])
+        lines = [
+            line for line in catalog.product_lines
+            if str(line.get("value", "")).lower() != prefix
+        ]
+        if lines != catalog.product_lines:
+            catalog.product_lines = lines
+            catalog.save(update_fields=["product_lines", "updated_at"])
+        return Response(lines)
 
 
 class PublicAttachmentListCreateView(APIView):

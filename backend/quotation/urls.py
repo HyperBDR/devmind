@@ -7,6 +7,8 @@ from quotation.views.access_requests import (
 from quotation.views.audit import AuditEventExportView, AuditEventListView
 from quotation.views.catalog import (
     CatalogBootstrapView,
+    CatalogProductLineDetailView,
+    CatalogProductLineView,
     LegacyCatalogImportView,
     PublicAttachmentListCreateView,
     PublicAttachmentStatusView,
@@ -114,6 +116,11 @@ urlpatterns = [
         QuotationUploadPermissionDetailView.as_view(),
     ),
     path("catalog", UserQuotationCatalogView.as_view()),
+    path("catalog/product-lines", CatalogProductLineView.as_view()),
+    path(
+        "catalog/product-lines/<str:prefix>",
+        CatalogProductLineDetailView.as_view(),
+    ),
     path("catalog/import-legacy", LegacyCatalogImportView.as_view()),
     path("catalog/bootstrap", CatalogBootstrapView.as_view()),
     path("customers/summary", CustomerSummaryView.as_view()),

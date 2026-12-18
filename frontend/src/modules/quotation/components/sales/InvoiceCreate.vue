@@ -21,7 +21,7 @@ import { calculateInvoiceTotals } from '../../utils/invoiceTotals'
 
 import {
   getCatalog,
-  updateCatalog,
+  createCatalogProductLine,
   type UserQuotationCatalog,
 } from '../../api/catalog'
 import {
@@ -41,6 +41,7 @@ import {
   isProductLinePrefixUnique,
   isProductLinePrefixValid,
   loadProductLineOptions,
+  mergeProductLineOptions,
 } from '../../utils/quotationNumbering'
 import {
   DEFAULT_PREVIEW_WIDTH_PERCENT,
@@ -344,7 +345,7 @@ async function loadProductLines() {
   try {
     catalog.value = await getCatalog()
     if (catalog.value.product_lines.length) {
-      productLineOptions.value = catalog.value.product_lines
+      productLineOptions.value = mergeProductLineOptions(catalog.value.product_lines)
     }
   } catch (loadError: unknown) {
     error.value = responseErrorMessage(loadError)
@@ -484,19 +485,9 @@ async function handleAddProductLine() {
     return
   }
   try {
-    const updated = await updateCatalog({
-      version: currentCatalog.version,
-      products: currentCatalog.products,
-      services: currentCatalog.services,
-      discounts: currentCatalog.discounts,
-      product_lines: [
-        ...productLineOptions.value,
-        { value: prefix, label },
-      ],
-      payment_terms: currentCatalog.payment_terms,
-    })
-    catalog.value = updated
-    productLineOptions.value = updated.product_lines
+    const lines = await createCatalogProductLine({ value: prefix, label })
+    catalog.value = { ...currentCatalog, product_lines: lines }
+    productLineOptions.value = mergeProductLineOptions(lines)
     form.productLine = prefix
     newProductLineLabel.value = ''
     newProductLinePrefix.value = ''

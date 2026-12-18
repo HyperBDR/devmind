@@ -136,7 +136,8 @@ const routes = [
     component: () => import('@/pages/Quotation.vue'),
     meta: {
       requiresAuth: true,
-      requiredAnyFeatures: ['quotation_management', 'sales_management']
+      requiredFeature: 'quotation_management',
+      requiredQuotationAdmin: true
     }
   },
   {
