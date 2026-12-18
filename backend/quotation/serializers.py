@@ -1318,7 +1318,6 @@ class QuotationGenerateSerializer(serializers.Serializer):
         choices=("auto", "custom"),
         required=False,
     )
-    operator_email = serializers.CharField(required=False, allow_null=True)
     notes = serializers.CharField(
         required=False, default="Generated quotation"
     )

@@ -13,6 +13,7 @@ from quotation.models import (
     DocumentLifecycleState,
     PublicAttachmentStatus,
     Quotation,
+    QuotationSourceType,
     QuotationUploadPermission,
     QuotationViewPermission,
     QuotationViewPermissionTarget,
@@ -135,7 +136,7 @@ def _folder_owned_quotation_ids(user, owner_identity=None) -> set[str]:
         return set()
     assets = DocumentAsset.objects.filter(
         source="feishu",
-        quotation__isnull=False,
+        quotation__source_type=QuotationSourceType.DOCUMENT_IMPORT,
         quotation__issuer_contact_name="",
     ).only("quotation_id", "feishu_folder_path")
     return {
@@ -309,7 +310,8 @@ def filter_accessible_quotations(
             normalized_creator=creator_filter,
         )
         .filter(
-            sales_filter
+            (Q(source_type=QuotationSourceType.DOCUMENT_IMPORT)
+             & sales_filter)
             | Q(id__in=folder_ids)
             | Q(id__in=granted_ids)
             | Q(documents__created_by_email__iexact=email)

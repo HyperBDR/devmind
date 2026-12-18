@@ -77,6 +77,8 @@ from quotation.services.quotation_service import (
     formalize_quotation,
     get_next_auto_draft_quote_number,
     get_next_auto_quote_number,
+    quotation_saver_contact,
+    quotation_seller_details,
     update_quotation,
 )
 from quotation.services.storage_control import (
@@ -298,7 +300,11 @@ class QuotationListCreateView(APIView):
         )
 
     def post(self, request):
-        ser = QuotationCreateSerializer(data=request.data)
+        contact = quotation_saver_contact(request.user)
+        payload = request.data.copy()
+        payload.update(contact)
+        payload.pop("created_by_email", None)
+        ser = QuotationCreateSerializer(data=payload)
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
         copy_from_id = str(data.pop("copy_from_id", "") or "")
@@ -314,7 +320,6 @@ class QuotationListCreateView(APIView):
                     pk=copy_from_id,
                     source_type=QuotationSourceType.MANUAL,
                 )
-                .only("id")
                 .first()
             )
             if copy_source is None:
@@ -322,7 +327,10 @@ class QuotationListCreateView(APIView):
                     {"copy_from_id": "Quotation cannot be copied."},
                     status=status.HTTP_409_CONFLICT,
                 )
-        data["created_by_email"] = user_display_email(request.user)
+            data.update(quotation_seller_details(
+                copy_source, data, contact["issuer_contact_email"],
+            ))
+        data["created_by_email"] = contact["issuer_contact_email"]
         numbering_mode = data.pop("numbering_mode", "custom")
         draft_quote_no = data.pop("draft_quote_no", None)
         if draft_quote_no is None:
@@ -577,7 +585,7 @@ class QuotationDetailView(APIView):
                     )
                     copied = copy_quotation(
                         locked,
-                        created_by_email=user_display_email(request.user),
+                        saver=request.user,
                     )
                 break
             except IntegrityError:
@@ -611,14 +619,16 @@ class QuotationDetailView(APIView):
             request,
             target_label=quotation_audit_label(quotation),
         )
+        payload = request.data.copy()
+        for field in ("issuer_contact_name", "issuer_contact_email"):
+            payload.pop(field, None)
         ser = QuotationUpdateSerializer(
-            data=request.data,
+            data=payload,
             context={"quotation": quotation},
         )
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
-        changed_fields = _quotation_changed_fields(quotation, data)
-        change_details = _quotation_change_details(quotation, data)
+        previous = quotation
         for attempt in range(3):
             try:
                 quotation, _version, _content_changed = update_quotation(
@@ -627,6 +637,7 @@ class QuotationDetailView(APIView):
                     operator_email=user_display_email(request.user),
                     notes=data.get("notes") or "Updated quotation",
                     archive_actor=request.user,
+                    saver=request.user,
                 )
                 break
             except IntegrityError:
@@ -646,6 +657,15 @@ class QuotationDetailView(APIView):
                     status=status.HTTP_404_NOT_FOUND,
                 )
         quotation = self.get_object(quotation_id)
+        recorded = {
+            **data,
+            "issuer_contact_name": quotation.issuer_contact_name,
+            "issuer_contact_email": quotation.issuer_contact_email,
+            "issuer_contact_title": quotation.issuer_contact_title,
+            "issuer_signature": quotation.issuer_signature,
+        }
+        changed_fields = _quotation_changed_fields(previous, recorded)
+        change_details = _quotation_change_details(previous, recorded)
         set_request_audit_target(
             request,
             target_label=quotation_audit_label(quotation),
@@ -794,6 +814,11 @@ class QuotationGenerateView(APIView):
             request,
             target_label=quotation_audit_label(quotation),
         )
+        if quotation.source_type == QuotationSourceType.DOCUMENT_IMPORT:
+            return Response(
+                {"detail": "document-imported quotations are read-only"},
+                status=status.HTTP_409_CONFLICT,
+            )
         changed_fields = (
             ["status"]
             if quotation.status != QuoteStatus.GENERATED
@@ -808,10 +833,8 @@ class QuotationGenerateView(APIView):
                 try:
                     formalize_quotation(
                         quotation,
-                        operator_email=(
-                            ser.validated_data.get("operator_email")
-                            or user_display_email(request.user)
-                        ),
+                        operator_email=user_display_email(request.user),
+                        saver=request.user,
                         notes=ser.validated_data.get("notes")
                         or "Generated quotation",
                         numbering_mode=ser.validated_data.get(

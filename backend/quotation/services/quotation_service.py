@@ -5,8 +5,13 @@ from datetime import timedelta
 from decimal import Decimal
 from typing import Any, Iterable
 
+from django.core.exceptions import (
+    ValidationError as DjangoValidationError,
+)
+from django.core.validators import validate_email
 from django.db import transaction
 from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 
 from quotation.services.financials import (
     calculate_document_totals,
@@ -87,6 +92,47 @@ class FormalQuotationNumberError(ValueError):
 
 class QuotationNotFoundError(ValueError):
     """Raised when a locked quotation disappears during an operation."""
+
+
+def quotation_saver_contact(user) -> dict[str, str]:
+    """Resolve the contact for the saved manual quotation version."""
+    email = (user.email or "").strip()
+    try:
+        validate_email(email)
+        if len(email) > 255:
+            raise DjangoValidationError("Email is too long.")
+    except DjangoValidationError as exc:
+        raise ValidationError({
+            "code": "quotation_profile_email",
+            "detail": "Add a valid email address to your account profile.",
+        }) from exc
+    profile = getattr(user, "profile", None)
+    names = (
+        getattr(profile, "display_name", ""),
+        getattr(profile, "nickname", ""),
+        user.get_full_name(),
+        user.get_username(),
+        email,
+    )
+    name = next(value.strip() for value in names if value and value.strip())
+    return {
+        "issuer_contact_email": email,
+        "issuer_contact_name": name[:120],
+    }
+
+
+def quotation_seller_details(quotation, proposed, saver_email) -> dict:
+    """Keep new seller details, but never reuse the previous seller's."""
+    same_seller = (
+        quotation.issuer_contact_email.strip().casefold()
+        == saver_email.strip().casefold()
+    )
+    details = {}
+    for field in ("issuer_contact_title", "issuer_signature"):
+        previous = getattr(quotation, field)
+        value = proposed.get(field, previous)
+        details[field] = value if same_seller or value != previous else ""
+    return details
 
 
 def _decimal_str(value: Any) -> str:
@@ -478,6 +524,7 @@ def formalize_quotation(
     numbering_mode: str | None = None,
     draft_quote_no: str | None = None,
     archive_actor=None,
+    saver=None,
 ) -> Quotation:
     """Assign a formal number and create the first formal version."""
     with transaction.atomic():
@@ -488,6 +535,17 @@ def formalize_quotation(
         )
         if locked is None:
             raise QuotationNotFoundError("quotation not found")
+        if (
+            saver is not None and locked.status != QuoteStatus.DRAFT
+            and locked.quote_no and locked.version_current
+        ):
+            return locked
+        contact = {}
+        if saver is not None:
+            contact = quotation_saver_contact(saver)
+            contact.update(quotation_seller_details(locked, {}, saver.email))
+            for field, value in contact.items():
+                setattr(locked, field, value)
         mode = numbering_mode or locked.numbering_mode
         candidate = (
             locked.draft_quote_no or locked.quote_no
@@ -522,6 +580,7 @@ def formalize_quotation(
                 "draft_quote_no",
                 "numbering_mode",
                 "status",
+                *contact.keys(),
                 "updated_at",
             ]
         )
@@ -540,9 +599,11 @@ def formalize_quotation(
 def copy_quotation(
     quotation: Quotation,
     *,
-    created_by_email: str | None,
+    saver,
 ) -> Quotation:
     """Create an editable draft copy without historical artifacts."""
+    contact = quotation_saver_contact(saver)
+    details = quotation_seller_details(quotation, {}, saver.email)
     copy_date = timezone.localdate()
     quote_no = get_next_auto_draft_quote_number(
         quotation.product_line,
@@ -578,17 +639,17 @@ def copy_quotation(
         custom_total_currency=quotation.custom_total_currency,
         remarks_disclaimer=quotation.remarks_disclaimer,
         issuer_company_name=quotation.issuer_company_name,
-        issuer_contact_name=quotation.issuer_contact_name,
-        issuer_contact_email=quotation.issuer_contact_email,
-        issuer_contact_title=quotation.issuer_contact_title,
-        issuer_signature=quotation.issuer_signature,
+        issuer_contact_name=contact["issuer_contact_name"],
+        issuer_contact_email=contact["issuer_contact_email"],
+        issuer_contact_title=details["issuer_contact_title"],
+        issuer_signature=details["issuer_signature"],
         client_company=quotation.client_company,
         contact_person=quotation.contact_person,
         email=quotation.email,
         billing_company=quotation.billing_company,
         billing_contact=quotation.billing_contact,
         billing_email=quotation.billing_email,
-        created_by_email=created_by_email,
+        created_by_email=contact["issuer_contact_email"],
         version_current=0,
     )
     QuotationItem.objects.bulk_create(
@@ -643,6 +704,7 @@ def update_quotation(
     operator_email: str | None,
     notes: str,
     archive_actor=None,
+    saver=None,
 ) -> tuple[Quotation, QuotationVersion | None, bool]:
     """Apply a quotation update and atomically record formal changes."""
     with transaction.atomic():
@@ -689,6 +751,13 @@ def update_quotation(
             and locked.numbering_mode != QuotationNumberingMode.AUTO
         )
 
+        previous_draft_no = locked.draft_quote_no
+        previous_numbering_mode = locked.numbering_mode
+        seller_details = (
+            quotation_seller_details(locked, data, saver.email)
+            if saver is not None
+            else {}
+        )
         for field in QUOTATION_BUSINESS_FIELDS:
             if field in data:
                 setattr(locked, field, data[field])
@@ -764,6 +833,18 @@ def update_quotation(
         content_changed = previous_content != current_content
         current_formal = is_formal_quotation(target_status)
         became_formal = not previous_formal and current_formal
+
+        draft_number_changed = target_status == QuoteStatus.DRAFT and (
+            previous_draft_no != locked.draft_quote_no
+            or previous_numbering_mode != locked.numbering_mode
+        )
+        if saver is not None and (
+            content_changed or draft_number_changed
+            or (became_formal and target_status == QuoteStatus.GENERATED)
+        ):
+            contact = quotation_saver_contact(saver)
+            for field, value in {**contact, **seller_details}.items():
+                setattr(locked, field, value)
 
         if previous_formal and current_formal and content_changed:
             locked.quote_no = get_next_revision_quote_number(

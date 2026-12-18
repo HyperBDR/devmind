@@ -29,15 +29,15 @@ function mapDevMindUser(user: any): AppUser | null {
   const fullName = `${firstName} ${lastName}`.trim()
   return {
     name:
-      user.display_name ||
-      profile.display_name ||
-      profile.nickname ||
+      user.display_name?.trim() ||
+      profile.display_name?.trim() ||
+      profile.nickname?.trim() ||
       fullName ||
       user.username ||
       user.email ||
       'DevMind User',
     title: profile.bio || '',
-    email: user.email || user.username || '',
+    email: user.email?.trim() || '',
     role: roleLabelFromDevMind(user),
     canManagePublicAttachments:
       user?.access_profile?.can_manage_public_attachments === true,

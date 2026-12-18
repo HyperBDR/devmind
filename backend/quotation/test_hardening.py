@@ -496,7 +496,6 @@ class QuotationBoundaryTests(TestCase):
             ("currency", "NOT-A-CURRENCY"),
             ("email", "not-an-email"),
             ("billing_email", "not-an-email"),
-            ("issuer_contact_email", "not-an-email"),
         )
         for index, (field, value) in enumerate(invalid_fields, start=1):
             with self.subTest(field=field):
@@ -521,7 +520,6 @@ class QuotationBoundaryTests(TestCase):
             ("payment_terms", "T" * 256),
             ("tax_label", "T" * 41),
             ("issuer_company_name", "I" * 256),
-            ("issuer_contact_name", "I" * 121),
             ("issuer_contact_title", "I" * 121),
             ("client_company", "C" * 256),
             ("contact_person", "C" * 121),

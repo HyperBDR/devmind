@@ -198,10 +198,24 @@ const quoteDate = ref(formatDateInput(new Date()))
 const expireDate = ref(getDefaultExpireDate())
 const remarksDisclaimer = ref('')
 const issuerCompanyName = ref(DEFAULT_ISSUER_COMPANY_NAME)
-const issuerContactName = ref(props.currentUser?.name ?? '')
-const issuerContactEmail = ref(props.currentUser?.email ?? '')
+const issuerContactName = computed(() => props.currentUser?.name ?? '')
+const issuerContactEmail = computed(() => props.currentUser?.email ?? '')
 const issuerContactTitle = ref(getDefaultIssuerContactTitle())
 const issuerSignature = ref('')
+
+function restoreIssuerDetails(source: {
+  issuerContactEmail?: string
+  issuerContactTitle?: string
+  issuerSignature?: string
+}) {
+  const sameAccount = Boolean(issuerContactEmail.value) &&
+    issuerContactEmail.value.toLowerCase() ===
+      source.issuerContactEmail?.trim().toLowerCase()
+  issuerContactTitle.value = sameAccount
+    ? source.issuerContactTitle ?? getDefaultIssuerContactTitle()
+    : getDefaultIssuerContactTitle()
+  issuerSignature.value = (sameAccount ? source.issuerSignature : '') || ''
+}
 const previewWidthPercent = ref(DEFAULT_PREVIEW_WIDTH_PERCENT)
 const isAddingProductLine = ref(false)
 const newProductLineLabel = ref('')
@@ -651,11 +665,7 @@ function loadEditingQuoteIntoForm(editingQuote: Quotation) {
   }
   remarksDisclaimer.value = editingQuote.remarksDisclaimer ?? ''
   issuerCompanyName.value = editingQuote.issuerCompanyName ?? DEFAULT_ISSUER_COMPANY_NAME
-  issuerContactName.value =
-    editingQuote.issuerContactName || editingQuote.salesperson || props.currentUser?.name || ''
-  issuerContactEmail.value = editingQuote.issuerContactEmail || props.currentUser?.email || ''
-  issuerContactTitle.value = editingQuote.issuerContactTitle || props.currentUser?.title || ''
-  issuerSignature.value = editingQuote.issuerSignature ?? ''
+  restoreIssuerDetails(editingQuote)
   items.value = JSON.parse(JSON.stringify(editingQuote.items)).map((item: QuotationLineItem) => ({
     ...item,
     type: item.type === 'Software' ? 'Software' : 'Other',
@@ -712,16 +722,7 @@ function loadCopiedQuoteIntoForm(sourceQuote: Quotation) {
   remarksDisclaimer.value = sourceQuote.remarksDisclaimer ?? ''
   issuerCompanyName.value =
     sourceQuote.issuerCompanyName ?? DEFAULT_ISSUER_COMPANY_NAME
-  issuerContactName.value =
-    sourceQuote.issuerContactName
-    || sourceQuote.salesperson
-    || props.currentUser?.name
-    || ''
-  issuerContactEmail.value =
-    sourceQuote.issuerContactEmail || props.currentUser?.email || ''
-  issuerContactTitle.value =
-    sourceQuote.issuerContactTitle || props.currentUser?.title || ''
-  issuerSignature.value = sourceQuote.issuerSignature ?? ''
+  restoreIssuerDetails(sourceQuote)
   items.value = JSON.parse(JSON.stringify(sourceQuote.items)).map(
     (item: QuotationLineItem) => ({
       ...item,
@@ -766,8 +767,6 @@ function resetCreateForm() {
   expireDate.value = getDefaultExpireDate(dateFromInput(todayInput))
   remarksDisclaimer.value = ''
   issuerCompanyName.value = DEFAULT_ISSUER_COMPANY_NAME
-  issuerContactName.value = props.currentUser?.name ?? ''
-  issuerContactEmail.value = props.currentUser?.email ?? ''
   issuerContactTitle.value = getDefaultIssuerContactTitle()
   issuerSignature.value = ''
   items.value = [
@@ -856,13 +855,7 @@ function applyCreateDraft(draft: CreateQuoteDraft) {
   remarksDisclaimer.value = draft.remarksDisclaimer || ''
   issuerCompanyName.value =
     draft.issuerCompanyName || DEFAULT_ISSUER_COMPANY_NAME
-  issuerContactName.value =
-    draft.issuerContactName || props.currentUser?.name || ''
-  issuerContactEmail.value =
-    draft.issuerContactEmail || props.currentUser?.email || ''
-  issuerContactTitle.value =
-    draft.issuerContactTitle || getDefaultIssuerContactTitle()
-  issuerSignature.value = draft.issuerSignature || ''
+  restoreIssuerDetails(draft)
   items.value =
     Array.isArray(draft.items) && draft.items.length > 0
       ? JSON.parse(JSON.stringify(draft.items))
@@ -1309,6 +1302,8 @@ watch(
 const officialPreviewVersion = computed(() =>
   editingQuoteIsFormal.value
     && props.editingQuote?.status !== 'Cancelled'
+    && props.editingQuote?.issuerContactName === issuerContactName.value
+    && props.editingQuote?.issuerContactEmail === issuerContactEmail.value
     && savedPreview.value === previewContent.value
     ? props.editingQuote?.versionCurrent
     : undefined,
@@ -1374,10 +1369,8 @@ function validateForm(status: 'Draft' | 'Generated') {
     tempErrors.email = t('quotation.pages.create.errors.emailInvalid')
   }
 
-  if (!issuerContactEmail.value.trim()) {
+  if (!emailRegex.test(issuerContactEmail.value)) {
     tempErrors.issuerContactEmail = t('quotation.pages.create.errors.issuerEmailRequired')
-  } else if (!emailRegex.test(issuerContactEmail.value)) {
-    tempErrors.issuerContactEmail = t('quotation.pages.create.errors.emailInvalid')
   }
 
   if (![deductionAmountInput.value, customTotalAmountInput.value].every(validEnteredDecimal)) {
@@ -1969,17 +1962,12 @@ const itemErrorEntries = computed(() =>
                 </label>
                 <input
                   :value="issuerContactName"
+                  data-testid="quotation-saver-name"
+                  readonly
                   type="text"
                   :placeholder="currentUser?.name || t('quotation.pages.create.contactPersonPlaceholder')"
                   class="w-full rounded-lg border p-2 focus:border-blue-500 focus:outline-hidden"
                   :class="errors.issuerContactName ? 'border-red-400 bg-red-50/20' : 'border-dm-border'"
-                  @input="
-                    (e) => {
-                      const value = (e.target as HTMLInputElement).value
-                      issuerContactName = value
-                      salesperson = value
-                    }
-                  "
                 />
                 <p class="mt-1 text-xs text-dm-text-tertiary">
                   {{ t('quotation.pages.create.contactPersonHelper') }}
@@ -2007,7 +1995,9 @@ const itemErrorEntries = computed(() =>
                   <span class="text-red-500">*</span>
                 </label>
                 <input
-                  v-model="issuerContactEmail"
+                  :value="issuerContactEmail"
+                  data-testid="quotation-saver-email"
+                  readonly
                   type="email"
                   :placeholder="currentUser?.email || t('quotation.pages.create.issuerEmailPlaceholder')"
                   class="w-full rounded-lg border p-2 focus:border-blue-500 focus:outline-hidden"

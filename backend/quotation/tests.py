@@ -445,8 +445,6 @@ class QuotationVersionHistoryTests(TestCase):
             ("vat_rate", "5.00"),
             ("remarks_disclaimer", "Changed remarks"),
             ("issuer_company_name", "Another issuer"),
-            ("issuer_contact_name", "Bob Chen"),
-            ("issuer_contact_email", "bob@example.com"),
             ("issuer_contact_title", "Director"),
             ("issuer_signature", "signature"),
             ("client_company", "Another client"),
