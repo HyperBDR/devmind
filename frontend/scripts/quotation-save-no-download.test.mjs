@@ -144,3 +144,12 @@ test('copied quotation data is treated as create-form prefill', () => {
   assert.match(create, /applyingCreateDraft\.value = false\n    if \(quoteNoMode\.value === 'auto'\) regenerateQuoteNo\(\)/)
   assert.match(create, /props\.editingQuote \|\| props\.copyQuote \|\| applyingCreateDraft\.value/)
 })
+
+test('editing under another account previews the pending seller', () => {
+  assert.match(create, /editingQuote\?\.issuerContactName === issuerContactName\.value/)
+  assert.match(create, /editingQuote\?\.issuerContactEmail === issuerContactEmail\.value/)
+})
+
+test('only a new quote uses the follow-up generate request after save', () => {
+  assert.match(app, /if \(willGenerate && wasCreate\) \{\s*saved = await generateQuotationApi/)
+})

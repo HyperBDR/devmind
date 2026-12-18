@@ -639,7 +639,13 @@ class QuotationAuditEventTests(TestCase):
             module="quotation",
             action="update",
         )
-        self.assertEqual(event.changes["fields"], ["project_name"])
+        self.assertEqual(
+            event.changes["fields"], ["project_name", "issuer_contact_name"],
+        )
+        self.assertEqual(event.actor_email, self.user.email)
+        self.assertEqual(event.changes["issuer_contact_name"], {
+            "old": "Audit User", "new": self.user.username,
+        })
         self.assertEqual(
             event.changes["project_name"],
             {"old": "Before", "new": "After"},

@@ -826,7 +826,6 @@ export async function updateQuotation(
 
 export async function generateQuotation(
   quoteId: string,
-  operatorEmail?: string,
   options?: {
     quoteNoMode?: 'auto' | 'custom'
     draftQuoteNo?: string
@@ -835,7 +834,6 @@ export async function generateQuotation(
   const generated = await apiRequest<ApiQuotation>(`/quotations/${quoteId}/generate`, {
     method: 'POST',
     body: JSON.stringify({
-      operator_email: operatorEmail,
       notes: 'Generated quotation',
       numbering_mode: options?.quoteNoMode,
       draft_quote_no: options?.draftQuoteNo,

@@ -36,6 +36,7 @@ import {
   mergeProductLineOptions,
   saveCustomProductLineOptions,
 } from './utils/quotationNumbering'
+import { ApiError } from './api/client'
 import { ensureQuoteOwnership } from './utils/quoteOwnership'
 import { clearCreateQuoteDraft } from './utils/createDraftStorage'
 import {
@@ -763,6 +764,16 @@ function handleCloseDetailDrawer() {
   drawerQuoteId.value = null
 }
 
+function quotationSaveError(error: unknown) {
+  if (
+    error instanceof ApiError && error.data && typeof error.data === 'object' &&
+    'code' in error.data && error.data.code === 'quotation_profile_email'
+  ) {
+    return t('quotation.pages.create.errors.issuerEmailRequired')
+  }
+  return error instanceof Error ? error.message : t('quotation.app.saveFailed')
+}
+
 async function handleSaveQuotation(newQuote: Quotation) {
   if (savingQuotation.value) return
   if (!auth.currentUser) {
@@ -789,10 +800,9 @@ async function handleSaveQuotation(newQuote: Quotation) {
 
     saveContactTitle(auth.currentUser.email, ownedQuote.issuerContactTitle)
 
-    if (willGenerate) {
+    if (willGenerate && wasCreate) {
       saved = await generateQuotationApi(
         saved.id,
-        auth.currentUser.email,
         {
           quoteNoMode: ownedQuote.quoteNoMode,
           draftQuoteNo: ownedQuote.quoteNo,
@@ -830,8 +840,7 @@ async function handleSaveQuotation(newQuote: Quotation) {
     if (wasCreate) await loadQuotationFormContext()
   } catch (error: unknown) {
     console.error(error)
-    const message = error instanceof Error ? error.message : t('quotation.app.saveFailed')
-    triggerToast(message, 'error')
+    triggerToast(quotationSaveError(error), 'error')
   } finally {
     savingQuotation.value = false
   }
@@ -920,10 +929,7 @@ async function handleUpdateQuote(
       quotations.value = quotations.value.map((q) =>
         q.id === id ? previousListQuote : q,
       )
-      triggerToast(
-        err instanceof Error ? err.message : t('quotation.app.saveFailed'),
-        'error',
-      )
+      triggerToast(quotationSaveError(err), 'error')
       return
     }
   }

@@ -167,7 +167,7 @@ class QuotationPlatformAccessTests(TestCase):
         self.assertTrue(can_access_quotation(self.user, visible))
         self.assertFalse(can_access_quotation(self.user, hidden))
 
-    def test_manual_sales_owner_can_open_detail(self):
+    def test_manual_quote_requires_ownership_or_an_access_grant(self):
         quotation = self._quotation(
             "Q-MANUAL-OWNER",
             owner=" Alice ",
@@ -179,8 +179,7 @@ class QuotationPlatformAccessTests(TestCase):
             f"/api/v1/quotation/quotations/{quotation.id}"
         )
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data["id"], quotation.id)
+        self.assertEqual(response.status_code, 403)
 
     def test_empty_sales_owner_uses_last_feishu_folder_name(self):
         visible = self._quotation("Q-FOLDER")
