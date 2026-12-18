@@ -65,7 +65,7 @@ function triggerScopedFeishuLoginSync(user: AppUser) {
 export const useAuthStore = defineStore('quotation-auth', () => {
   const userStore = useUserStore()
   const authReady = ref(false)
-  const authError = ref<string | null>(null)
+  const authErrorKey = ref<'quotation.app.authSessionUnavailable' | null>(null)
   const loading = ref(false)
 
   const embeddedAuth = true
@@ -78,19 +78,18 @@ export const useAuthStore = defineStore('quotation-auth', () => {
 
   async function bootstrap() {
     authReady.value = false
-    authError.value = null
+    authErrorKey.value = null
     try {
       if (!userStore.user) {
         await userStore.checkAuth()
       }
       if (!userStore.user) {
-        authError.value = 'DevMind 登录状态不可用，请重新登录。'
+        authErrorKey.value = 'quotation.app.authSessionUnavailable'
       } else if (currentUser.value) {
         triggerScopedFeishuLoginSync(currentUser.value)
       }
-    } catch (error: unknown) {
-      authError.value =
-        error instanceof Error ? error.message : 'DevMind 登录状态不可用。'
+    } catch {
+      authErrorKey.value = 'quotation.app.authSessionUnavailable'
     } finally {
       authReady.value = true
     }
@@ -100,7 +99,7 @@ export const useAuthStore = defineStore('quotation-auth', () => {
   async function login() {
     await bootstrap()
     if (!currentUser.value) {
-      throw new Error(authError.value || 'DevMind 登录状态不可用。')
+      throw new Error('DevMind session unavailable')
     }
     return currentUser.value
   }
@@ -112,7 +111,7 @@ export const useAuthStore = defineStore('quotation-auth', () => {
   async function fetchCurrentUser() {
     await bootstrap()
     if (!currentUser.value) {
-      throw new Error(authError.value || 'DevMind 登录状态不可用。')
+      throw new Error('DevMind session unavailable')
     }
     return currentUser.value
   }
@@ -122,7 +121,7 @@ export const useAuthStore = defineStore('quotation-auth', () => {
     authReady,
     ready,
     isAuthenticated,
-    authError,
+    authErrorKey,
     currentUser,
     user,
     loading,

@@ -266,6 +266,16 @@ export function quotationPdfExportError(
   t: (key: string) => string,
 ): string {
   if (error instanceof ApiError) {
+    if (
+      error.data === 'public_attachment_unavailable' ||
+      (error.status === 400 &&
+        error.message === 'one or more selected attachments are unavailable')
+    ) {
+      return t('quotation.publicAttachmentPicker.selectionUnavailable')
+    }
+    if (error.data === 'invalid_public_attachment') {
+      return t('quotation.publicAttachmentPicker.invalidAttachment')
+    }
     if (error.status === 408 || error.data === 'public_attachments_timeout'
       || error.data === 'libreoffice_timeout') {
       return t('quotation.common.pdfExportTimeout')
@@ -281,5 +291,5 @@ export function quotationPdfExportError(
   if (error instanceof TypeError || (error instanceof Error && error.name === 'TimeoutError')) {
     return t('quotation.common.pdfExportUnavailable')
   }
-  return error instanceof Error ? error.message : t('quotation.common.exportStatuses.render_failed')
+  return t('quotation.common.exportStatuses.render_failed')
 }

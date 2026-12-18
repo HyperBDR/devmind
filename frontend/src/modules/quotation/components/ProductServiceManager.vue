@@ -7,6 +7,7 @@ import type {
   Service,
 } from '../types'
 import { useQuotationI18n } from '../composables/useQuotationI18n'
+import { catalogDescriptionInput } from '../utils/descriptionCatalog'
 import { formatCatalogPrice } from '../utils/templateCatalogs'
 import FormSelect from './FormSelect.vue'
 import PublicAttachmentManager from './PublicAttachmentManager.vue'
@@ -214,7 +215,7 @@ function handleCreateProduct(e: Event) {
     listPrice: pPrice.value,
     currency: pCurrency.value,
     category: pCategory.value,
-    description: pDesc.value || t('quotation.pages.catalog.noDescription'),
+    description: catalogDescriptionInput(pDesc.value),
     prices: Object.fromEntries(
       catalogCurrencies
         .filter((code) => Number(pPrices.value[code]) > 0)
@@ -245,7 +246,7 @@ function handleCreateService(e: Event) {
     listPrice: sPrice.value,
     currency: sCurrency.value,
     unit: 'item',
-    description: sDesc.value || t('quotation.pages.catalog.noServiceDetails'),
+    description: catalogDescriptionInput(sDesc.value),
     prices: Object.fromEntries(
       catalogCurrencies
         .filter((code) => Number(sPrices.value[code]) > 0)
@@ -477,7 +478,7 @@ watch(
                 <td class="px-4 py-3">
                   <div>
                     <p class="font-semibold text-dm-text">{{ p.name }}</p>
-                    <p class="mt-0.5 max-w-xs truncate text-xs text-dm-text-tertiary">{{ p.description }}</p>
+                    <p class="mt-0.5 max-w-xs truncate text-xs text-dm-text-tertiary">{{ p.description?.trim() ? p.description : t('quotation.pages.catalog.noDescription') }}</p>
                   </div>
                 </td>
                 <td class="px-4 py-3 text-dm-text-tertiary">{{ p.category }}</td>
@@ -528,7 +529,7 @@ watch(
                 <td class="px-4 py-3">
                   <div>
                     <p class="font-semibold text-dm-text">{{ s.name }}</p>
-                    <p class="mt-0.5 max-w-xs truncate text-xs text-dm-text-tertiary">{{ s.description }}</p>
+                    <p class="mt-0.5 max-w-xs truncate text-xs text-dm-text-tertiary">{{ s.description?.trim() ? s.description : t('quotation.pages.catalog.noServiceDetails') }}</p>
                   </div>
                 </td>
                 <td class="px-4 py-3 text-right font-mono font-bold text-dm-text">{{ formatCatalogItemPrice(s.listPrice, s.pricingNote, s.currency || 'USD') }}</td>

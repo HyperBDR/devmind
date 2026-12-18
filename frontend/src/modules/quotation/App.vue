@@ -1009,7 +1009,7 @@ async function handleCopyQuote(id: string) {
   try {
     const sourceQuote = await getQuotationApi(id)
     if (sourceQuote.sourceType === 'document_import') {
-      throw new Error('document-imported quotations cannot be copied')
+      throw new Error(t('quotation.app.importCopyUnavailable'))
     }
     editingQuoteId.value = null
     editingQuote.value = null
@@ -1081,7 +1081,7 @@ function reloadPage() {
     >
       <p class="text-sm font-medium text-dm-text">{{ t('quotation.app.authFailedTitle') }}</p>
       <p class="max-w-md text-sm text-dm-text-tertiary">
-        {{ auth.authError || t('quotation.app.authFailedHint') }}
+        {{ t(auth.authErrorKey || 'quotation.app.authFailedHint') }}
       </p>
       <button
         type="button"
@@ -1125,17 +1125,17 @@ function reloadPage() {
         class="flex h-12 shrink-0 items-center justify-between border-b border-dm-border-light bg-white px-6"
       >
         <div class="flex items-center gap-2">
-          <span class="text-sm text-dm-text-tertiary">销售协同工具集</span>
+          <span class="text-sm text-dm-text-tertiary">{{ t('quotation.app.workspaceHeader') }}</span>
           <span class="text-sm text-dm-text-tertiary">/</span>
           <span class="text-sm font-medium text-dm-text">
-            <template v-if="currentTab === 'dashboard'">控制面板 Dashboard</template>
-            <template v-else-if="currentTab === 'list'">报价查询及管理中心</template>
-            <template v-else-if="currentTab === 'create'">拟定报价方案方案</template>
-            <template v-else-if="currentTab === 'details'">报价方案单据详情预览</template>
-            <template v-else-if="currentTab === 'catalog'">商务目录要素及政策配置</template>
+            <template v-if="currentTab === 'dashboard'">{{ t('quotation.pages.dashboard.overviewTitle') }}</template>
+            <template v-else-if="currentTab === 'list'">{{ t('quotation.app.quoteListHeader') }}</template>
+            <template v-else-if="currentTab === 'create'">{{ t('quotation.pages.create.titleCreate') }}</template>
+            <template v-else-if="currentTab === 'details'">{{ t('quotation.pages.details.documentTitle') }}</template>
+            <template v-else-if="currentTab === 'catalog'">{{ t('quotation.pages.catalog.title') }}</template>
             <template v-else-if="currentTab === 'audit'">{{ t('quotation.pages.audit.title') }}</template>
             <template v-else-if="currentTab === 'permissions'">{{ t('quotation.pages.permissions.title') }}</template>
-            <template v-else-if="currentTab === 'customers'">客户中心</template>
+            <template v-else-if="currentTab === 'customers'">{{ t('quotation.customerCenter.menuLabel') }}</template>
           </span>
         </div>
 
@@ -1144,7 +1144,7 @@ function reloadPage() {
             class="hidden items-center gap-1.5 rounded-dm border border-[#b7eb8f] bg-dm-success-bg px-2.5 py-1 md:flex"
           >
             <span class="h-1.5 w-1.5 rounded-full bg-dm-success" />
-            <span class="text-sm text-[#389e0d]">报价模板与本地生成引擎就绪</span>
+            <span class="text-sm text-[#389e0d]">{{ t('quotation.app.engineReady') }}</span>
           </div>
 
           <div class="hidden h-4 w-px bg-dm-border md:block" />
@@ -1171,7 +1171,7 @@ function reloadPage() {
               @click="handleLogout"
             >
               <LogOut class="h-3.5 w-3.5" />
-              退出登录
+              {{ t('quotation.app.signOut') }}
             </button>
           </div>
         </div>

@@ -65,11 +65,16 @@ function normalize(value: string): string {
   return value.trim().toLowerCase()
 }
 
+// Empty input stays empty in storage. Never infer intent from translated copy.
+export function catalogDescriptionInput(value: string): string {
+  return value.trim() ? value : ''
+}
+
 function descriptionText(item: {
   description?: string
   name?: string
 }): string {
-  return stripDescriptionLabel((item.description || item.name || '').trim())
+  return stripDescriptionLabel(item.description?.trim() || item.name?.trim() || '')
 }
 
 function isSoftwareType(type: ItemType): boolean {

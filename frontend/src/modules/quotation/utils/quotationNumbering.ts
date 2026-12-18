@@ -61,7 +61,7 @@ export function saveCustomProductLineOptions(allOptions: ProductLineOption[]): v
 
 export interface ProductLineDeletionState {
   canDelete: boolean;
-  reason: string;
+  reason: 'missing' | 'protected' | 'used' | null;
   usageCount: number;
 }
 
@@ -106,19 +106,19 @@ export function getProductLineDeletionState(
   }).length;
 
   if (!exists) {
-    return { canDelete: false, reason: '该产品线不存在', usageCount };
+    return { canDelete: false, reason: 'missing', usageCount };
   }
   if (isDefaultProductLine(productLine)) {
-    return { canDelete: false, reason: '默认产品线不能删除', usageCount };
+    return { canDelete: false, reason: 'protected', usageCount };
   }
   if (usageCount > 0) {
     return {
       canDelete: true,
-      reason: `已有 ${usageCount} 条报价使用该产品线，删除后历史报价不受影响`,
+      reason: 'used',
       usageCount,
     };
   }
-  return { canDelete: true, reason: '', usageCount };
+  return { canDelete: true, reason: null, usageCount };
 }
 
 export function buildQuoteNumberBase(productLine: QuoteProductLine, date: Date): string {

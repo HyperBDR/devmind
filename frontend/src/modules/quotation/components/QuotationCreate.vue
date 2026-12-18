@@ -81,11 +81,11 @@ import {
   type BillingHistoryRecord,
   type CustomerHistoryRecord,
   getCompanyOptions,
-  getCompanyOptionLabel,
+  getCompanyOptionContactCount,
   getContactOptions,
   getEmailOptions,
   getBillingCompanyOptions,
-  getBillingCompanyOptionLabel,
+  getBillingCompanyOptionContactCount,
   getBillingContactOptions,
   getBillingEmailOptions,
 } from '../utils/customerHistory'
@@ -373,11 +373,21 @@ const productLineDeletionState = computed(() =>
 )
 
 const productLineDeleteDisabled = computed(() => !productLineDeletionState.value.canDelete)
-const productLineDeleteHint = computed(
-  () =>
-    productLineDeletionState.value.reason ||
-    t('quotation.pages.create.deleteProductLine'),
-)
+const productLineDeleteHint = computed(() => {
+  const { reason, usageCount } = productLineDeletionState.value
+  if (reason === 'missing') return t('quotation.pages.create.productLineMissing')
+  if (reason === 'protected') return t('quotation.pages.create.productLineProtected')
+  if (reason === 'used') {
+    return t('quotation.pages.create.confirmDeleteProductLineUsage', { count: usageCount })
+  }
+  return t('quotation.pages.create.deleteProductLine')
+})
+
+function historyContactLabel(count: number | undefined) {
+  if (count !== undefined) {
+    return t('quotation.customerCenter.historyContactCount', { count })
+  }
+}
 
 const productLineSelectOptions = computed(() => [
   ...availableProductLineOptions.value.map((option) => ({
@@ -1779,7 +1789,7 @@ const itemErrorEntries = computed(() =>
                   :options="
                     customerCompanyOptions.map((record) => ({
                       value: record.clientCompany,
-                      label: getCompanyOptionLabel(customerHistory, record.clientCompany),
+                      label: historyContactLabel(getCompanyOptionContactCount(customerHistory, record.clientCompany)),
                       key: record.clientCompany,
                       meta: record,
                     }))
@@ -1880,7 +1890,7 @@ const itemErrorEntries = computed(() =>
                     :options="
                       billingCompanyOptions.map((record) => ({
                         value: record.billingCompany,
-                        label: getBillingCompanyOptionLabel(billingHistory, record.billingCompany),
+                        label: historyContactLabel(getBillingCompanyOptionContactCount(billingHistory, record.billingCompany)),
                         key: record.billingCompany,
                         meta: record,
                       }))

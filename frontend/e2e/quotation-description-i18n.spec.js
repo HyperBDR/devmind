@@ -1,0 +1,232 @@
+import { expect, test } from '@playwright/test'
+
+const email = 'description-qa@example.test'
+const quote = {
+  id: 'description-quote',
+  quote_no: 'QA-DESC-001',
+  source_type: 'manual',
+  version_current: 1,
+  product_line: 'BDR',
+  project_name: 'Description fixture',
+  currency: 'USD',
+  quote_date: '2026-12-18',
+  expire_date: '2027-01-18',
+  client_company: '示例客户公司',
+  contact_person: '示例联系人',
+  email: 'customer@example.test',
+  created_by_email: email,
+  status: 'generated',
+  created_at: '2026-12-18T08:00:00Z',
+  updated_at: '2026-12-18T08:00:00Z',
+  items: [
+    { id: 'line-a', type: 'Software', description: '保留真实的中文软件描述', qty: 2, list_price: 100 },
+    { id: 'line-b', type: 'Other', description: 'No description', qty: 1, list_price: 200 },
+  ],
+  versions: [],
+}
+const quotePath = '/api/v1/quotation/quotations'
+const descriptionField = 'line-item-description-input'
+
+async function setup(page, initialLanguage) {
+  const state = { catalogWrites: [], quoteWrites: [] }
+  let catalog = {
+    version: 'description-fixture',
+    initialized: true,
+    products: [],
+    services: [],
+    discounts: [],
+    product_lines: [{ value: 'BDR', label: 'HyperBDR' }],
+    payment_terms: [],
+  }
+  await page.addInitScript((locale) => {
+    localStorage.setItem('access_token', 'e2e-token')
+    if (!localStorage.getItem('userLanguage')) {
+      localStorage.setItem('userLanguage', locale)
+    }
+  }, initialLanguage)
+  await page.route((url) => url.pathname.startsWith('/api/'), (route) => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname.replace(/\/$/, '')
+    if (path === '/api/v1/auth/user') {
+      return route.fulfill({ json: {
+        id: 1,
+        username: 'description-qa',
+        email,
+        is_staff: true,
+        profile: { nickname: 'QA Sales' },
+        access_profile: {
+          visible_features: ['quotation_management'],
+          available_platforms: [
+            { key: 'quotation_management', default_path: '/quotation/list' },
+          ],
+          landing_path: '/quotation/list',
+        },
+      } })
+    }
+    if (path === '/api/v1/quotation/catalog') {
+      if (request.method() === 'PUT') {
+        const next = request.postDataJSON()
+        state.catalogWrites.push(next)
+        catalog = { ...catalog, ...next }
+      }
+      return route.fulfill({ json: catalog })
+    }
+    if (path === quotePath) {
+      if (request.method() === 'POST') {
+        const payload = request.postDataJSON()
+        state.quoteWrites.push(payload)
+        return route.fulfill({ json: { ...quote, ...payload, id: 'generated-description-quote' } })
+      }
+      return route.fulfill({ json: { items: [quote], total: 1 } })
+    }
+    if (path === quotePath + '/form-context') {
+      return route.fulfill({ json: {
+        items: [],
+        quote_numbers: [quote.quote_no],
+        line_item_history: [{
+          type: 'Software',
+          description: '技术支持。 VM Quantity: 1 - 25. Cost: 2,300.50.',
+          list_price: 2300.5,
+          currency: 'USD',
+        }],
+        page: 1,
+        has_more: false,
+      } })
+    }
+    if (path === quotePath + '/generated-description-quote/generate'
+      || path === quotePath + '/generated-description-quote') {
+      return route.fulfill({ json: {
+        ...quote,
+        ...state.quoteWrites.at(-1),
+        id: 'generated-description-quote',
+        status: 'generated',
+      } })
+    }
+    if (path === quotePath + '/' + quote.id) return route.fulfill({ json: quote })
+    return route.fulfill({ json: [] })
+  })
+  return state
+}
+
+async function selectLanguage(page, locale) {
+  await page.getByTitle(/^(Language|语言)$/).click()
+  const language = locale === 'en' ? /English/ : /简体中文/
+  await page.getByRole('button', { name: language }).click()
+  await expect.poll(
+    () => page.evaluate(() => localStorage.getItem('userLanguage')),
+  ).toBe(locale)
+}
+
+async function addCatalogEntry(page, { name, description, others = false }) {
+  const category = others ? 'services' : 'products'
+  await page.locator('[data-catalog-child="' + category + '"]').click()
+  await page.locator('[data-catalog-add]').click()
+  const form = page.locator('#catalog-manager-root form')
+  await form.locator('input:not([type])').fill(name)
+  await form.locator('input[type=number]').first().fill('100')
+  if (description !== undefined) await form.locator('textarea').fill(description)
+  await form.locator('button[type=submit]').click()
+}
+
+async function capture(page, testInfo, name) {
+  const path = testInfo.outputPath(name + '.png')
+  await page.screenshot({ path })
+  await testInfo.attach(name, { path })
+}
+
+for (const [initial, next, emptyLabel, otherLabel] of [
+  ['zh-CN', 'en', '无详细描述内容', 'No description'],
+  ['en', 'zh-CN', 'No description', '无详细描述内容'],
+]) {
+  test('empty software created in ' + initial + ' stays empty in ' + next, async ({ page }, testInfo) => {
+    const state = await setup(page, initial)
+    await page.goto('/quotation/catalog')
+    await addCatalogEntry(page, { name: 'QA-Empty-Product' })
+    await addCatalogEntry(page, { name: 'QA-Chinese-Product', description: '中文维护与支持，不翻译' })
+    await expect.poll(() => Object.fromEntries(
+      (state.catalogWrites.at(-1)?.products || [])
+        .map(({ name, description }) => [name, description]),
+    )).toEqual({
+      'QA-Empty-Product': '',
+      'QA-Chinese-Product': '中文维护与支持，不翻译',
+    })
+    const emptyRow = page.getByRole('row').filter({ hasText: 'QA-Empty-Product' })
+    await expect(emptyRow.getByText(emptyLabel, { exact: true })).toBeVisible()
+    await capture(page, testInfo, 'catalog-' + initial)
+    await selectLanguage(page, next)
+    await expect(emptyRow.getByText(otherLabel, { exact: true })).toBeVisible()
+    await expect(page.getByText('中文维护与支持，不翻译', { exact: true })).toBeVisible()
+
+    await page.goto('/quotation/create')
+    const description = page.getByTestId(descriptionField)
+    await description.click()
+    const options = page.getByTestId(descriptionField + '-history')
+    await expect(options.getByText(emptyLabel, { exact: true })).toHaveCount(0)
+    await expect(options.getByText(otherLabel, { exact: true })).toHaveCount(0)
+    await options.getByText('QA-Empty-Product', { exact: true }).click()
+    await expect(description).toHaveValue('QA-Empty-Product')
+    await page.getByTestId('customer-company-input').fill('合成报价客户')
+    await page.getByTestId('customer-contact-input').fill('合成联系人')
+    await page.getByTestId('customer-email-input').fill('buyer@example.test')
+    await page.getByPlaceholder(/^(Full project name for this quote|请输入本次报价对应的项目全称)$/)
+      .fill('Catalog description verification')
+    await page.getByRole('button', { name: /^(Save Quote|保存报价单)$/ }).click()
+    await expect.poll(() => state.quoteWrites.at(-1)?.items[0]?.description)
+      .toBe('QA-Empty-Product')
+    expect(state.quoteWrites.at(-1)?.client_company).toBe('合成报价客户')
+    expect(state.quoteWrites.at(-1)?.will_generate).toBe(true)
+    await expect(page).toHaveURL(/\/quotation\/details\/generated-description-quote$/)
+  })
+}
+
+test('Others keep empty descriptions and the opposite locale renders the empty state', async ({ page }) => {
+  const state = await setup(page, 'en')
+  await page.goto('/quotation/catalog')
+  await addCatalogEntry(page, { name: 'QA-Empty-Service', description: '  ', others: true })
+  await expect.poll(() => state.catalogWrites.at(-1)?.services[0]?.description).toBe('')
+  const row = page.getByRole('row').filter({ hasText: 'QA-Empty-Service' })
+  await expect(row.getByText('No details', { exact: true })).toBeVisible()
+  await selectLanguage(page, 'zh-CN')
+  await expect(row.getByText('无详细说明', { exact: true })).toBeVisible()
+
+  await page.goto('/quotation/create')
+  await page.getByTestId('line-item-category-select').click()
+  await page.getByTestId('line-item-category-select-menu')
+    .getByRole('button', { name: '其他服务', exact: true }).click()
+  const description = page.getByTestId(descriptionField)
+  await description.click()
+  const options = page.getByTestId(descriptionField + '-history')
+  await expect(options.getByText('无详细说明', { exact: true })).toHaveCount(0)
+  await options.getByText('QA-Empty-Service', { exact: true }).click()
+  await expect(description).toHaveValue('QA-Empty-Service')
+})
+
+test('quote draft, editing, and copying preserve business descriptions and customer data', async ({ page }) => {
+  const state = await setup(page, 'en')
+  await page.goto('/quotation/create')
+  const customer = page.getByTestId('customer-company-input')
+  const description = page.getByTestId(descriptionField)
+  await customer.fill('草稿专用客户名')
+  await description.click()
+  await page.getByTestId(descriptionField + '-history').getByText(/技术支持.*VM Quantity/).click()
+  await expect(description).toHaveValue('技术支持。')
+  const draftKey = 'qmp_create_quote_draft_' + email
+  await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), draftKey))
+    .toContain('技术支持。')
+  await selectLanguage(page, 'zh-CN')
+  await page.reload()
+  await expect(customer).toHaveValue('草稿专用客户名')
+  await expect(description).toHaveValue('技术支持。')
+  await selectLanguage(page, 'en')
+
+  for (const title of ['Edit quote', 'Copy quote']) {
+    await page.goto('/quotation/list')
+    await page.getByRole('row').filter({ hasText: quote.quote_no })
+      .getByTitle(title, { exact: true }).click()
+    await expect(page).toHaveURL(/\/quotation\/create/)
+    await expect(customer).toHaveValue(quote.client_company)
+    await expect(description.nth(0)).toHaveValue(quote.items[0].description)
+    await expect(description.nth(1)).toHaveValue(quote.items[1].description)
+  }
+  expect(state.quoteWrites).toEqual([])
+})

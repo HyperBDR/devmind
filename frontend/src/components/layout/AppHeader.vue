@@ -282,9 +282,14 @@ const pageTitle = computed(() => {
     QuotationManagement: t('platforms.quotationManagement'),
     QuotationDashboard: t('quotation.dashboard'),
     QuotationList: t('quotation.list'),
-    QuotationCreate: t('quotation.create'),
+    QuotationCreate: typeof route.query.edit === 'string'
+      ? t('quotation.pages.create.titleEdit')
+      : t('quotation.create'),
     QuotationCatalog: t('quotation.catalog'),
-    QuotationDetails: t('quotation.list')
+    QuotationCustomers: t('quotation.customerCenter.menuLabel'),
+    QuotationAudit: t('quotation.audit'),
+    QuotationPermissions: t('quotation.pages.permissions.menuLabel'),
+    QuotationDetails: t('quotation.pages.details.headerTitle')
   }
   return routeNames[route.name] || t('common.appName')
 })

@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { Download, FileSpreadsheet, FileText, Loader2 } from 'lucide-vue-next'
+import { useQuotationI18n } from '../composables/useQuotationI18n'
 import {
   downloadImportedDocument,
   fetchImportedDocumentBlob,
   type ImportedDocument,
 } from '../api/documents'
+
+const { t } = useQuotationI18n()
 
 const props = defineProps<{
   doc: ImportedDocument | null
@@ -16,7 +19,7 @@ const emit = defineEmits<{
 }>()
 
 const loading = ref(false)
-const error = ref('')
+const failed = ref(false)
 const pdfUrl = ref<string | null>(null)
 const downloading = ref(false)
 let loadToken = 0
@@ -52,7 +55,7 @@ watch(
   () => props.doc?.id,
   async (id) => {
     const token = ++loadToken
-    error.value = ''
+    failed.value = false
     revokePdfUrl()
 
     const doc = props.doc
@@ -63,9 +66,9 @@ watch(
       const blob = await fetchImportedDocumentBlob(doc.id)
       if (token !== loadToken) return
       pdfUrl.value = URL.createObjectURL(blob)
-    } catch (err: unknown) {
+    } catch {
       if (token !== loadToken) return
-      error.value = err instanceof Error ? err.message : 'PDF 预览加载失败'
+      failed.value = true
     } finally {
       if (token === loadToken) loading.value = false
     }
@@ -82,9 +85,9 @@ async function handleDownload() {
   downloading.value = true
   try {
     await downloadImportedDocument(props.doc.id, props.doc.file_name)
-    emit('toast', `已开始下载 ${props.doc.file_name}`, 'success')
-  } catch (err: unknown) {
-    emit('toast', err instanceof Error ? err.message : '下载失败', 'error')
+    emit('toast', t('quotation.pages.imports.downloadStarted', { fileName: props.doc.file_name }), 'success')
+  } catch {
+    emit('toast', t('quotation.pages.imports.downloadFailed'), 'error')
   } finally {
     downloading.value = false
   }
@@ -97,8 +100,8 @@ async function handleDownload() {
     class="flex h-full flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50 px-6 text-center"
   >
     <FileText class="h-8 w-8 text-slate-300" />
-    <p class="mt-3 text-sm font-semibold text-slate-700">选择左侧文件</p>
-    <p class="mt-1 text-xs text-slate-400">PDF 可在右侧全高预览；Excel 请下载后查看。</p>
+    <p class="mt-3 text-sm font-semibold text-slate-700">{{ t('quotation.documentPreview.selectFile') }}</p>
+    <p class="mt-1 text-xs text-slate-400">{{ t('quotation.documentPreview.selectHint') }}</p>
   </div>
 
   <div
@@ -112,12 +115,12 @@ async function handleDownload() {
           {{ doc.file_name }}
         </h3>
       </div>
-      <p class="mt-0.5 text-xs text-slate-400">Excel 不支持在线预览</p>
+      <p class="mt-0.5 text-xs text-slate-400">{{ t('quotation.documentPreview.noExcelPreview') }}</p>
     </div>
     <div class="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
       <FileSpreadsheet class="h-10 w-10 text-slate-300" />
-      <p class="text-sm font-semibold text-slate-700">请下载后用 Excel / WPS 打开</p>
-      <p class="max-w-sm text-xs text-slate-400">Excel 仅提供下载，不在页面内预览。</p>
+      <p class="text-sm font-semibold text-slate-700">{{ t('quotation.documentPreview.openWithExcel') }}</p>
+      <p class="max-w-sm text-xs text-slate-400">{{ t('quotation.documentPreview.excelDownloadOnly') }}</p>
       <button
         type="button"
         class="dm-btn-primary mt-2 px-3 py-1.5 text-xs font-semibold disabled:opacity-50"
@@ -126,7 +129,7 @@ async function handleDownload() {
       >
         <Loader2 v-if="downloading" class="h-3.5 w-3.5 animate-spin" />
         <Download v-else class="h-3.5 w-3.5" />
-        下载 Excel
+        {{ t('quotation.actions.downloadExcel') }}
       </button>
     </div>
   </div>
@@ -135,14 +138,14 @@ async function handleDownload() {
     v-else-if="!isPdfDoc(doc)"
     class="flex h-full flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50 px-6 text-center"
   >
-    <p class="text-sm font-semibold text-slate-700">暂不支持该类型预览</p>
+    <p class="text-sm font-semibold text-slate-700">{{ t('quotation.documentPreview.unsupported') }}</p>
     <button
       type="button"
       class="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
       @click="handleDownload"
     >
       <Download class="h-3.5 w-3.5" />
-      下载文件
+      {{ t('quotation.common.download') }}
     </button>
   </div>
 
@@ -158,7 +161,7 @@ async function handleDownload() {
             {{ doc.file_name }}
           </h3>
         </div>
-        <p class="mt-0.5 text-xs text-slate-400">PDF 全高预览 · 只读</p>
+        <p class="mt-0.5 text-xs text-slate-400">{{ t('quotation.documentPreview.pdfReadOnly') }}</p>
       </div>
       <button
         type="button"
@@ -168,7 +171,7 @@ async function handleDownload() {
       >
         <Loader2 v-if="downloading" class="h-3.5 w-3.5 animate-spin" />
         <Download v-else class="h-3.5 w-3.5" />
-        下载
+        {{ t('quotation.common.download') }}
       </button>
     </div>
 
@@ -178,17 +181,17 @@ async function handleDownload() {
         class="absolute inset-0 flex items-center justify-center gap-2 text-sm text-slate-500"
       >
         <Loader2 class="h-4 w-4 animate-spin" />
-        正在加载 PDF…
+        {{ t('quotation.documentPreview.loadingPdf') }}
       </div>
       <div
-        v-else-if="error"
+        v-else-if="failed"
         class="m-4 rounded-lg border border-red-100 bg-red-50 px-3 py-2 text-xs text-red-600"
       >
-        {{ error }}
+        {{ t('quotation.documentPreview.failed') }}
       </div>
       <iframe
         v-else-if="pdfUrl"
-        :title="`preview-${doc.id}`"
+        :title="t('quotation.documentPreview.frameTitle', { fileName: doc.file_name })"
         :src="`${pdfUrl}#view=FitH`"
         class="absolute inset-0 h-full w-full border-0 bg-white"
       />
@@ -196,7 +199,7 @@ async function handleDownload() {
         v-else
         class="absolute inset-0 flex items-center justify-center text-xs text-slate-400"
       >
-        暂无预览内容
+        {{ t('quotation.documentPreview.empty') }}
       </div>
     </div>
   </div>
