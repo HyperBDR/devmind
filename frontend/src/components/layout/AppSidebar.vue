@@ -817,6 +817,7 @@
             </span>
           </router-link>
           <router-link
+            v-if="userStore.userHasQuotationAdminAccess()"
             to="/quotation/catalog"
             class="nav-item quotation-shared-link"
             :class="[

@@ -70,3 +70,16 @@ export async function importLegacyCatalog(
   )
   return { ...result, catalog: normalizeCatalog(result.catalog) }
 }
+
+export function createCatalogProductLine(option: ProductLineOption): Promise<ProductLineOption[]> {
+  return apiRequest('/catalog/product-lines', {
+    method: 'POST',
+    body: JSON.stringify(option),
+  })
+}
+
+export function deleteCatalogProductLine(prefix: string): Promise<ProductLineOption[]> {
+  return apiRequest(`/catalog/product-lines/${encodeURIComponent(prefix)}`, {
+    method: 'DELETE',
+  })
+}

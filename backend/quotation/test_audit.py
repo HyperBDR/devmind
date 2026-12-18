@@ -19,6 +19,8 @@ from quotation.models import (
     DocumentAsset,
     Quotation,
     QuotationItem,
+    QuotationMembership,
+    QuotationMembershipRole,
     SyncJob,
     SyncJobStatus,
     SyncJobType,
@@ -48,6 +50,9 @@ class QuotationAuditEventTests(TestCase):
         self.api.force_authenticate(user=self.user)
 
     def test_catalog_changes_record_clear_item_targets(self):
+        QuotationMembership.objects.create(
+            user=self.user, role=QuotationMembershipRole.ADMIN
+        )
         payload = {
             "version": "audit-test",
             "products": [
@@ -318,6 +323,9 @@ class QuotationAuditEventTests(TestCase):
         )
 
     def test_automatic_description_catalog_creates_are_not_audited(self):
+        QuotationMembership.objects.create(
+            user=self.user, role=QuotationMembershipRole.ADMIN
+        )
         payload = {
             "version": "audit-test",
             "products": [

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useUserStore } from '@/store/user'
 import {
   CheckCircle,
   LogOut,
@@ -32,6 +33,7 @@ import CustomerCenter from './components/CustomerCenter.vue'
 import { isFeishuLinkOnlyUpdate, reconcileFeishuQuotationLinks } from './utils/feishuLinkState'
 import {
   loadProductLineOptions,
+  mergeProductLineOptions,
   saveCustomProductLineOptions,
 } from './utils/quotationNumbering'
 import { ensureQuoteOwnership } from './utils/quoteOwnership'
@@ -41,6 +43,8 @@ import {
 } from './utils/descriptionCatalog'
 import { PAYMENT_TERM_OPTIONS } from './utils/paymentTerms'
 import {
+  createCatalogProductLine,
+  deleteCatalogProductLine,
   getCatalog,
   importLegacyCatalog,
   updateCatalog,
@@ -69,6 +73,8 @@ import {
 } from './config/workspace'
 
 const auth = useAuthStore()
+const userStore = useUserStore()
+const canManageCatalog = computed(() => userStore.userHasQuotationAdminAccess())
 const { t, quoteStatusLabel } = useQuotationI18n()
 const route = useRoute()
 const router = useRouter()
@@ -279,7 +285,7 @@ function applyCatalog(catalog: UserQuotationCatalog) {
   products.value = catalog.products
   services.value = catalog.services
   discounts.value = catalog.discounts
-  productLineOptions.value = catalog.product_lines
+  productLineOptions.value = mergeProductLineOptions(catalog.product_lines)
 }
 
 async function hydrateUserCatalog() {
@@ -294,9 +300,17 @@ async function hydrateUserCatalog() {
       return
     }
 
-    const result = await importLegacyCatalog(catalogPayload())
-    applyCatalog(result.catalog)
-    localStorage.setItem('qmp_catalog_migrated_v1', '1')
+    productLineOptions.value = mergeProductLineOptions(serverCatalog.product_lines)
+    if (!canManageCatalog.value) {
+      // First-time sales users can quote from defaults without writing a catalog.
+      products.value = serverCatalog.products.length ? serverCatalog.products : MOCK_PRODUCTS.map((item) => ({ ...item }))
+      services.value = serverCatalog.services.length ? serverCatalog.services : MOCK_SERVICES.map((item) => ({ ...item }))
+      discounts.value = serverCatalog.discounts.length ? serverCatalog.discounts : MOCK_DISCOUNTS.map((item) => ({ ...item }))
+    } else {
+      const result = await importLegacyCatalog(catalogPayload())
+      if (result.catalog.initialized) applyCatalog(result.catalog)
+      localStorage.setItem('qmp_catalog_migrated_v1', '1')
+    }
     await nextTick()
     catalogReady.value = true
   } catch (error) {
@@ -307,12 +321,12 @@ async function hydrateUserCatalog() {
 }
 
 function queueCatalogSave() {
-  if (!catalogReady.value) return
+  if (!catalogReady.value || !canManageCatalog.value) return
   if (catalogSaveTimer) clearTimeout(catalogSaveTimer)
   catalogSaveTimer = setTimeout(() => {
     const payload = catalogPayload()
     catalogSaveQueue = catalogSaveQueue
-      .then(() => updateCatalog(payload))
+      .then(() => canManageCatalog.value ? updateCatalog(payload) : undefined)
       .then(() => undefined)
       .catch((error) => {
         console.error('Unable to save quotation catalog', error)
@@ -354,7 +368,6 @@ watch(
   productLineOptions,
   (value) => {
     saveCustomProductLineOptions(value)
-    queueCatalogSave()
   },
   { deep: true },
 )
@@ -541,8 +554,13 @@ async function loadCurrentQuotationTabOnce() {
     }
     return
   }
+  if (currentTab.value === 'catalog' && canManageCatalog.value) {
+    if (!catalogReady.value) await hydrateUserCatalog()
+    return
+  }
   if (currentTab.value === 'create') {
     const tasks: Promise<unknown>[] = [loadQuotationFormContext()]
+    if (!catalogReady.value) tasks.push(hydrateUserCatalog())
     if (editingQuote.value?.id !== editingQuoteId.value) {
       tasks.push(loadEditingQuote(editingQuoteId.value))
     }
@@ -574,11 +592,7 @@ async function loadCurrentQuotationTab() {
 onMounted(async () => {
   await auth.bootstrap()
   if (auth.isAuthenticated) {
-    const tasks: Promise<unknown>[] = [loadCurrentQuotationTab()]
-    if (currentTab.value === 'create' || currentTab.value === 'catalog') {
-      tasks.push(hydrateUserCatalog())
-    }
-    await Promise.all(tasks)
+    await loadCurrentQuotationTab()
   }
   const params = new URLSearchParams(window.location.search)
   if (params.get('feishu') === 'connected') {
@@ -604,6 +618,14 @@ watch(
   },
   { immediate: true },
 )
+
+watch(canManageCatalog, (allowed) => {
+  if (allowed) return
+  if (catalogSaveTimer) clearTimeout(catalogSaveTimer)
+  if (currentTab.value === 'catalog') {
+    void router.replace(TAB_ROUTES.dashboard)
+  }
+})
 
 async function handleLoginSuccess() {
   const me = await auth.fetchCurrentUser()
@@ -636,6 +658,7 @@ async function handleLogout() {
 }
 
 function goTab(tab: string, listFilters?: ListDateFilters) {
+  if (tab === 'catalog' && !canManageCatalog.value) return
   selectedQuotationId.value = null
   drawerQuoteId.value = null
   if (tab === 'create') {
@@ -977,21 +1000,31 @@ function handleDeleteDiscount(id: string) {
   triggerToast(t('quotation.app.discountRemoved'), 'info')
 }
 
-function handleAddProductLine(option: ProductLineOption) {
-  productLineOptions.value = [...productLineOptions.value, option]
-  triggerToast(
-    t('quotation.app.productLineAdded', { label: option.label, prefix: option.value }),
-    'success',
-  )
+async function handleAddProductLine(option: ProductLineOption) {
+  try {
+    const lines = await createCatalogProductLine(option)
+    productLineOptions.value = mergeProductLineOptions(lines)
+    triggerToast(
+      t('quotation.app.productLineAdded', { label: option.label, prefix: option.value }),
+      'success',
+    )
+  } catch (error) {
+    triggerToast(error instanceof Error ? error.message : t('quotation.app.loadFailed'), 'error')
+  }
 }
 
-function handleDeleteProductLine(productLine: QuoteProductLine) {
+async function handleDeleteProductLine(productLine: QuoteProductLine) {
   const option = productLineOptions.value.find((item) => item.value === productLine)
-  productLineOptions.value = productLineOptions.value.filter((item) => item.value !== productLine)
-  triggerToast(
-    t('quotation.app.productLineRemoved', { label: option?.label || productLine }),
-    'info',
-  )
+  try {
+    const lines = await deleteCatalogProductLine(productLine)
+    productLineOptions.value = mergeProductLineOptions(lines)
+    triggerToast(
+      t('quotation.app.productLineRemoved', { label: option?.label || productLine }),
+      'info',
+    )
+  } catch (error) {
+    triggerToast(error instanceof Error ? error.message : t('quotation.app.loadFailed'), 'error')
+  }
 }
 
 async function handleEditQuote(id: string) {
@@ -1263,7 +1296,7 @@ function reloadPage() {
         />
 
         <ProductServiceManager
-          v-if="currentTab === 'catalog'"
+          v-if="currentTab === 'catalog' && canManageCatalog"
           :products="products"
           :services="services"
           :discounts="discounts"

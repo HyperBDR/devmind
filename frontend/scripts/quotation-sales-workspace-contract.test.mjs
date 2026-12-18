@@ -423,7 +423,8 @@ test('Invoice item descriptions preserve source line breaks', () => {
 test('Invoice creation reuses the shared product-line catalog and copy prefill', () => {
   assert.match(invoiceApi, /product_line:\s*string/)
   assert.match(invoiceCreate, /getCatalog/)
-  assert.match(invoiceCreate, /updateCatalog/)
+  assert.match(invoiceCreate, /createCatalogProductLine\(\{ value: prefix, label \}\)/)
+  assert.doesNotMatch(invoiceCreate, /updateCatalog/)
   assert.match(invoiceCreate, /isProductLinePrefixValid/)
   assert.match(invoiceCreate, /route\.query\.copy/)
   assert.match(invoiceCreate, /InvoiceNumberingMode\.AUTO/)
