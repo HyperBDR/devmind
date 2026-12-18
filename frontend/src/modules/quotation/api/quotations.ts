@@ -6,6 +6,7 @@ import type {
   QuoteVersion,
 } from '../types';
 import type { LineItemDescriptionHistory } from '../utils/descriptionCatalog';
+import { formatSalespersonName, type SalespersonOption } from '../utils/salespersonName';
 import { apiRequest } from './client';
 import type { QuotationExportStatus } from './exports';
 
@@ -228,7 +229,7 @@ export interface QuotationListResult {
   items: Quotation[];
   productLines: string[];
   currencies: string[];
-  salespeople: string[];
+  salespeople: SalespersonOption[];
   total: number;
   page: number;
   pageSize: 10 | 20 | 50;
@@ -502,7 +503,7 @@ export function mapApiQuotation(api: ApiQuotation): Quotation {
     billingEmail: api.billing_email,
     region: '',
     industry: '',
-    salesperson: api.issuer_contact_name,
+    salesperson: formatSalespersonName(api.issuer_contact_name),
     createdByEmail: api.created_by_email || undefined,
     currency: (api.currency as Quotation['currency']) || 'USD',
     paymentTermOption: api.payment_term_option as Quotation['paymentTermOption'],
@@ -593,7 +594,7 @@ function mapApiQuotationListItem(api: ApiQuotationListItem): Quotation {
     productLineName: api.product_line_name,
     region: '',
     industry: '',
-    salesperson: api.issuer_contact_name || '',
+    salesperson: formatSalespersonName(api.issuer_contact_name),
     currency: (api.currency as Quotation['currency']) || 'USD',
     paymentTerms: '',
     status: mapStatus(api.status),
@@ -633,7 +634,7 @@ function mapApiQuotationFormContextItem(
     billingEmail: api.billing_email,
     region: '',
     industry: '',
-    salesperson: api.issuer_contact_name,
+    salesperson: formatSalespersonName(api.issuer_contact_name),
     issuerContactEmail: api.issuer_contact_email,
     createdByEmail: api.created_by_email || undefined,
     sourceType: 'manual',
@@ -731,13 +732,15 @@ export async function listQuotations(
       product_lines?: string[];
       currencies?: string[];
       salespeople?: string[];
+      salesperson_options?: SalespersonOption[];
     };
   }>(`/quotations?${query.toString()}`);
   return {
     items: data.items.map(mapApiQuotationListItem),
     productLines: data.facets?.product_lines || [],
     currencies: data.facets?.currencies || [],
-    salespeople: data.facets?.salespeople || [],
+    salespeople: data.facets?.salesperson_options ??
+      (data.facets?.salespeople || []).map((value) => ({ value, label: value })),
     total: data.total,
     page: data.page,
     pageSize: data.page_size,

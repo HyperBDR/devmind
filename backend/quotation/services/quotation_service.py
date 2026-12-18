@@ -27,6 +27,7 @@ from quotation.models import (
     QuoteStatus,
 )
 from quotation.services.line_item_text import strip_description_label
+from quotation.services.salesperson_identity import account_salesperson_name
 
 
 QUOTATION_BUSINESS_FIELDS = (
@@ -106,18 +107,9 @@ def quotation_saver_contact(user) -> dict[str, str]:
             "code": "quotation_profile_email",
             "detail": "Add a valid email address to your account profile.",
         }) from exc
-    profile = getattr(user, "profile", None)
-    names = (
-        getattr(profile, "display_name", ""),
-        getattr(profile, "nickname", ""),
-        user.get_full_name(),
-        user.get_username(),
-        email,
-    )
-    name = next(value.strip() for value in names if value and value.strip())
     return {
         "issuer_contact_email": email,
-        "issuer_contact_name": name[:120],
+        "issuer_contact_name": account_salesperson_name(user),
     }
 
 
@@ -406,6 +398,7 @@ def build_quotation(
         or "OnePro Cloud Limited",
         issuer_contact_name=data["issuer_contact_name"],
         issuer_contact_email=data["issuer_contact_email"],
+        issuer_contact_user_id=data.get("issuer_contact_user_id"),
         issuer_contact_title=data.get("issuer_contact_title") or "",
         issuer_signature=data.get("issuer_signature") or "",
         client_company=data["client_company"],
@@ -544,6 +537,7 @@ def formalize_quotation(
         if saver is not None:
             contact = quotation_saver_contact(saver)
             contact.update(quotation_seller_details(locked, {}, saver.email))
+            locked.issuer_contact_user_id = saver.pk
             for field, value in contact.items():
                 setattr(locked, field, value)
         mode = numbering_mode or locked.numbering_mode
@@ -581,6 +575,7 @@ def formalize_quotation(
                 "numbering_mode",
                 "status",
                 *contact.keys(),
+                *(["issuer_contact_user_id"] if saver is not None else []),
                 "updated_at",
             ]
         )
@@ -641,6 +636,7 @@ def copy_quotation(
         issuer_company_name=quotation.issuer_company_name,
         issuer_contact_name=contact["issuer_contact_name"],
         issuer_contact_email=contact["issuer_contact_email"],
+        issuer_contact_user_id=saver.pk,
         issuer_contact_title=details["issuer_contact_title"],
         issuer_signature=details["issuer_signature"],
         client_company=quotation.client_company,
@@ -843,6 +839,7 @@ def update_quotation(
             or (became_formal and target_status == QuoteStatus.GENERATED)
         ):
             contact = quotation_saver_contact(saver)
+            locked.issuer_contact_user_id = saver.pk
             for field, value in {**contact, **seller_details}.items():
                 setattr(locked, field, value)
 

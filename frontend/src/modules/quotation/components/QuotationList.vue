@@ -36,6 +36,7 @@ import type { QuotationListParams } from '../api/quotations'
 import type { Quotation } from '../types'
 import { FORM_SELECT_COMPACT_TRIGGER_CLASS } from '../utils/formFieldClasses'
 import { clearedFeishuFields } from '../utils/feishuLinkState'
+import { salespersonOptionsForSelection, type SalespersonOption } from '../utils/salespersonName'
 import {
   appendCustomerToDownloadName,
   buildQuotationExportFileName
@@ -58,7 +59,7 @@ const props = defineProps<{
   quotations: Quotation[]
   productLines: string[]
   currencies?: string[]
-  salespeople?: string[]
+  salespeople?: SalespersonOption[]
   loading?: boolean
   page: number
   pageSize: 10 | 20 | 50
@@ -113,13 +114,6 @@ const currencyFilterOptions = computed(() => [
     })),
 ])
 
-const salespersonFilterOptions = computed(() => [
-  { value: 'ALL', label: t('quotation.pages.list.salespersonAll') },
-  ...(props.salespeople || []).map((salesperson) => ({
-    value: salesperson,
-    label: salesperson,
-  })),
-])
 
 const sourceFilterOptions = computed(() => [
   { value: 'ALL', label: t('quotation.pages.list.sourceAll') },
@@ -303,6 +297,14 @@ const searchText = ref('')
 const selectedProductLine = ref('ALL')
 const selectedCurrency = ref(props.initialCurrency || 'ALL')
 const selectedSalesperson = ref(props.initialSalesperson || 'ALL')
+const salespersonFilterOptions = computed(() => [
+  { value: 'ALL', label: t('quotation.pages.list.salespersonAll') },
+  ...salespersonOptionsForSelection(
+    props.salespeople || [],
+    selectedSalesperson.value,
+    t('quotation.pages.list.salespersonSavedFilter'),
+  ),
+])
 const selectedSource = ref(props.initialSource || 'ALL')
 const createdFrom = ref(props.initialCreatedFrom || '')
 const createdTo = ref(props.initialCreatedTo || '')

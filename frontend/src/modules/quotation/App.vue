@@ -43,6 +43,7 @@ import {
   type LineItemDescriptionHistory,
 } from './utils/descriptionCatalog'
 import { PAYMENT_TERM_OPTIONS } from './utils/paymentTerms'
+import type { SalespersonOption } from './utils/salespersonName'
 import {
   createCatalogProductLine,
   deleteCatalogProductLine,
@@ -219,7 +220,7 @@ const quotationListTotal = ref(0)
 const quotationListTotalPages = ref(0)
 const quotationListProductLines = ref<string[]>([])
 const quotationListCurrencies = ref<string[]>([])
-const quotationListSalespeople = ref<string[]>([])
+const quotationListSalespeople = ref<SalespersonOption[]>([])
 const activeQuote = ref<Quotation | null>(null)
 const activeQuoteLoading = ref(false)
 const drawerQuoteId = ref<string | null>(null)

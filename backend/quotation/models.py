@@ -579,6 +579,10 @@ class Quotation(TimeStampedModel):
     )
     issuer_contact_name = models.CharField(max_length=120)
     issuer_contact_email = models.CharField(max_length=255)
+    # Keep the recorded seller identity even if the account is deleted.
+    issuer_contact_user_id = models.PositiveBigIntegerField(
+        blank=True, null=True, db_index=True,
+    )
     issuer_contact_title = models.CharField(
         max_length=120, blank=True, default=""
     )

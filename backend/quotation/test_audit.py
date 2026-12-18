@@ -644,7 +644,7 @@ class QuotationAuditEventTests(TestCase):
         )
         self.assertEqual(event.actor_email, self.user.email)
         self.assertEqual(event.changes["issuer_contact_name"], {
-            "old": "Audit User", "new": self.user.username,
+            "old": "Audit User", "new": "Audit-User",
         })
         self.assertEqual(
             event.changes["project_name"],
