@@ -341,6 +341,7 @@
         "sourceLocalCreated": "Created in Operations Desk",
         "sourceDocumentImport": "Imported from Feishu",
         "salespersonLabel": "Sales owner",
+        "salespersonSavedFilter": "Saved sales owner filter",
         "salespersonAll": "All",
         "dateRangeLabel": "Quote date",
         "quoteDateFromLabel": "From",

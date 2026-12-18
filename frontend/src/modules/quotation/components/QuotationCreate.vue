@@ -90,6 +90,7 @@ import {
   getBillingEmailOptions,
 } from '../utils/customerHistory'
 import { rememberUserSignature } from '../utils/signatureStorage'
+import { quotationSaverName } from '../utils/salespersonName'
 import { getSavedContactTitle } from '../utils/contactTitleStorage'
 import {
   loadCreateQuoteDraft,
@@ -198,7 +199,7 @@ const quoteDate = ref(formatDateInput(new Date()))
 const expireDate = ref(getDefaultExpireDate())
 const remarksDisclaimer = ref('')
 const issuerCompanyName = ref(DEFAULT_ISSUER_COMPANY_NAME)
-const issuerContactName = computed(() => props.currentUser?.name ?? '')
+const issuerContactName = computed(() => quotationSaverName(props.currentUser?.name))
 const issuerContactEmail = computed(() => props.currentUser?.email ?? '')
 const issuerContactTitle = ref(getDefaultIssuerContactTitle())
 const issuerSignature = ref('')

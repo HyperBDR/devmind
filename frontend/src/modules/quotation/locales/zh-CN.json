@@ -341,6 +341,7 @@
         "sourceLocalCreated": "本地创建",
         "sourceDocumentImport": "解析导入",
         "salespersonLabel": "销售人员",
+        "salespersonSavedFilter": "已保存的销售负责人筛选",
         "salespersonAll": "全部销售",
         "dateRangeLabel": "报价日期",
         "quoteDateFromLabel": "从",

@@ -313,6 +313,7 @@ class QuotationListAPITests(TestCase):
             "facets": {
                 "product_lines": [],
                 "salespeople": [],
+                "salesperson_options": [],
                 "currencies": [],
             },
         }
