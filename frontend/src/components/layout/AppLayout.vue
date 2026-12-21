@@ -102,3 +102,44 @@ onMounted(() => {
   }
 })
 </script>
+
+<style scoped>
+@media (display-mode: window-controls-overlay) {
+  .quote-window {
+    --left-controls: env(titlebar-area-x, 0px);
+    --right-controls: calc(
+      100vw - var(--left-controls) - env(titlebar-area-width, 100vw)
+    );
+    --controls-height: env(titlebar-area-height, 0px);
+  }
+
+  .quote-window :deep(.quote-titlebar) {
+    padding-right: var(--right-controls);
+    -webkit-app-region: drag;
+  }
+
+  .quote-window :deep(.quote-titlebar button),
+  .quote-window :deep(.quote-titlebar a),
+  .quote-window :deep(.quote-titlebar .relative) {
+    -webkit-app-region: no-drag;
+  }
+
+  .quote-window :deep(.quotation-sidebar > div:first-child) {
+    padding-left: calc(var(--left-controls) + 12px);
+  }
+
+  .quote-window :deep(.quotation-sidebar.w-16 .sidebar-toggle) {
+    top: max(20px, var(--controls-height));
+  }
+
+  @media (max-width: 1023px) {
+    .quote-window :deep(.quote-titlebar) {
+      padding-left: var(--left-controls);
+    }
+
+    .quote-window :deep(.quote-titlebar h1) {
+      display: none;
+    }
+  }
+}
+</style>

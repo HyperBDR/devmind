@@ -86,6 +86,7 @@
 import { ref, reactive } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { isQuoteDeskWindow, quoteDeskStart } from '@/utils/quoteDeskApp'
 import { useUserStore } from '@/store/user'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -149,7 +150,13 @@ const handleLogin = async () => {
         sessionStorage.removeItem('mcp_oauth_return')
         await router.push(mcpOAuthReturn)
       } else {
-        await router.push(userStore.getUserLandingPath())
+        const quoteDesk =
+          router.currentRoute.value.query.app === 'quote-desk' ||
+          isQuoteDeskWindow(quoteDeskStart)
+        const target = quoteDesk
+          ? quoteDeskStart
+          : userStore.getUserLandingPath()
+        await router.push(target)
       }
     } catch (navigationError) {
       // Navigation failed (e.g., route doesn't exist), clear loading

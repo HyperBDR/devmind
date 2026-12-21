@@ -3,7 +3,7 @@
     :is="inline ? 'div' : 'header'"
     :class="inline
       ? 'devmind-inline-header'
-      : 'bg-white shadow-sm border-b border-gray-200 flex-shrink-0 z-30'"
+      : 'quote-titlebar bg-white shadow-sm border-b border-gray-200 flex-shrink-0 z-30'"
   >
     <div :class="inline ? 'devmind-inline-header-inner' : 'px-4 sm:px-6 lg:px-8'">
       <div :class="inline
@@ -41,7 +41,7 @@
           ? 'devmind-inline-header-controls flex items-center space-x-4'
           : 'flex items-center space-x-4'">
           <LanguageSwitcher />
-          <PlatformSwitcher />
+          <PlatformSwitcher v-if="!isQuoteDeskWindow(route.path)" />
           <div class="relative" ref="userMenuRef">
             <button
               @click="toggleUserMenu"
@@ -242,6 +242,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { useUserStore } from '@/store/user'
 import LanguageSwitcher from '@/components/ui/LanguageSwitcher.vue'
+import { isQuoteDeskWindow } from '@/utils/quoteDeskApp'
 import PlatformSwitcher from '@/components/layout/PlatformSwitcher.vue'
 import { appVersion } from '@/config/version'
 

@@ -1,3 +1,4 @@
+import { isQuoteDeskWindow } from '@/utils/quoteDeskApp'
 import { createRouter, createWebHistory } from 'vue-router'
 import { useUserStore } from '@/store/user'
 import { adminRoutes } from '@/admin/routes'
@@ -475,10 +476,13 @@ router.beforeEach(async (to, from, next) => {
   const userStore = useUserStore()
 
   if (to.meta.requiresAuth) {
+    const login = isQuoteDeskWindow(to.path)
+      ? { path: '/login', query: { app: 'quote-desk' } }
+      : '/login'
     const hasToken = !!localStorage.getItem('access_token')
 
     if (!hasToken) {
-      next('/login')
+      next(login)
       return
     }
 
@@ -493,11 +497,11 @@ router.beforeEach(async (to, from, next) => {
             })
             return
           }
-          next('/login')
+          next(login)
           return
         }
       } catch {
-        next('/login')
+        next(login)
         return
       }
     }

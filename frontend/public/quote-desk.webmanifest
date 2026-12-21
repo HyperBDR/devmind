@@ -1,0 +1,23 @@
+{
+  "id": "/quotation/",
+  "name": "Quote Desk",
+  "short_name": "Quote Desk",
+  "start_url": "/quotation/dashboard?source=pwa",
+  "scope": "/quotation/",
+  "display_override": ["window-controls-overlay"],
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "icons": [
+    {
+      "src": "/quote-desk-192.png?v=5",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/quote-desk-512.png?v=5",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

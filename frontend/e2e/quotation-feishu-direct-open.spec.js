@@ -1,102 +1,66 @@
-import { test, expect } from '@playwright/test'
-
-async function login(page) {
-  await page.goto('/login')
-  await page.getByLabel('Username').fill(process.env.TEST_USERNAME || 'admin')
-  await page
-    .getByLabel('Password *')
-    .fill(process.env.TEST_PASSWORD || 'adminpassword')
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page).not.toHaveURL(/\/login/, { timeout: 10000 })
-}
+import { expect, test } from '@playwright/test'
+import { importedQuote, setupImportedList } from './quotation-import-fixture'
 
 test('imported Feishu file opens the trusted Feishu page directly', async ({
   page,
-  context,
+  context
 }) => {
-  await login(page)
-  let accessRecorded = false
-  let proxyContentRequested = false
-
-  await context.route('https://tenant.feishu.cn/**', async (route) => {
-    await route.fulfill({
+  const quote = importedQuote('pdf')
+  await setupImportedList(page, [quote])
+  const url = 'https://tenant.feishu.cn/file/imported_token'
+  await context.route('https://tenant.feishu.cn/**', (route) =>
+    route.fulfill({
       contentType: 'text/html',
-      body: '<h1>Feishu permission page</h1>',
+      body: '<h1>Feishu permission page</h1>'
     })
+  )
+  const audits = []
+  const proxyRequests = []
+  context.on('request', (request) => {
+    if (request.url().includes('/content')) proxyRequests.push(request.url())
   })
-  await page.route('**/api/v1/quotation/feishu/sync-folder', async (route) => {
-    await route.fulfill({
-      json: {
-        created_count: 0,
-        skipped_count: 1,
-        errors: [],
-        folders: [],
-        file_locations: [],
-      },
-    })
-  })
-  await page.route('**/api/v1/quotation/documents?source=feishu', async (route) => {
-    await route.fulfill({
-      json: [
-        {
-          id: 'imported-document-id',
-          quotation_id: null,
-          doc_type: 'pdf',
-          file_name: 'Imported quotation.pdf',
-          mime_type: 'application/pdf',
-          size_bytes: 2048,
-          source: 'feishu',
-          feishu_file_token: null,
-          feishu_url: 'https://tenant.feishu.cn/file/imported_token',
-          feishu_folder_path: [
-            { token: 'archive-root', name: 'Quotation archive' },
-          ],
-          remote_access_available: true,
-          created_by_email: 'admin@example.com',
-          created_at: '2026-07-21T01:00:00Z',
-        },
-      ],
-    })
-  })
+  const id = quote.latest_pdf_document_id
   await page.route(
-    '**/api/v1/quotation/feishu/documents/imported-document-id/access',
-    async (route) => {
-      accessRecorded = true
-      await route.fulfill({
+    `**/api/v1/quotation/feishu/documents/${id}/access`,
+    (route) => {
+      audits.push(route.request().headers()['x-quotation-audit-source'])
+      return route.fulfill({
         json: {
           exists: true,
-          document_id: 'imported-document-id',
+          document_id: id,
           direct_access_allowed: true,
-          url: 'https://tenant.feishu.cn/file/imported_token',
-        },
+          url
+        }
       })
-    },
+    }
   )
-  page.on('request', (request) => {
-    if (request.url().includes('/content')) proxyContentRequested = true
-  })
 
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.goto('/quotation/list')
-  await expect(page.getByText('Imported quotation.pdf')).toBeVisible()
-  const openButton = page.getByTitle('Open in Feishu')
-  await expect(openButton).toBeVisible()
-  await openButton.scrollIntoViewIfNeeded()
-  await page.screenshot({ path: '/tmp/devmind-feishu-direct-open-button.png' })
-
+  const row = page.locator('[data-quotation-row]').filter({
+    hasText: quote.quote_no
+  })
+  const open = row.getByTitle('Open Feishu PDF')
+  await expect(open).toBeVisible()
   const popupPromise = page.waitForEvent('popup')
-  await openButton.click()
+  await open.click()
   const popup = await popupPromise
-  await expect(popup).toHaveURL(
-    'https://tenant.feishu.cn/file/imported_token',
-  )
-  await expect(popup.getByRole('heading', { name: 'Feishu permission page' })).toBeVisible()
-  await expect.poll(() => accessRecorded).toBe(true)
-  expect(proxyContentRequested).toBe(false)
-
-  const pageOverflow = await page.evaluate(
-    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
-  )
-  expect(pageOverflow).toBe(false)
+  await expect(popup).toHaveURL(url)
+  await expect(
+    popup.getByRole('heading', {
+      name: 'Feishu permission page'
+    })
+  ).toBeVisible()
+  expect(await popup.evaluate(() => window.opener === null)).toBe(true)
+  expect(audits.filter((source) => source === 'user')).toHaveLength(1)
+  expect(proxyRequests).toEqual([])
+  await expect(page).toHaveURL(/\/quotation\/list$/)
+  expect(
+    await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth <=
+        document.documentElement.clientWidth
+    )
+  ).toBe(true)
   await popup.close()
 })

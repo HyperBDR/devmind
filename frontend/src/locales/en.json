@@ -1,4 +1,12 @@
 {
+  "quoteUpdate": {
+    "title": "Update available",
+    "hint": "Save any open quotes before updating. The page will reload.",
+    "editor": "Save your work and leave the editor before updating.",
+    "later": "Remind in 30 min",
+    "now": "Update now",
+    "error": "Unable to check for updates. Please try again later."
+  },
   "common": {
     "appName": "DevMind",
     "loading": "Loading...",
