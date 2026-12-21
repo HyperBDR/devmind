@@ -146,6 +146,7 @@
       "lineItemCount": "{count} line items",
       "separator": "•",
       "pdfExportTimeout": "PDF export took too long. Try again or select fewer attachments.",
+      "pdfPreviewLoading": "Loading quotation PDF…",
       "pdfExportUnavailable": "The PDF export service is temporarily unavailable. Try again later.",
       "feishuArchiveCompleted": "Archived in Feishu",
       "feishuArchiveNotArchived": "Not archived in Feishu",

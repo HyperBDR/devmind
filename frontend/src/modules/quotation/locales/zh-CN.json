@@ -146,6 +146,7 @@
       "lineItemCount": "{count} 个报价明细行",
       "separator": "•",
       "pdfExportTimeout": "PDF 导出等待超时，请重试或减少附件数量。",
+      "pdfPreviewLoading": "正在加载报价 PDF…",
       "pdfExportUnavailable": "PDF 导出服务暂不可用，请稍后重试。",
       "feishuArchiveCompleted": "已归档到飞书",
       "feishuArchiveNotArchived": "未归档到飞书",
