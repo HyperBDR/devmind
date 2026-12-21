@@ -14,7 +14,26 @@ const proxyTarget =
   'http://localhost:8000'
 
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [
+    vue(),
+    {
+      name: 'quote-desk-release',
+      apply: 'build',
+      generateBundle(_, bundle) {
+        const entry = Object.values(bundle).find(
+          (file) => file.type === 'chunk' && file.isEntry
+        )
+        this.emitFile({
+          type: 'asset',
+          fileName: 'quote-desk-release.json',
+          source: JSON.stringify({
+            version: appVersion,
+            entry: '/' + entry.fileName
+          })
+        })
+      }
+    }
+  ],
   resolve: {
     alias: {
       '@': resolve(__dirname, 'src')
@@ -31,9 +50,7 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (
-            /node_modules\/(vue|vue-router|pinia|vue-i18n)\//.test(id)
-          ) {
+          if (/node_modules\/(vue|vue-router|pinia|vue-i18n)\//.test(id)) {
             return 'vue-vendor'
           }
           if (id.includes('/src/components/ui/')) {

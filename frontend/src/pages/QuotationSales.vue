@@ -1,5 +1,6 @@
 <template>
   <AppLayout
+    class="quote-window"
     :content-scrollable="false"
     :full-bleed="true"
   >

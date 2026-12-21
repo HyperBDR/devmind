@@ -35,7 +35,8 @@ test('Quote Desk and AGIOne use the same native controls and menu logic', () => 
   assert.match(quotation, /<AppLayout\b/)
   assert.match(layout, /<AppHeader\b/)
   assert.equal((header.match(/<LanguageSwitcher\s*\/>/g) || []).length, 1)
-  assert.equal((header.match(/<PlatformSwitcher\s*\/>/g) || []).length, 1)
+  assert.equal((header.match(/<PlatformSwitcher\b/g) || []).length, 1)
+  assert.match(header, /<PlatformSwitcher v-if="!isQuoteDeskWindow\(route.path\)"/)
   assert.equal((header.match(/const toggleUserMenu =/g) || []).length, 1)
   assert.equal((header.match(/const handleLogout =/g) || []).length, 1)
   assert.match(

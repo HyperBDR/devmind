@@ -1,5 +1,9 @@
 <template>
-  <AppLayout :content-scrollable="false" :full-bleed="true">
+  <AppLayout
+    class="quote-window"
+    :content-scrollable="false"
+    :full-bleed="true"
+  >
     <section class="quotation-devmind-shell">
       <QuotationApp />
     </section>
