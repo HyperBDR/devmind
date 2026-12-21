@@ -43,6 +43,29 @@ class ItemType(models.TextChoices):
     OTHER = "Other", "Other"
 
 
+class HiddenQuoteDescription(models.Model):
+    """A private choice to hide one quotation suggestion."""
+
+    class Category(models.TextChoices):
+        SOFTWARE = "Software", "Software"
+        OTHERS = "Others", "Others"
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+    )
+    category = models.CharField(max_length=8, choices=Category.choices)
+    description = models.TextField()
+    description_digest = models.CharField(max_length=64)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "category", "description_digest"],
+                name="quotation_hidden_desc_user_category_digest",
+            ),
+        ]
+
+
 class DocumentType(models.TextChoices):
     EXCEL = "excel", "excel"
     PDF = "pdf", "pdf"

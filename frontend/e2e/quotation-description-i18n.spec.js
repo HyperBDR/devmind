@@ -28,7 +28,7 @@ const quotePath = '/api/v1/quotation/quotations'
 const descriptionField = 'line-item-description-input'
 
 async function setup(page, initialLanguage) {
-  const state = { catalogWrites: [], quoteWrites: [] }
+  const state = { catalogWrites: [], quoteWrites: [], hidden: [], rejectHide: false }
   let catalog = {
     version: 'description-fixture',
     initialized: true,
@@ -79,12 +79,23 @@ async function setup(page, initialLanguage) {
       }
       return route.fulfill({ json: { items: [quote], total: 1 } })
     }
+    if (path === quotePath + '/hidden-descriptions') {
+      if (request.method() !== 'POST') return route.fulfill({ json: state.hidden })
+      if (state.rejectHide) return route.fulfill({ status: 500 })
+      state.hidden.push(request.postDataJSON())
+      return route.fulfill({ status: 204 })
+    }
     if (path === quotePath + '/form-context') {
       return route.fulfill({ json: {
         items: [],
         quote_numbers: [quote.quote_no],
         line_item_history: [{
           type: 'Software',
+          description: '技术支持。 VM Quantity: 1 - 25. Cost: 2,300.50.',
+          list_price: 2300.5,
+          currency: 'USD',
+        }, {
+          type: 'Other',
           description: '技术支持。 VM Quantity: 1 - 25. Cost: 2,300.50.',
           list_price: 2300.5,
           currency: 'USD',
@@ -229,4 +240,73 @@ test('quote draft, editing, and copying preserve business descriptions and custo
     await expect(description.nth(1)).toHaveValue(quote.items[1].description)
   }
   expect(state.quoteWrites).toEqual([])
+})
+
+test('description × hides only the selected category without editing a quote', async ({ page }, testInfo) => {
+  const state = await setup(page, 'en')
+  await page.goto('/quotation/create')
+  const description = page.getByTestId(descriptionField).first()
+  const dropdown = page.getByTestId(descriptionField + '-history')
+  const hide = dropdown.getByRole('button', { name: /^Remove 技术支持/ })
+  await description.click()
+  await expect(hide).toBeVisible()
+  const row = dropdown.locator('li').filter({
+    has: page.getByRole('button', { name: /^Remove 技术支持/ }),
+  })
+  const choice = row.locator('.qmp-dropdown-option')
+  const idleBackground = await row.evaluate((el) => getComputedStyle(el).backgroundColor)
+  await choice.hover()
+  await expect(row).not.toHaveCSS('background-color', idleBackground)
+  await expect(choice).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await hide.hover()
+  await expect(row).not.toHaveCSS('background-color', idleBackground)
+  await choice.hover()
+  await capture(page, testInfo, 'description-remove-icon')
+
+  page.once('dialog', (d) => d.dismiss())
+  await hide.press('Enter')
+  await expect(hide).toBeVisible()
+  expect(state.hidden).toEqual([])
+  await expect(description).toHaveValue('')
+
+  state.rejectHide = true
+  page.on('dialog', async function handle(d) {
+    if (d.type() === 'confirm') await d.accept()
+    else {
+      expect(d.message()).toContain('Please try again')
+      await d.accept()
+      page.off('dialog', handle)
+    }
+  })
+  await hide.click()
+  await expect(hide).toBeEnabled()
+  expect(state.hidden).toEqual([])
+  await expect(description).toHaveValue('')
+
+  state.rejectHide = false
+  page.once('dialog', (d) => d.accept())
+  await hide.click()
+  await expect(hide).toHaveCount(0)
+  await expect(description).toHaveValue('')
+  expect(state.hidden[0].category).toBe('Software')
+
+  await page.reload()
+  await description.click()
+  await expect(hide).toHaveCount(0)
+  await page.goto('/quotation/list')
+  await page.getByRole('row').filter({ hasText: quote.quote_no })
+    .getByTitle('Edit quote', { exact: true }).click()
+  await expect(description).toHaveValue(quote.items[0].description)
+  await selectLanguage(page, 'zh-CN')
+  const otherDescription = page.getByTestId(descriptionField).nth(1)
+  await otherDescription.click()
+  const otherRemove = dropdown.getByRole('button', { name: /^从我的候选列表移除 技术支持/ })
+  await expect(otherRemove).toBeVisible()
+  page.once('dialog', (d) => d.accept())
+  await otherRemove.click()
+  await expect(otherRemove).toHaveCount(0)
+  await expect(otherDescription).toHaveValue(quote.items[1].description)
+  expect(state.hidden[1].category).toBe('Others')
+  expect(state.quoteWrites).toEqual([])
+  expect(state.catalogWrites).toEqual([])
 })

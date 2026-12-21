@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { validEnteredDecimal } from "../utils/enteredDecimals"
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { getHiddenQuoteDescriptions, hideQuoteDescription } from '../api/quotations'
 import {
   Briefcase,
   DollarSign,
@@ -37,6 +38,7 @@ import FormSelect from './FormSelect.vue'
 import {
   buildDescriptionHistoryOptions,
   catalogPriceForCurrency,
+  descriptionHistoryKey,
   stripDescriptionVmSuffix,
   type LineItemDescriptionHistory,
 } from '../utils/descriptionCatalog'
@@ -1137,6 +1139,46 @@ function handleRowChange(id: string, updatedFields: Partial<QuotationLineItem>) 
   })
 }
 
+const hiddenDescriptions = ref({
+  Software: new Set<string>(),
+  Others: new Set<string>(),
+})
+const removingDescription = ref(false)
+
+function descriptionCategory(itemType: ItemType) {
+  return itemType === 'Software' ? 'Software' : 'Others'
+}
+
+onMounted(async () => {
+  try {
+    for (const entry of await getHiddenQuoteDescriptions()) {
+      hiddenDescriptions.value[entry.category].add(entry.description)
+    }
+  } catch {
+    // Existing form actions still work when preferences cannot be loaded.
+  }
+})
+
+async function removeDescriptionOption(itemType: ItemType, option: NormalizedHistoryOption) {
+  if (removingDescription.value) return
+  const confirmed = window.confirm(
+    t('quotation.descriptionRemoval.confirm', { description: option.value }),
+  )
+  if (!confirmed) return
+
+  const category = descriptionCategory(itemType)
+  const description = descriptionHistoryKey(option.value)
+  removingDescription.value = true
+  try {
+    await hideQuoteDescription({ category, description })
+    hiddenDescriptions.value[category].add(description)
+  } catch {
+    window.alert(t('quotation.descriptionRemoval.failed'))
+  } finally {
+    removingDescription.value = false
+  }
+}
+
 function descriptionOptionsFor(itemType: QuotationLineItem['type']) {
   return buildDescriptionHistoryOptions(
     itemType,
@@ -1145,6 +1187,7 @@ function descriptionOptionsFor(itemType: QuotationLineItem['type']) {
     historySourceQuotations.value,
     currency.value,
     props.lineItemHistory,
+    hiddenDescriptions.value[descriptionCategory(itemType)],
   )
 }
 
@@ -2160,7 +2203,10 @@ const itemErrorEntries = computed(() =>
                     <HistoryTextInput
                       multiline
                       :rows="2"
+                      removable
+                      :removing="removingDescription"
                       test-id="line-item-description-input"
+                      @remove-option="(option) => removeDescriptionOption(item.type, option)"
                       :placeholder="t('quotation.pages.create.lineItemDescriptionPlaceholder')"
                       :model-value="item.description || ''"
                       :options="descriptionOptionsFor(item.type)"

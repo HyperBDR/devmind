@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { X } from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import DropdownOption from './DropdownOption.vue'
@@ -41,6 +42,8 @@ const props = withDefaults(
     testId?: string
     hasMore?: boolean
     loadingMore?: boolean
+    removable?: boolean
+    removing?: boolean
   }>(),
   {
     type: 'text',
@@ -58,6 +61,7 @@ const emit = defineEmits<{
   'update:modelValue': [value: string]
   change: [value: string]
   selectOption: [option: NormalizedHistoryOption]
+  removeOption: [option: NormalizedHistoryOption]
   loadMore: []
 }>()
 
@@ -97,7 +101,9 @@ const filteredOptions = computed(() => {
   })
 })
 
-const showDropdown = computed(() => open.value && filteredOptions.value.length > 0)
+const showDropdown = computed(() =>
+  open.value && (filteredOptions.value.length > 0 || (props.removable && props.hasMore)),
+)
 const resolvedInputClassName = computed(
   () => props.inputClassName || getFormComboboxClass(Boolean(props.error)),
 )
@@ -181,14 +187,49 @@ function handleDropdownScroll(event: Event) {
       :class-name="panelClassName || 'qmp-dropdown-panel--history'"
       @scroll.passive="handleDropdownScroll"
     >
-      <li v-for="option in filteredOptions" :key="option.key">
+      <li
+        v-for="option in filteredOptions"
+        :key="option.key"
+        :class="{
+          'qmp-history-option-row': removable,
+          'qmp-history-option-row--selected': removable && option.value === currentValue.trim(),
+        }"
+      >
         <DropdownOption
+          :class="removable ? 'min-w-0 flex-1' : undefined"
           :selected="option.value === currentValue.trim()"
           :subtitle="option.label"
           @click="selectOption(option)"
         >
           {{ option.value }}
         </DropdownOption>
+        <button
+          v-if="removable"
+          type="button"
+          :disabled="removing"
+          :aria-label="t('quotation.descriptionRemoval.remove', { description: option.value })"
+          :title="t('quotation.descriptionRemoval.tooltip')"
+          class="mr-2 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded
+            text-dm-text-tertiary hover:bg-red-50 hover:text-red-700
+            focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-700"
+          @mousedown.prevent
+          @click.stop="emit('removeOption', option)"
+        >
+          <X class="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      </li>
+      <li v-if="removable && hasMore">
+        <button
+          type="button"
+          :disabled="loadingMore"
+          class="w-full px-3 py-2 text-sm text-dm-text-tertiary hover:bg-dm-primary-bg"
+          @mousedown.prevent
+          @click="emit('loadMore')"
+        >
+          {{ t(loadingMore
+            ? 'quotation.descriptionRemoval.loadingMore'
+            : 'quotation.descriptionRemoval.loadMore') }}
+        </button>
       </li>
     </DropdownPanel>
 

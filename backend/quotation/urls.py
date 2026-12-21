@@ -21,6 +21,9 @@ from quotation.views.dashboard import (
     DashboardRecentView,
     DashboardSummaryView,
 )
+from quotation.views.description_preferences import (
+    HiddenQuoteDescriptionView,
+)
 from quotation.views.documents import (
     DocumentDetailView,
     DocumentDownloadView,
@@ -134,6 +137,10 @@ urlpatterns = [
     ),
     path("quotations", QuotationListCreateView.as_view()),
     path("quotations/form-context", QuotationFormContextView.as_view()),
+    path(
+        "quotations/hidden-descriptions",
+        HiddenQuoteDescriptionView.as_view(),
+    ),
     path(
         "quotations/<str:quotation_id>/copy",
         QuotationDetailView.as_view(),

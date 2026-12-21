@@ -236,6 +236,25 @@ select option {
   color: var(--dm-primary);
 }
 
+.qmp-history-option-row {
+  display: flex;
+  align-items: center;
+  transition: background-color 0.15s;
+}
+
+.qmp-history-option-row:hover {
+  background-color: #f5f5f5;
+}
+
+.qmp-history-option-row--selected,
+.qmp-history-option-row--selected:hover {
+  background-color: var(--dm-primary-bg);
+}
+
+.qmp-history-option-row > .qmp-dropdown-option {
+  background-color: transparent;
+}
+
 .qmp-dropdown-option--selected .qmp-dropdown-option-subtitle {
   color: rgba(37, 99, 235, 0.65);
 }

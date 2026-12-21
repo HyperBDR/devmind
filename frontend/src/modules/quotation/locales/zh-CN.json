@@ -1,5 +1,13 @@
 {
   "quotation": {
+    "descriptionRemoval": {
+      "loadMore": "加载更多候选",
+      "loadingMore": "正在加载候选…",
+      "remove": "从我的候选列表移除 {description}",
+      "tooltip": "从我的候选列表移除",
+      "confirm": "从我的候选列表移除「{description}」？不会影响已有报价和共享目录。",
+      "failed": "未能移除该候选，请重试。"
+    },
     "publicAttachmentPicker": {
       "description": "选择需要一起下载的公共附件",
       "quotationPdf": "报价单 PDF",

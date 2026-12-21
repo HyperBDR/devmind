@@ -124,3 +124,27 @@ test('a local v1 draft round trips descriptions and customer names without reint
     })
   }
 })
+
+test('hidden descriptions are filtered across sources without changing remaining options', () => {
+  const products = [
+    { id: 'hide', name: 'Hidden', description: 'Description: QA temporary', listPrice: 10 },
+    { id: 'keep', name: 'Keep', description: 'Keep VM Quantity: 1 - 25. Cost: 25.', listPrice: 25 },
+  ]
+  const services = [
+    { id: 'service', name: 'qa temporary', listPrice: 30 },
+  ]
+  const quotes = [
+    { currency: 'USD', items: [{ type: 'Software', description: 'QA Temporary', listPrice: 32 }] },
+  ]
+  const history = [
+    { type: 'Software', currency: 'USD', description: '  QA temporary  ', listPrice: 35 },
+  ]
+  const hidden = new Set([descriptionCatalog.descriptionHistoryKey(' QA Temporary ')])
+  const before = buildDescriptionHistoryOptions('Software', products, services, quotes, 'USD', history)
+  const after = buildDescriptionHistoryOptions('Software', products, services, quotes, 'USD', history, hidden)
+  assert.deepEqual(after, before.filter(({ meta }) => meta.itemId === 'keep'))
+  assert.equal(after[0].meta.listPrice, 25)
+  assert.equal(stripDescriptionVmSuffix(after[0].value), 'Keep')
+  assert.equal(buildDescriptionHistoryOptions('Other', products, services, quotes)[0].value, 'qa temporary')
+  assert.equal(quotes[0].items[0].description, 'QA Temporary')
+})
