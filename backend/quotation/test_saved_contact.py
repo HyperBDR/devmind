@@ -108,7 +108,7 @@ class SavedQuotationContactTests(TestCase):
         self.assertEqual(
             result.data["issuer_contact_email"], self.editor.email,
         )
-        self.assertEqual(result.data["issuer_contact_title"], "")
+        self.assertEqual(result.data["issuer_contact_title"], "Creator Title")
         self.assertEqual(result.data["issuer_signature"], "")
         self.assertEqual(result.data["created_by_email"], self.author.email)
         self.assertEqual(result.data["email"], "customer@example.com")
@@ -116,6 +116,9 @@ class SavedQuotationContactTests(TestCase):
         self.assertEqual(quotation.versions.get(version_no=1).snapshot_json,
                          first)
         latest = quotation.versions.get(version_no=2)
+        self.assertEqual(latest.snapshot_json["issuer_contact_title"],
+                         "Creator Title")
+        self.assertEqual(latest.snapshot_json["issuer_signature"], "")
         self.assertEqual(latest.operator_email, self.editor.email)
         self.assertEqual(latest.snapshot_json["issuer_contact_email"],
                          self.editor.email)
@@ -123,10 +126,71 @@ class SavedQuotationContactTests(TestCase):
         self.assertEqual(retry.status_code, 200, retry.data)
         self.assertEqual(quotation.versions.count(), 2)
         self.api.force_authenticate(self.author)
-        self.assertEqual(self.api.get(url).status_code, 200)
+        detail = self.api.get(url)
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.data["quote_no"], "CONTACT-QA_R1")
+        self.assertEqual(detail.data["issuer_contact_title"], "Creator Title")
+        self.assertEqual(detail.data["issuer_signature"], "")
         self.assertIn(quotation.pk, [
             row["id"] for row in self.api.get(self.url).data["items"]
         ])
+
+    def test_editor_can_set_a_different_title_and_then_clear_it(self):
+        quotation, url = self.create_draft()
+        self.grant(quotation, self.editor)
+        self.api.force_authenticate(self.editor)
+        for title in ("Sales Director", ""):
+            result = self.api.put(url, {
+                "issuer_contact_title": title,
+            }, format="json")
+            self.assertEqual(result.status_code, 200, result.data)
+            self.assertEqual(result.data["issuer_contact_title"], title)
+            self.assertEqual(result.data["issuer_signature"], "")
+
+    def test_omitted_details_stay_with_the_same_account_only(self):
+        quotation, url = self.create_draft()
+        self.grant(quotation, self.editor)
+        for user, title, signature in (
+            (self.author, "Creator Title", SIGNATURE),
+            (self.editor, "", ""),
+        ):
+            self.api.force_authenticate(user)
+            result = self.api.put(url, {
+                "project_name": user.username,
+            }, format="json")
+            self.assertEqual(result.status_code, 200, result.data)
+            self.assertEqual(result.data["issuer_contact_title"], title)
+            self.assertEqual(result.data["issuer_signature"], signature)
+
+    def test_matching_email_does_not_override_a_different_seller_id(self):
+        quotation, url = self.create_draft()
+        self.grant(quotation, self.editor)
+        self.editor.email = self.author.email
+        self.editor.save(update_fields=["email"])
+        self.api.force_authenticate(self.editor)
+        result = self.api.put(url, {
+            "project_name": "Updated project",
+            "issuer_signature": SIGNATURE,
+        }, format="json")
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertEqual(result.data["issuer_signature"], "")
+
+    def test_editor_can_sign_with_their_own_signature(self):
+        quotation, url = self.create_draft()
+        self.grant(quotation, self.editor)
+        self.api.force_authenticate(self.editor)
+        signature = (
+            "data:image/png;base64,"
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4"
+            "nGNkYPjPwMDAxAAGAAsfAQMU4wsAAAAAAElFTkSuQmCC"
+        )
+        result = self.api.put(url, {
+            "issuer_contact_title": "Creator Title",
+            "issuer_signature": signature,
+        }, format="json")
+        self.assertEqual(result.status_code, 200, result.data)
+        self.assertEqual(result.data["issuer_contact_title"], "Creator Title")
+        self.assertEqual(result.data["issuer_signature"], signature)
 
     def test_first_generation_by_granted_user_binds_their_contact(self):
         quotation, url = self.create_draft()

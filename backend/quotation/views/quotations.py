@@ -331,7 +331,7 @@ class QuotationListCreateView(APIView):
                     status=status.HTTP_409_CONFLICT,
                 )
             data.update(quotation_seller_details(
-                copy_source, data, contact["issuer_contact_email"],
+                copy_source, data, request.user,
             ))
         data["created_by_email"] = contact["issuer_contact_email"]
         data["issuer_contact_user_id"] = request.user.pk
