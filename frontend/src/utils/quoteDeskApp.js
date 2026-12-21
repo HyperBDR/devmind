@@ -1,33 +1,26 @@
 import { ref } from 'vue'
-import { useMediaQuery } from '@vueuse/core'
 
 export const quoteDeskStart = '/quotation/dashboard'
 
-// Chrome can move an existing tab into an app window without reloading.
-const appWindow = useMediaQuery(
+const installed = window.matchMedia(
   '(display-mode: standalone), (display-mode: minimal-ui), ' +
-    '(display-mode: fullscreen), (display-mode: window-controls-overlay)'
+    '(display-mode: window-controls-overlay)'
 )
+const fullscreen = window.matchMedia('(display-mode: fullscreen)')
+const appWindow = ref(installed.matches)
 
-const fullscreen = ref(Boolean(document.fullscreenElement))
-document.addEventListener('fullscreenchange', () => {
-  fullscreen.value = Boolean(document.fullscreenElement)
-})
-
-const launch = new URL(window.location.href)
-if (
-  launch.pathname === quoteDeskStart &&
-  launch.searchParams.get('source') === 'pwa'
-) {
-  sessionStorage.setItem('quoteDeskLaunch', '1')
+// Fullscreen can mask either window type. Keep the last known mode.
+function syncWindowMode() {
+  if (!fullscreen.matches) appWindow.value = installed.matches
 }
 
+// Chrome can move a tab into an app window without reloading.
+installed.addEventListener('change', syncWindowMode)
+fullscreen.addEventListener('change', syncWindowMode)
+
 export function isQuoteDeskWindow(path) {
-  if (!path.startsWith('/quotation/')) return false
   return (
-    appWindow.value ||
-    fullscreen.value ||
-    navigator.standalone === true ||
-    sessionStorage.getItem('quoteDeskLaunch') === '1'
+    path.startsWith('/quotation/') &&
+    (appWindow.value || navigator.standalone === true)
   )
 }

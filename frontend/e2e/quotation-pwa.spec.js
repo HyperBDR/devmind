@@ -51,7 +51,9 @@ async function mockSales(page) {
   })
 }
 
-test('switcher follows the app window without a reload', async ({ page }) => {
+test('browser keeps the switcher in fullscreen and on launch URLs', async ({
+  page
+}) => {
   await mockSales(page)
   await page.goto('/quotation/dashboard')
   const switcher = page.getByRole('button', { name: 'Operations Desk' })
@@ -72,19 +74,65 @@ test('switcher follows the app window without a reload', async ({ page }) => {
   })
   await page.mouse.click(500, 30)
   await page.evaluate(() => document.documentElement.requestFullscreen())
-  await expect(switcher).toHaveCount(0)
+  await expect(switcher).toBeVisible()
   await page.evaluate(() => document.exitFullscreen())
   await expect(switcher).toBeVisible()
   const manifest = await page.request.get('/quote-desk.webmanifest')
+  await page.evaluate(() => sessionStorage.setItem('quoteDeskLaunch', '1'))
   await page.goto((await manifest.json()).start_url)
-  await expect(page.getByRole('button', { name: 'S sales' })).toBeVisible()
-  await expect(switcher).toHaveCount(0)
+  await expect(switcher).toBeVisible()
+  await expect(page).toHaveTitle('DevMind')
   await page.goto('/quotation/list')
-  await expect(page.getByRole('button', { name: 'S sales' })).toBeVisible()
-  await expect(switcher).toHaveCount(0)
+  await expect(switcher).toBeVisible()
+  await switcher.click()
+  await expect(page.getByText('Workspace', { exact: true })).toBeVisible()
+})
+
+test('switcher tracks desktop app mode without reloading', async ({ page }) => {
+  await mockSales(page)
+  await page.addInitScript(() => {
+    const match = window.matchMedia.bind(window)
+    const queries = []
+    window.matchMedia = (query) => {
+      const result = match(query)
+      if (query.includes('display-mode:')) queries.push(result)
+      return result
+    }
+    window.setDisplay = (mode) => {
+      for (const result of queries) {
+        Object.defineProperty(result, 'matches', {
+          configurable: true,
+          value: result.media.includes('(display-mode: ' + mode + ')')
+        })
+      }
+      for (const result of queries) {
+        result.dispatchEvent(new Event('change'))
+      }
+    }
+  })
+  await page.goto('/quotation/dashboard')
+  const switcher = page.getByRole('button', { name: 'Operations Desk' })
+  await expect(switcher).toBeVisible()
+  for (const mode of ['fullscreen', 'browser']) {
+    await page.evaluate((value) => window.setDisplay(value), mode)
+    await expect(switcher).toBeVisible()
+  }
+  for (const mode of ['standalone', 'window-controls-overlay', 'fullscreen']) {
+    await page.evaluate((value) => window.setDisplay(value), mode)
+    await expect(switcher).toHaveCount(0)
+  }
+  await page.evaluate(() => window.setDisplay('browser'))
+  await expect(switcher).toBeVisible()
 })
 
 const launch = '/quotation/dashboard?source=pwa'
+async function launchStandalone(page) {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'standalone', { value: true })
+  })
+  await page.goto(launch)
+}
+
 const releaseUrl = '/quote-desk-release.json'
 const nextRelease = { entry: '/assets/js/index-next.js', version: '2.1.0' }
 
@@ -110,7 +158,7 @@ test('release check is scoped and the reminder waits 30 minutes', async ({
     page.getByRole('button', { name: 'Operations Desk' })
   ).toBeVisible()
   expect(checks).toHaveLength(0)
-  await page.goto(launch)
+  await launchStandalone(page)
   await expect.poll(() => checks.length).toBe(1)
   const notice = page.getByText('Update available')
   await expect(notice).toHaveCount(0)
@@ -142,7 +190,7 @@ test('resume, failed update, retry and reload', async ({ page }) => {
     route.fulfill({ status, json: nextRelease })
   )
   const first = page.waitForResponse((r) => r.url().endsWith(releaseUrl))
-  await page.goto(launch)
+  await launchStandalone(page)
   await first
   const now = page.getByText('Update now')
   await expect(now).toHaveCount(0)
@@ -167,7 +215,7 @@ test('an update cannot reload the quote editor', async ({ page }) => {
   await page.route('**' + releaseUrl, (route) =>
     route.fulfill({ json: nextRelease })
   )
-  await page.goto(launch)
+  await launchStandalone(page)
   const now = page.getByText('Update now')
   await expect(now).toBeEnabled()
   await page.getByRole('link', { name: 'New Quote' }).click()

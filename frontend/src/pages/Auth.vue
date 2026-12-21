@@ -86,7 +86,7 @@
 import { ref, reactive } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { quoteDeskStart } from '@/utils/quoteDeskApp'
+import { isQuoteDeskWindow, quoteDeskStart } from '@/utils/quoteDeskApp'
 import { useUserStore } from '@/store/user'
 import BaseInput from '@/components/ui/BaseInput.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
@@ -152,7 +152,7 @@ const handleLogin = async () => {
       } else {
         const quoteDesk =
           router.currentRoute.value.query.app === 'quote-desk' ||
-          sessionStorage.getItem('quoteDeskLaunch') === '1'
+          isQuoteDeskWindow(quoteDeskStart)
         const target = quoteDesk
           ? quoteDeskStart
           : userStore.getUserLandingPath()
