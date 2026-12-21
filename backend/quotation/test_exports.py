@@ -177,21 +177,37 @@ class QuotationExportApiTests(QuotationExportFixture):
         provider.return_value.delete.assert_not_called()
         provider.return_value.upload.assert_not_called()
 
-    def test_automatic_archive_and_official_pdf_requests_use_one_job(self):
+    @patch("quotation.tasks.render_quotation_export_task.apply_async")
+    def test_queued_archive_does_not_block_pdf_preview(self, enqueue):
         Quotation.objects.filter(pk=self.quotation.pk).update(status="generated")
-        job, _ = create_export_job(
+        archive, _ = create_export_job(
             quotation=self.quotation, formats=["pdf"], actor=self.user,
             quotation_version_no=1, archive_to_feishu=True, automatic_archive=True,
         )
         url = f"/api/v1/quotation/quotations/{self.quotation.id}/exports"
-        for preview in (True, False):
-            response = self.client.post(url, {
-                "formats": ["pdf"], "quotation_version": 1, "preview": preview,
-            }, format="json")
-            self.assertEqual(response.status_code, 202, response.data)
-            self.assertEqual(response.data["job_id"], job.id)
-        self.assertEqual(ExportJob.objects.filter(quotation=self.quotation).count(), 1)
+        payload = {"formats": ["pdf"], "quotation_version": 1, "preview": True}
+        enqueue.return_value.id = "preview-render"
+        with self.captureOnCommitCallbacks(execute=True):
+            first = self.client.post(url, payload, format="json")
+            again = self.client.post(url, payload, format="json")
+        self.assertEqual(first.status_code, 202, first.data)
+        self.assertEqual(again.status_code, 202, again.data)
+        self.assertEqual(first.data["job_id"], again.data["job_id"])
+        preview = ExportJob.objects.get(pk=first.data["job_id"])
+        self.assertNotEqual(preview.pk, archive.pk)
+        self.assertFalse(preview.archive_to_feishu)
+        self.assertFalse(preview.automatic_archive)
+        enqueue.assert_called_once_with(
+            args=[preview.pk], queue="quotation_render",
+        )
 
+        archive.assets.create(doc_type="pdf", file_name="official.pdf")
+        ready = self.client.post(url, payload, format="json")
+        self.assertEqual(ready.status_code, 202, ready.data)
+        self.assertEqual(ready.data["job_id"], archive.pk)
+        archive.refresh_from_db()
+        self.assertEqual(archive.status, ExportJobStatus.QUEUED)
+        self.assertEqual(self.quotation.versions.count(), 1)
 
     @patch("quotation.tasks.render_quotation_export_task.apply_async")
     def test_saved_pdf_preview_reuses_the_download_and_cannot_formalize_drafts(

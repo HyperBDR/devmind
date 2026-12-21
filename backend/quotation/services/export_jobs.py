@@ -232,7 +232,11 @@ def create_export_job(
             official = ExportJob.objects.filter(
                 quotation_version=version, template=template,
                 template_version=template.version, automatic_archive=True,
-            ).exclude(status=ExportJobStatus.RENDER_FAILED).first()
+            ).exclude(status=ExportJobStatus.RENDER_FAILED)
+            if preview:
+                # Preview must not wait for a separate archive queue to run.
+                official = official.filter(assets__doc_type=DocumentType.PDF)
+            official = official.first()
             if official and not export_worker_failed(official):
                 if official.status not in {
                     ExportJobStatus.COMPLETED, ExportJobStatus.UPLOAD_FAILED,

@@ -569,6 +569,7 @@ function setStatus(status: QuoteStatus) {
             :official-version="quote.status === 'Draft' || quote.status === 'Cancelled'
               ? undefined
               : quote.versionCurrent"
+            :wait-for-official-pdf="embedded"
           />
         </div>
       </div>

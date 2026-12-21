@@ -26,6 +26,7 @@ const props = withDefaults(
     scale?: 'normal' | 'compact'
     adaptiveSpacing?: boolean
     officialVersion?: number
+    waitForOfficialPdf?: boolean
     changedLineIds?: string[]
     changedHeaderKeys?: string[]
   }>(),
@@ -38,6 +39,9 @@ const props = withDefaults(
 
 const officialPdf = ref<Blob | null>(null)
 const officialPdfState = ref<'loading' | 'failed' | ''>('')
+const waitingForOfficialPdf = computed(
+  () => props.waitForOfficialPdf && officialPdfState.value === 'loading',
+)
 
 watch(
   () => [props.quote.id, props.officialVersion] as const,
@@ -227,18 +231,19 @@ const moneyTotalCellClass =
       class="mb-2 text-sm text-dm-text-secondary"
     >
       {{ officialPdfState === 'loading'
-        ? t('quotation.common.loading')
+        ? t(waitingForOfficialPdf ? 'quotation.common.pdfPreviewLoading' : 'quotation.common.loading')
         : t('quotation.common.pdfExportUnavailable') }}
     </p>
     <QuotationPdfPages
       v-if="officialPdf"
       :pdf="officialPdf"
+      :class="{ invisible: waitingForOfficialPdf }"
       @ready="officialPdfState = ''"
       @failed="officialPdf = null; officialPdfState = 'failed'"
     />
     <div
       ref="output"
-      v-show="!officialPdf"
+      v-show="!officialPdf && !waitingForOfficialPdf"
       class="mx-auto space-y-4"
       :style="{ width: previewFrameWidth, zoom: fitScale }"
       data-quotation-pages
