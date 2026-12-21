@@ -88,23 +88,30 @@ test('browser keeps the switcher in fullscreen and on launch URLs', async ({
   await expect(page.getByText('Workspace', { exact: true })).toBeVisible()
 })
 
-test('switcher tracks desktop app mode without reloading', async ({ page }) => {
+test('fullscreen reload preserves the current window mode', async ({
+  page
+}) => {
   await mockSales(page)
   await page.addInitScript(() => {
     const match = window.matchMedia.bind(window)
     const queries = []
+    const applyMode = (result, mode) => {
+      Object.defineProperty(result, 'matches', {
+        configurable: true,
+        value: result.media.includes('(display-mode: ' + mode + ')')
+      })
+    }
     window.matchMedia = (query) => {
       const result = match(query)
-      if (query.includes('display-mode:')) queries.push(result)
+      if (query.includes('display-mode:')) {
+        queries.push(result)
+        applyMode(result, sessionStorage.testDisplay || 'browser')
+      }
       return result
     }
     window.setDisplay = (mode) => {
-      for (const result of queries) {
-        Object.defineProperty(result, 'matches', {
-          configurable: true,
-          value: result.media.includes('(display-mode: ' + mode + ')')
-        })
-      }
+      sessionStorage.testDisplay = mode
+      for (const result of queries) applyMode(result, mode)
       for (const result of queries) {
         result.dispatchEvent(new Event('change'))
       }
@@ -121,8 +128,30 @@ test('switcher tracks desktop app mode without reloading', async ({ page }) => {
     await page.evaluate((value) => window.setDisplay(value), mode)
     await expect(switcher).toHaveCount(0)
   }
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'S sales' })).toBeVisible()
+  await expect(page).toHaveTitle('Quote Desk')
+  await expect(switcher).toHaveCount(0)
+  await page.goto('/quotation/list')
+  await expect(page).toHaveTitle('Quote Desk')
+  await expect(switcher).toHaveCount(0)
+
+  const tab = await page.context().newPage()
+  await mockSales(tab)
+  await tab.goto('/quotation/dashboard?source=pwa')
+  await expect(
+    tab.getByRole('button', { name: 'Operations Desk' })
+  ).toBeVisible()
+  await tab.close()
+  await page.reload()
+  await expect(page).toHaveTitle('Quote Desk')
+
   await page.evaluate(() => window.setDisplay('browser'))
   await expect(switcher).toBeVisible()
+  await page.evaluate(() => window.setDisplay('fullscreen'))
+  await page.reload()
+  await expect(switcher).toBeVisible()
+  await expect(page).toHaveTitle('DevMind')
 })
 
 const launch = '/quotation/dashboard?source=pwa'
