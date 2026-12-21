@@ -131,14 +131,14 @@ const pageSizeOptions = [10, 20, 50].map((value) => ({
 
 const columnConfig = {
   quoteNo: {
-    defaultWidth: 170,
+    defaultWidth: 280,
     minWidth: 130,
     maxWidth: 360,
     labelKey: 'quotation.pages.list.tableQuoteNo',
     align: 'left',
   },
   project: {
-    defaultWidth: 420,
+    defaultWidth: 310,
     minWidth: 180,
     maxWidth: 960,
     labelKey: 'quotation.pages.list.tableProjectName',
