@@ -18,12 +18,12 @@
   <!-- Sidebar -->
   <aside
     :class="[
-      'relative flex h-full flex-shrink-0 flex-col border-r transition-all duration-300 ease-in-out',
+      'flex h-full flex-shrink-0 flex-col border-r transition-all duration-300 ease-in-out',
       isQuotationPlatform
         ? 'quotation-sidebar border-slate-800'
         : 'border-gray-200 bg-white',
       !isMobile && collapsed ? 'w-16' : 'w-64',
-      isMobile ? 'fixed inset-y-0 left-0 z-50' : 'static',
+      isMobile ? 'fixed inset-y-0 left-0 z-50' : 'relative',
       isMobile && !showMobileMenu ? '-translate-x-full' : 'translate-x-0'
     ]"
   >
@@ -919,6 +919,7 @@
 </template>
 
 <script setup>
+import { useMediaQuery } from '@vueuse/core'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -937,7 +938,7 @@ defineProps({
   }
 })
 
-defineEmits(['close', 'toggle-collapse'])
+const emit = defineEmits(['close', 'toggle-collapse'])
 
 const { t } = useI18n()
 const route = useRoute()
@@ -1020,11 +1021,10 @@ const saveExpandedState = () => {
   )
 }
 
-const MOBILE_BREAKPOINT = 1024
+const isMobile = useMediaQuery('(width < 1024px)')
 
-const isMobile = computed(() => {
-  if (typeof window === 'undefined') return false
-  return window.innerWidth < MOBILE_BREAKPOINT
+watch(isMobile, (narrow) => {
+  if (!narrow) emit('close')
 })
 
 const isActive = (path) => {

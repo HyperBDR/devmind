@@ -222,3 +222,51 @@ test('an update cannot reload the quote editor', async ({ page }) => {
   await expect(now).toBeDisabled()
   await expect(page.getByText(/leave the editor/)).toBeVisible()
 })
+
+for (const standalone of [false, true]) {
+  const mode = standalone ? 'Quote Desk' : 'browser'
+  test(`${mode} restores the sidebar after desktop split view`, async ({
+    page
+  }) => {
+    await mockSales(page)
+    if (standalone) {
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, 'standalone', { value: true })
+      })
+    }
+    const resize = (width) => page.setViewportSize({ width, height: 800 })
+    const sidebar = page.locator('.quotation-sidebar')
+    const menu = page.locator('header button').first()
+    const toggle = sidebar.locator('.sidebar-toggle')
+    await resize(960)
+    await page.goto('/quotation/dashboard')
+    await expect(sidebar).toBeAttached()
+    await page.reload()
+    await expect(menu).toBeVisible()
+    await expect(sidebar).not.toBeInViewport()
+
+    await resize(1280)
+    await expect(sidebar).toBeInViewport({ ratio: 0.99 })
+    await expect(toggle).toBeVisible()
+    await toggle.click()
+    await expect(sidebar).toHaveCSS('width', '64px')
+
+    await resize(1023)
+    await expect(sidebar).not.toBeInViewport()
+    const content = page.locator('.quote-titlebar + main')
+    await expect(content).toHaveCSS('width', '1023px')
+    await menu.click()
+    await expect(sidebar).toBeInViewport({ ratio: 0.99 })
+
+    await resize(1024)
+    await expect(sidebar).toHaveCSS('width', '64px')
+    await expect(sidebar).toBeInViewport({ ratio: 0.99 })
+    await resize(960)
+    await expect(sidebar).not.toBeInViewport()
+    await resize(1280)
+    await toggle.click()
+    await expect(sidebar).toHaveCSS('width', '256px')
+    await sidebar.locator('a[href="/quotation/list"]').click()
+    await expect(page).toHaveURL(/\/quotation\/list$/)
+  })
+}
