@@ -293,7 +293,10 @@ class QuotationListCreateView(APIView):
                 "total_pages": total_pages,
                 "facets": {
                     "product_lines": product_lines,
-                    "salespeople": salespeople,
+                    "salespeople": list(dict.fromkeys(
+                        option["name"] for option in salespeople
+                    )),
+                    "salesperson_options": salespeople,
                     "currencies": currencies,
                 },
             }
@@ -331,6 +334,7 @@ class QuotationListCreateView(APIView):
                 copy_source, data, contact["issuer_contact_email"],
             ))
         data["created_by_email"] = contact["issuer_contact_email"]
+        data["issuer_contact_user_id"] = request.user.pk
         numbering_mode = data.pop("numbering_mode", "custom")
         draft_quote_no = data.pop("draft_quote_no", None)
         if draft_quote_no is None:

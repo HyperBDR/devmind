@@ -13,7 +13,6 @@ from django.db.models import (
     Value,
     When,
 )
-from django.db.models.functions import Lower, Replace, Trim
 
 from quotation.models import (
     DocumentAsset,
@@ -35,6 +34,12 @@ from quotation.services.archive_verification import (
 )
 
 
+from quotation.services.salesperson_identity import (
+    filter_salesperson,
+    salesperson_options,
+)
+
+
 SEARCH_FIELDS = (
     "quote_no",
     "draft_quote_no",
@@ -44,7 +49,6 @@ SEARCH_FIELDS = (
     "contact_person",
 )
 PRODUCT_LINE_FACET_LIMIT = 100
-SALESPERSON_FACET_LIMIT = 100
 
 
 def normalize_salesperson_name(value) -> str:
@@ -53,12 +57,8 @@ def normalize_salesperson_name(value) -> str:
 
 
 def filter_quotation_salesperson(queryset, name):
-    """Apply the same full-name comparison used by quotation ownership."""
-    return queryset.annotate(
-        salesperson_identity=Lower(
-            Trim(Replace("issuer_contact_name", Value("."), Value(" ")))
-        ),
-    ).filter(salesperson_identity=normalize_salesperson_name(name))
+    """Filter authorized quotations independently of ownership."""
+    return filter_salesperson(queryset, name)
 
 
 def quotation_currency_facets(
@@ -78,6 +78,10 @@ def filter_quotation_list(
     filters: dict,
 ) -> QuerySet[Quotation]:
     """Apply index-friendly quotation list filters."""
+    salesperson = filters.get("salesperson")
+    if salesperson:
+        queryset = filter_quotation_salesperson(queryset, salesperson)
+
     search = filters.get("search", "")
     if search:
         search_query = Q()
@@ -99,10 +103,6 @@ def filter_quotation_list(
                 product_line=product_line_name,
             )
         )
-
-    salesperson = filters.get("salesperson")
-    if salesperson:
-        queryset = filter_quotation_salesperson(queryset, salesperson)
 
     created_from = filters.get("created_from")
     if created_from:
@@ -143,19 +143,15 @@ def quotation_product_line_facets(
 def quotation_salesperson_facets(
     queryset: QuerySet[Quotation],
     filters: dict,
-) -> list[str]:
-    """Return salespeople from accessible rows matching other filters."""
+) -> list[dict[str, str]]:
+    """Return salesperson options from accessible rows and other filters."""
     facet_filters = {
         key: value
         for key, value in filters.items()
         if key != "salesperson"
     }
-    return list(
-        filter_quotation_list(queryset, facet_filters)
-        .exclude(issuer_contact_name="")
-        .values_list("issuer_contact_name", flat=True)
-        .order_by("issuer_contact_name")
-        .distinct()[:SALESPERSON_FACET_LIMIT]
+    return salesperson_options(
+        filter_quotation_list(queryset, facet_filters),
     )
 
 

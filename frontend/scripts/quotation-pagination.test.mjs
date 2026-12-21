@@ -83,9 +83,10 @@ test('list sends all search and source filter values to the server', () => {
 test('list maps business metadata and server product-line facets', () => {
   assert.match(quotationsApi, /quote_date: string/)
   assert.match(quotationsApi, /issuer_contact_name: string/)
-  assert.match(quotationsApi, /salesperson: api\.issuer_contact_name/)
+  assert.match(quotationsApi, /salesperson: formatSalespersonName\(api\.issuer_contact_name\)/)
   assert.match(quotationsApi, /quoteDate: api\.quote_date/)
   assert.match(quotationsApi, /facets\?\.product_lines/)
+  assert.match(quotationsApi, /facets\?\.salesperson_options/)
   assert.match(quotationsApi, /facets\?\.salespeople/)
   assert.match(quotationList, /props\.productLines\.map/)
   assert.match(quotationList, /selectedSalesperson/)
