@@ -113,18 +113,23 @@ def quotation_saver_contact(user) -> dict[str, str]:
     }
 
 
-def quotation_seller_details(quotation, proposed, saver_email) -> dict:
-    """Keep new seller details, but never reuse the previous seller's."""
+def quotation_seller_details(quotation, proposed, saver) -> dict:
+    """Allow matching job titles without carrying over another signature."""
     same_seller = (
-        quotation.issuer_contact_email.strip().casefold()
-        == saver_email.strip().casefold()
+        quotation.issuer_contact_user_id in (None, saver.pk)
+        and quotation.issuer_contact_email.strip().casefold()
+        == saver.email.strip().casefold()
     )
-    details = {}
-    for field in ("issuer_contact_title", "issuer_signature"):
-        previous = getattr(quotation, field)
-        value = proposed.get(field, previous)
-        details[field] = value if same_seller or value != previous else ""
-    return details
+    default_title = quotation.issuer_contact_title if same_seller else ""
+    signature = proposed.get("issuer_signature", quotation.issuer_signature)
+    if not same_seller and signature == quotation.issuer_signature:
+        signature = ""
+    return {
+        "issuer_contact_title": proposed.get(
+            "issuer_contact_title", default_title,
+        ),
+        "issuer_signature": signature,
+    }
 
 
 def _decimal_str(value: Any) -> str:
@@ -536,7 +541,7 @@ def formalize_quotation(
         contact = {}
         if saver is not None:
             contact = quotation_saver_contact(saver)
-            contact.update(quotation_seller_details(locked, {}, saver.email))
+            contact.update(quotation_seller_details(locked, {}, saver))
             locked.issuer_contact_user_id = saver.pk
             for field, value in contact.items():
                 setattr(locked, field, value)
@@ -598,7 +603,7 @@ def copy_quotation(
 ) -> Quotation:
     """Create an editable draft copy without historical artifacts."""
     contact = quotation_saver_contact(saver)
-    details = quotation_seller_details(quotation, {}, saver.email)
+    details = quotation_seller_details(quotation, {}, saver)
     copy_date = timezone.localdate()
     quote_no = get_next_auto_draft_quote_number(
         quotation.product_line,
@@ -750,7 +755,7 @@ def update_quotation(
         previous_draft_no = locked.draft_quote_no
         previous_numbering_mode = locked.numbering_mode
         seller_details = (
-            quotation_seller_details(locked, data, saver.email)
+            quotation_seller_details(locked, data, saver)
             if saver is not None
             else {}
         )
