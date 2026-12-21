@@ -61,6 +61,8 @@ export function stripDescriptionLabel(value: string): string {
   return stripped.trim() ? stripped : value
 }
 
+export { normalize as descriptionHistoryKey }
+
 function normalize(value: string): string {
   return value.trim().toLowerCase()
 }
@@ -92,6 +94,7 @@ export function buildDescriptionHistoryOptions(
   quotations: Array<Pick<Quotation, 'items' | 'createdAt' | 'currency'>>,
   currency: Quotation['currency'] = 'USD',
   lineItemHistory: LineItemDescriptionHistory[] = [],
+  hidden: ReadonlySet<string> = new Set(),
 ): DescriptionHistoryOption[] {
   const options: DescriptionHistoryOption[] = []
   const seen = new Set<string>()
@@ -103,7 +106,7 @@ export function buildDescriptionHistoryOptions(
   ) => {
     const trimmed = stripDescriptionLabel(text.trim())
     const key = normalize(trimmed)
-    if (!key || seen.has(key)) return
+    if (!key || seen.has(key) || hidden.has(key)) return
     seen.add(key)
     options.push({
       value: trimmed,

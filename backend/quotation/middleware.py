@@ -36,7 +36,9 @@ AUDIT_IGNORED_FIELDS = {
 def _classify(method: str, path: str):
     """Return audit semantics for a user-facing Quote Desk request."""
     relative = path.removeprefix(API_PREFIX).strip("/")
-    if relative.startswith("audit-events"):
+    if relative.startswith("audit-events") or relative == (
+        "quotations/hidden-descriptions"
+    ):
         return None
     quotation = re.fullmatch(r"quotations/([^/]+)", relative)
     if re.fullmatch(r"quotations/[^/]+/copy", relative):

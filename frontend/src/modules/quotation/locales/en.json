@@ -1,5 +1,13 @@
 {
   "quotation": {
+    "descriptionRemoval": {
+      "loadMore": "Load more suggestions",
+      "loadingMore": "Loading suggestions…",
+      "remove": "Remove {description} from my suggestions",
+      "tooltip": "Remove from my suggestions",
+      "confirm": "Remove “{description}” from your suggestions? Existing quotations and the shared catalog will not change.",
+      "failed": "Could not remove the suggestion. Please try again."
+    },
     "publicAttachmentPicker": {
       "description": "Select public attachments to include with the download",
       "quotationPdf": "Quotation PDF",

@@ -771,6 +771,22 @@ export async function copyQuotation(quoteId: string): Promise<Quotation> {
   return mapApiQuotation(copied);
 }
 
+export interface HiddenQuoteDescription {
+  category: 'Software' | 'Others'
+  description: string
+}
+
+export function getHiddenQuoteDescriptions(): Promise<HiddenQuoteDescription[]> {
+  return apiRequest('/quotations/hidden-descriptions')
+}
+
+export function hideQuoteDescription(preference: HiddenQuoteDescription): Promise<void> {
+  return apiRequest('/quotations/hidden-descriptions', {
+    method: 'POST',
+    body: JSON.stringify(preference),
+  })
+}
+
 export async function getQuotationFormContext(
   page = 1,
   pageSize = 20,
