@@ -4,7 +4,7 @@ from rest_framework import serializers, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from quotation.models import HiddenQuoteDescription
+from quotation.models import HiddenQuoteDescription, QuoteDescriptionPrice
 from quotation.permissions import HasQuotationPlatformAccess
 
 
@@ -43,3 +43,19 @@ class HiddenQuoteDescriptionView(APIView):
             defaults={"description": description},
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class QuoteDescriptionPriceView(APIView):
+    """Expose only the authenticated user's list-price preferences."""
+
+    permission_classes = [HasQuotationPlatformAccess]
+
+    def get(self, request):
+        prices = QuoteDescriptionPrice.objects.filter(user=request.user)
+        return Response(
+            list(prices.values(
+                "category", "currency", "candidate_key", "candidate_label",
+                "entered_price",
+            )),
+            headers={"Cache-Control": "private, no-store"},
+        )

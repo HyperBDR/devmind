@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { validEnteredDecimal } from "../utils/enteredDecimals"
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { getHiddenQuoteDescriptions, hideQuoteDescription } from '../api/quotations'
+import { getHiddenQuoteDescriptions, getDescriptionPrices, hideQuoteDescription } from '../api/quotations'
 import {
   Briefcase,
   DollarSign,
@@ -33,12 +33,16 @@ import QuotationPreview from './QuotationPreview.vue'
 import QuotationNotesPopover from './QuotationNotesPopover.vue'
 import SignaturePicker from './SignaturePicker.vue'
 import BaseDatePicker from '@/components/ui/BaseDatePicker.vue'
+import { isPositiveIntegerQuantity, quantityInputText } from '../utils/quotationQuantities'
 import HistoryTextInput, { type NormalizedHistoryOption } from './HistoryTextInput.vue'
 import FormSelect from './FormSelect.vue'
 import {
   buildDescriptionHistoryOptions,
   catalogPriceForCurrency,
   descriptionHistoryKey,
+  descriptionPriceKey,
+  personalDescriptionPrice,
+  type DescriptionPricePreference,
   stripDescriptionVmSuffix,
   type LineItemDescriptionHistory,
 } from '../utils/descriptionCatalog'
@@ -1042,7 +1046,13 @@ function catalogItemForLine(item: QuotationLineItem): Product | Service | undefi
     : props.services.find((service) => service.id === item.itemId)
 }
 
+function priceKeyForLine(item: QuotationLineItem) {
+  return item.priceCandidateKey || descriptionPriceKey(item.description || item.name, item.itemId)
+}
+
 function listPriceForCurrency(item: QuotationLineItem, nextCurrency: LineItemCurrency) {
+  const personal = personalDescriptionPrice(descriptionPrices.value, item.type, nextCurrency, priceKeyForLine(item))
+  if (personal !== undefined) return Number(personal)
   const catalogItem = catalogItemForLine(item)
   if (!catalogItem) return undefined
   return catalogPriceForCurrency(catalogItem, nextCurrency)
@@ -1057,16 +1067,23 @@ function hasMissingCatalogPrice(item: QuotationLineItem): boolean {
 }
 
 function syncQuoteCurrency(nextCurrency: LineItemCurrency) {
+  if (currency.value === nextCurrency) return
   currency.value = nextCurrency
   items.value = items.value.map((item) => {
+    const personal = personalDescriptionPrice(descriptionPrices.value, item.type, nextCurrency, priceKeyForLine(item))
     const catalogPrice = listPriceForCurrency(item, nextCurrency)
-    const nextItem = {
+    const nextItem: QuotationLineItem = {
       ...item,
       currency: nextCurrency,
+      rememberListPrice: false,
     }
-    if (catalogPrice !== undefined || item.itemId) {
-      nextItem.listPrice = catalogPrice ?? 0
-      nextItem.inputDecimals = { ...item.inputDecimals, list_price: String(nextItem.listPrice) }
+    if (personal !== undefined || catalogPrice !== undefined || item.itemId || item.priceCandidateKey) {
+      const raw = personal ?? String(catalogPrice ?? 0)
+      nextItem.listPrice = Number(raw)
+      nextItem.inputDecimals = { ...item.inputDecimals, list_price: raw }
+      nextItem.priceMemoryBaseline = raw
+    } else {
+      nextItem.priceMemoryBaseline = item.inputDecimals?.list_price ?? String(item.listPrice)
     }
     const prices = calculateLineItemPrices(nextItem)
     return {
@@ -1084,9 +1101,14 @@ function updateEnteredItem(
 ) {
   const raw = (event.target as HTMLInputElement).value
   const field = { qty: 'qty', list_price: 'listPrice', discount_percent: 'discountPercent' } as const
+  const base = item.priceMemoryBaseline ?? item.inputDecimals?.list_price ?? String(item.listPrice)
   handleRowChange(item.id, {
     [field[key]]: Number(raw) || 0,
     inputDecimals: { ...item.inputDecimals, [key]: raw },
+    ...(key === 'list_price' ? {
+      priceMemoryBaseline: base,
+      rememberListPrice: raw !== base,
+    } : {}),
   })
 }
 
@@ -1120,6 +1142,9 @@ function handleRowChange(id: string, updatedFields: Partial<QuotationLineItem>) 
         itemId: '',
         name: '',
         description: '',
+        priceCandidateKey: '',
+        priceMemoryBaseline: '0',
+        rememberListPrice: false,
         listPrice: 0,
         discountPercent: 0,
         inputDecimals: undefined,
@@ -1138,6 +1163,30 @@ function handleRowChange(id: string, updatedFields: Partial<QuotationLineItem>) 
     return tempItem
   })
 }
+
+const descriptionPrices = ref<DescriptionPricePreference[]>([])
+let descriptionPriceRequest = 0
+
+async function loadDescriptionPrices() {
+  const request = ++descriptionPriceRequest
+  try {
+    const result = await getDescriptionPrices()
+    if (request === descriptionPriceRequest) {
+      descriptionPrices.value = Array.isArray(result) ? result : []
+    }
+  } catch {
+    // Existing catalog and history prices remain usable on a failed read.
+  }
+}
+
+watch(() => props.currentUser?.email, () => {
+  descriptionPrices.value = []
+  void loadDescriptionPrices()
+})
+watch(() => props.saving, (saving, previous) => {
+  if (!saving && previous) void loadDescriptionPrices()
+})
+onMounted(loadDescriptionPrices)
 
 const hiddenDescriptions = ref({
   Software: new Set<string>(),
@@ -1188,45 +1237,55 @@ function descriptionOptionsFor(itemType: QuotationLineItem['type']) {
     currency.value,
     props.lineItemHistory,
     hiddenDescriptions.value[descriptionCategory(itemType)],
+    descriptionPrices.value,
   )
+}
+
+function handleDescriptionTyping(item: QuotationLineItem, value: string) {
+  if (value === item.description) return
+  handleRowChange(item.id, {
+    description: value,
+    itemId: '',
+    priceCandidateKey: '',
+  })
 }
 
 function handleDescriptionSelect(
   item: QuotationLineItem,
   option: NormalizedHistoryOption,
 ) {
-  const listPrice = Number(
-    (option.meta as {
-      listPrice?: number
-      currency?: LineItemCurrency
-    } | undefined)?.listPrice,
-  )
-  const optionCurrency = (option.meta as {
+  const meta = option.meta as {
+    listPrice?: number
+    listPriceRaw?: string
+    priceKey?: string
+    personalPrice?: boolean
+    itemId?: string
+    source?: string
     currency?: LineItemCurrency
-  } | undefined)?.currency
-  const optionItemId = (option.meta as { itemId?: string } | undefined)?.itemId
-  const optionSource = (option.meta as { source?: string } | undefined)?.source
+  } | undefined
+  const itemId = meta?.itemId || ''
+  const key = meta?.priceKey || descriptionPriceKey(option.value, itemId)
   const patch: Partial<QuotationLineItem> = {
     description: stripDescriptionVmSuffix(option.value),
+    itemId,
+    priceCandidateKey: key,
+    rememberListPrice: false,
   }
-  if (optionItemId) patch.itemId = optionItemId
-  if (optionSource === 'catalog' && optionItemId) {
-    const catalogItem = item.type === 'Software'
-      ? props.products.find((product) => product.id === optionItemId)
-      : props.services.find((service) => service.id === optionItemId)
-    const catalogPrice = catalogItem
-      ? catalogPriceForCurrency(catalogItem, currency.value as LineItemCurrency)
-      : undefined
-    patch.listPrice = catalogPrice ?? 0
+  const price = meta?.listPriceRaw ?? (
+    meta?.listPrice !== undefined ? String(meta.listPrice) : undefined
+  )
+  const optionCurrency = meta?.currency
+  const matchingCurrency = !optionCurrency || optionCurrency === currency.value
+  let raw = item.inputDecimals?.list_price ?? String(item.listPrice)
+  if (matchingCurrency && price !== undefined && Number(price) > 0
+      && (meta?.personalPrice || meta?.source === 'catalog' || !item.listPrice)) {
+    raw = price
+  } else if (meta?.source === 'catalog') {
+    raw = '0'
   }
-  if (
-    Number.isFinite(listPrice)
-    && listPrice > 0
-    && !item.listPrice
-    && (!optionCurrency || optionCurrency === currency.value)
-  ) {
-    patch.listPrice = listPrice
-  }
+  patch.listPrice = Number(raw) || 0
+  patch.inputDecimals = { ...item.inputDecimals, list_price: raw }
+  patch.priceMemoryBaseline = raw
   handleRowChange(item.id, patch)
 }
 
@@ -1421,8 +1480,13 @@ function validateForm(status: 'Draft' | 'Generated') {
     tempErrors.decimalPrecision = t('quotation.common.enteredDecimalInvalid')
   }
   items.value.forEach((item, index) => {
+    if (!isPositiveIntegerQuantity(item.inputDecimals?.qty ?? item.qty)) {
+      tempErrors[`itemQty-${index}`] = t('quotation.pages.create.errors.itemQtyInteger', {
+        line: index + 1,
+      })
+    }
     if (!Object.values(item.inputDecimals ?? {}).every(validEnteredDecimal) ||
-        item.qty < 1 || item.discountPercent < 0 || item.discountPercent > 100) {
+        item.discountPercent < 0 || item.discountPercent > 100) {
       tempErrors[`itemDecimals-${index}`] = t('quotation.common.enteredDecimalInvalid')
     }
     if (!(item.description || item.name).trim()) {
@@ -2211,12 +2275,7 @@ const itemErrorEntries = computed(() =>
                       :model-value="item.description || ''"
                       :options="descriptionOptionsFor(item.type)"
                       :helper-text="t('quotation.pages.create.lineItemDescriptionHelper')"
-                      @update:model-value="
-                        (value) =>
-                          handleRowChange(item.id, {
-                            description: value,
-                          })
-                      "
+                      @update:model-value="(value) => handleDescriptionTyping(item, value)"
                       @select-option="(option) => handleDescriptionSelect(item, option)"
                       :has-more="historyHasMore"
                       :loading-more="historyLoading"
@@ -2274,6 +2333,7 @@ const itemErrorEntries = computed(() =>
                         type="number"
                         min="0"
                         step="0.0001"
+                        data-testid="quote-item-list-price-input"
                         :value="item.inputDecimals?.list_price ?? (item.listPrice || '')"
                         placeholder="0.00"
                         class="w-full rounded-lg border border-dm-border bg-white py-2 pl-8 pr-2 font-mono text-dm-text focus:border-blue-500 focus:outline-hidden"
@@ -2301,6 +2361,7 @@ const itemErrorEntries = computed(() =>
                       min="0"
                       max="100"
                       step="0.0001"
+                      data-testid="quote-item-discount-input"
                       :value="item.inputDecimals?.discount_percent ?? (item.discountPercent || '')"
                       placeholder="0"
                       class="w-full rounded-lg border border-dm-border bg-white p-2 font-mono text-dm-text focus:border-blue-500 focus:outline-hidden"
@@ -2315,8 +2376,9 @@ const itemErrorEntries = computed(() =>
                     <input
                       type="number"
                       min="1"
-                      step="0.0001"
-                      :value="item.inputDecimals?.qty ?? (item.qty || '')"
+                      step="1"
+                      data-testid="quote-item-qty-input"
+                      :value="quantityInputText(item.inputDecimals?.qty ?? (item.qty || ''))"
                       class="w-full rounded-lg border border-dm-border bg-white p-2 font-mono text-dm-text focus:outline-hidden"
                       @input="updateEnteredItem(item, 'qty', $event)"
                     />

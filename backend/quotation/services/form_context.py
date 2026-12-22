@@ -55,6 +55,8 @@ def build_line_item_description_history(
                 "type": item_type,
                 "description": description,
                 "list_price": item.list_price,
+                "entered_price": (item.input_decimals or {}).get("list_price")
+                or format(item.list_price.normalize(), "f"),
                 "currency": currency,
             }
         )

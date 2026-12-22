@@ -57,6 +57,7 @@ from quotation.services.archive_verification import (
     check_archive,
     quote_archive_receipt_id,
 )
+from quotation.services.description_prices import remember_description_prices
 from quotation.services.form_context import build_line_item_description_history
 from quotation.services.quotation_queries import (
     annotate_quotation_list,
@@ -354,6 +355,9 @@ class QuotationListCreateView(APIView):
                         )
                     data["draft_quote_no"] = draft_quote_no or ""
                     quotation = build_quotation(data=data, items_data=items)
+                    remember_description_prices(
+                        request.user, items, quotation.currency,
+                    )
                 break
             except IntegrityError:
                 if attempt == 2:

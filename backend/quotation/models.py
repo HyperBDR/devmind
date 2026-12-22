@@ -66,6 +66,30 @@ class HiddenQuoteDescription(models.Model):
         ]
 
 
+class QuoteDescriptionPrice(models.Model):
+    """A signed-in account's last explicitly saved list price."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+    )
+    category = models.CharField(
+        max_length=8, choices=HiddenQuoteDescription.Category.choices,
+    )
+    currency = models.CharField(max_length=3)
+    candidate_key = models.TextField()
+    candidate_label = models.TextField()
+    candidate_digest = models.CharField(max_length=64)
+    entered_price = models.CharField(max_length=24)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "category", "currency", "candidate_digest"],
+                name="quotation_personal_candidate_price",
+            ),
+        ]
+
+
 class DocumentType(models.TextChoices):
     EXCEL = "excel", "excel"
     PDF = "pdf", "pdf"
@@ -711,6 +735,9 @@ class QuotationItem(TimeStampedModel):
     description = models.TextField(blank=True, null=True)
     input_decimals = models.JSONField(
         default=dict, db_default={}, blank=True,
+    )
+    price_candidate_key = models.TextField(
+        blank=True, default="", db_default="",
     )
     qty = models.DecimalField(max_digits=20, decimal_places=4, default=0)
     list_price = models.DecimalField(

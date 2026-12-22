@@ -23,6 +23,7 @@ from quotation.views.dashboard import (
 )
 from quotation.views.description_preferences import (
     HiddenQuoteDescriptionView,
+    QuoteDescriptionPriceView,
 )
 from quotation.views.documents import (
     DocumentDetailView,
@@ -140,6 +141,10 @@ urlpatterns = [
     path(
         "quotations/hidden-descriptions",
         HiddenQuoteDescriptionView.as_view(),
+    ),
+    path(
+        "quotations/description-prices",
+        QuoteDescriptionPriceView.as_view(),
     ),
     path(
         "quotations/<str:quotation_id>/copy",

@@ -28,7 +28,7 @@ const quotePath = '/api/v1/quotation/quotations'
 const descriptionField = 'line-item-description-input'
 
 async function setup(page, initialLanguage) {
-  const state = { catalogWrites: [], quoteWrites: [], hidden: [], rejectHide: false }
+  const state = { catalogWrites: [], quoteWrites: [], hidden: [], rejectHide: false, prices: [] }
   let catalog = {
     version: 'description-fixture',
     initialized: true,
@@ -75,9 +75,22 @@ async function setup(page, initialLanguage) {
       if (request.method() === 'POST') {
         const payload = request.postDataJSON()
         state.quoteWrites.push(payload)
+        for (const item of payload.items || []) {
+          if (!item.remember_list_price) continue
+          const candidate_key = item.price_candidate_key || 'history:' + item.description.toLowerCase()
+          const category = item.type === 'Software' ? 'Software' : 'Others'
+          const currency = item.currency || payload.currency
+          state.prices = state.prices.filter(entry =>
+            entry.candidate_key !== candidate_key || entry.category !== category || entry.currency !== currency)
+          state.prices.push({ category, currency, candidate_key,
+            candidate_label: item.description, entered_price: String(item.list_price) })
+        }
         return route.fulfill({ json: { ...quote, ...payload, id: 'generated-description-quote' } })
       }
       return route.fulfill({ json: { items: [quote], total: 1 } })
+    }
+    if (path === quotePath + '/description-prices') {
+      return route.fulfill({ json: state.prices })
     }
     if (path === quotePath + '/hidden-descriptions') {
       if (request.method() !== 'POST') return route.fulfill({ json: state.hidden })
@@ -309,6 +322,50 @@ test('description × hides only the selected category without editing a quote', 
   expect(state.hidden[1].category).toBe('Others')
   expect(state.quoteWrites).toEqual([])
   expect(state.catalogWrites).toEqual([])
+})
+
+test('saved manual price is reused exactly and only quantity rejects fractions', async ({ page }) => {
+  const state = await setup(page, 'en')
+  await page.goto('/quotation/create')
+  const description = page.getByTestId(descriptionField)
+  const option = page.getByTestId(descriptionField + '-history')
+  const price = page.getByTestId('quote-item-list-price-input')
+  const qty = page.getByTestId('quote-item-qty-input')
+  const discount = page.getByTestId('quote-item-discount-input')
+  await description.click()
+  await option.getByText(/技术支持。 VM Quantity:/).click()
+  await expect(price).toHaveValue('2300.5')
+  await price.fill('55.1234')
+  await discount.fill('12.3456')
+  await qty.fill('1.5')
+  await page.getByTestId('quote-vat-rate-input').fill('8.1234')
+  await page.getByTestId('quote-deduction-amount-input').fill('1.2345')
+  await page.getByTestId('customer-company-input').fill('QA company')
+  await page.getByTestId('customer-contact-input').fill('QA contact')
+  await page.getByTestId('customer-email-input').fill('buyer@example.test')
+  await page.getByPlaceholder('Full project name for this quote').fill('Personal price')
+  let message = ''
+  page.once('dialog', async (dialog) => {
+    message = dialog.message()
+    await dialog.accept()
+  })
+  await page.getByRole('button', { name: 'Save Quote', exact: true }).click()
+  expect(message).toMatch(/positive integer/)
+  expect(state.quoteWrites).toHaveLength(0)
+  await qty.fill('3')
+  await page.getByRole('button', { name: 'Save Quote', exact: true }).click()
+  await expect.poll(() => state.quoteWrites.length).toBe(1)
+  const saved = state.quoteWrites[0]
+  expect(saved.items[0]).toMatchObject({ qty: '3', list_price: '55.1234',
+    discount_percent: '12.3456', remember_list_price: true })
+  expect(saved.vat_rate).toBe('8.1234')
+  expect(saved.deduction_amount).toBe('1.2345')
+  await expect(page).toHaveURL(/quotation\/details/)
+  await page.goto('/quotation/create')
+  await description.click()
+  await expect(option.getByText('USD 55.1234', { exact: true })).toBeVisible()
+  await option.getByText('USD 55.1234', { exact: true }).click()
+  await expect(price).toHaveValue('55.1234')
 })
 
 for (const locale of ['en', 'zh-CN']) {

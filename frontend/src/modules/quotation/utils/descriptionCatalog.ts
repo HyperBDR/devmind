@@ -15,6 +15,9 @@ export interface DescriptionHistoryOption {
     itemId?: string
     itemName?: string
     listPrice?: number
+    listPriceRaw?: string
+    priceKey?: string
+    personalPrice?: boolean
     prices?: Partial<Record<LineItemCurrency, number>>
     currency?: Quotation['currency']
     source: 'catalog' | 'quote'
@@ -36,8 +39,38 @@ export interface LineItemDescriptionHistory {
   type: ItemType
   description: string
   listPrice: number
+  listPriceRaw?: string
   currency: Quotation['currency']
 }
+
+export interface DescriptionPricePreference {
+  category: 'Software' | 'Others'
+  currency: Quotation['currency']
+  candidate_key: string
+  candidate_label?: string
+  entered_price: string
+}
+
+export function descriptionPriceKey(text: string, itemId?: string): string {
+  if (itemId) return `catalog:${itemId}`
+  const normalized = normalize(stripDescriptionLabel(text))
+  return normalized ? `history:${normalized}` : ''
+}
+
+export function formatEnteredPrice(raw: string): string {
+  const [whole, fraction] = raw.split('.')
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  return fraction === undefined ? grouped : `${grouped}.${fraction}`
+}
+
+export function personalDescriptionPrice(
+  entries: DescriptionPricePreference[], type: ItemType,
+  currency: Quotation['currency'], key: string,
+): string | undefined {
+  return entries.find(entry => entry.category === (type === 'Software' ? 'Software' : 'Others')
+    && entry.currency === currency && entry.candidate_key === key)?.entered_price
+}
+
 
 const DESCRIPTION_LABEL_PATTERN = /^\s*(?:license\s+type|description)\s*[:：]\s*/i
 
@@ -95,9 +128,11 @@ export function buildDescriptionHistoryOptions(
   currency: Quotation['currency'] = 'USD',
   lineItemHistory: LineItemDescriptionHistory[] = [],
   hidden: ReadonlySet<string> = new Set(),
+  preferences: DescriptionPricePreference[] = [],
 ): DescriptionHistoryOption[] {
   const options: DescriptionHistoryOption[] = []
   const seen = new Set<string>()
+  const seenIdentities = new Set<string>()
 
   const pushOption = (
     text: string,
@@ -106,13 +141,27 @@ export function buildDescriptionHistoryOptions(
   ) => {
     const trimmed = stripDescriptionLabel(text.trim())
     const key = normalize(trimmed)
-    if (!key || seen.has(key) || hidden.has(key)) return
+    if (!key || hidden.has(key)) return
+    const identity = meta?.priceKey || descriptionPriceKey(trimmed, meta?.itemId)
+    if (seenIdentities.has(identity)) return
+    if (!(meta?.source === 'catalog' && meta.itemId) && seen.has(key)) return
+    seenIdentities.add(identity)
     seen.add(key)
+    const priceKey = meta?.priceKey || descriptionPriceKey(trimmed, meta?.itemId)
+    const personal = personalDescriptionPrice(preferences, itemType, currency, priceKey)
+    const raw = personal ?? meta?.listPriceRaw ?? (
+      meta?.listPrice !== undefined ? String(meta.listPrice) : undefined
+    )
     options.push({
       value: trimmed,
-      label,
-      key: `${meta?.source || 'catalog'}:${key}`,
-      meta,
+      label: raw !== undefined && Number(raw) > 0
+        ? `${currency} ${formatEnteredPrice(raw)}` : label,
+      key: `${meta?.source || 'catalog'}:${priceKey}`,
+      meta: meta ? {
+        ...meta, priceKey, listPriceRaw: raw,
+        listPrice: raw !== undefined ? Number(raw) : meta.listPrice,
+        personalPrice: personal !== undefined,
+      } : undefined,
     })
   }
 
@@ -164,6 +213,7 @@ export function buildDescriptionHistoryOptions(
         item.description,
         {
           listPrice: item.listPrice,
+          listPriceRaw: item.listPriceRaw,
           currency: item.currency,
           source: 'quote',
         },
@@ -191,12 +241,21 @@ export function buildDescriptionHistoryOptions(
     )
 
   quoteItems.forEach(({ item, currency: quoteCurrency }) => {
-    const text = descriptionText(item)
+    let text = descriptionText(item)
     if (!text) return
+    const full = item.priceCandidateKey?.startsWith('history:')
+      ? item.priceCandidateKey.slice(8) : ''
+    const base = stripDescriptionVmSuffix(full)
+    if (full && base !== full && normalize(text) === base) {
+      text += full.slice(base.length)
+    }
     pushOption(
       text,
       {
         listPrice: item.listPrice,
+        listPriceRaw: item.inputDecimals?.list_price,
+        priceKey: item.priceCandidateKey,
+        itemId: item.itemId || undefined,
         currency: quoteCurrency,
         source: 'quote',
       },
@@ -206,6 +265,18 @@ export function buildDescriptionHistoryOptions(
     )
   })
 
+  // A private history candidate can outlive the paginated imported history.
+  preferences.forEach((entry) => {
+    if (entry.category !== (isSoftwareType(itemType) ? 'Software' : 'Others')
+        || entry.currency !== currency || !entry.candidate_key.startsWith('history:')) return
+    pushOption(entry.candidate_label || entry.candidate_key.slice(8), {
+      listPrice: Number(entry.entered_price),
+      listPriceRaw: entry.entered_price,
+      priceKey: entry.candidate_key,
+      currency,
+      source: 'quote',
+    })
+  })
   return options
 }
 
