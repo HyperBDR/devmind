@@ -338,6 +338,54 @@ def standard_quotation_pdf(
     )
 
 
+class TaxSubtotalImportTests(SimpleTestCase):
+    def test_excel_and_pdf_accept_nested_tax_name_and_explicit_subtotal(self):
+        from quotation.services.document_parsing.pdf_parser import (
+            parse_quotation_pdf_text,
+        )
+
+        for label in (
+            "Subtotal before Digital Service Tax (DST):",
+            "Subtotal (excl. Digital Service Tax (DST)):",
+        ):
+            with (
+                self.subTest(label=label),
+                tempfile.TemporaryDirectory() as root,
+            ):
+                workbook = load_workbook(
+                    BytesIO(standard_quotation_workbook()),
+                )
+                sheet = workbook.active
+                sheet.cell(27, 5, label)
+                sheet.cell(27, 7, 1200)
+                sheet.cell(28, 5, "Digital Service Tax (DST) Amount (8%):")
+                sheet.cell(28, 7, 96)
+                sheet.cell(29, 7, 1296)
+                path = Path(root) / "quotation.xlsx"
+                workbook.save(path)
+                workbook.close()
+                excel = parse_standard_quotation_excel(path)
+                text = "\n".join([
+                    "OnePro Cloud Limited", "Quotation", "Quote No.: QA-1",
+                    "Software",
+                    "Item | Description | Qty | List Price | Extended Price",
+                    "1 | License | 1 | 1000 | 1000",
+                    "Software subscription subtotal: 1000",
+                    f"{label} 1200",
+                    "Digital Service Tax (DST) Amount (8%): 96",
+                    "Grand Total: 1296",
+                ])
+                pdf = parse_quotation_pdf_text(text)
+                for parsed in (excel, pdf):
+                    self.assertEqual(
+                        parsed.source_totals["subtotal_before_vat"], "1200",
+                    )
+                    self.assertEqual(
+                        parsed.quotation.tax_label,
+                        "Digital Service Tax (DST)",
+                    )
+                    self.assertEqual(parsed.quotation.vat_rate, Decimal("8"))
+
 class ExcelParserResourceLimitTests(SimpleTestCase):
     @override_settings(QUOTATION_XLSX_MAX_ROWS=2)
     def test_rejects_worksheet_row_limit_before_materializing_rows(self):

@@ -1077,7 +1077,7 @@ def parse_quotation_pdf_text(text: str) -> ParsedDocumentData:
     tax_label, vat_rate = _tax_details(lines)
     total_amount = _amount_by_label(lines, "total amount")
     subtotal_before_vat = (
-        _amount_by_label(lines, "subtotal (excl. vat)")
+        _amount_by_label(lines, "subtotal (excl.")
         or _amount_by_label(lines, "subtotal before")
     )
     item_total = sum(

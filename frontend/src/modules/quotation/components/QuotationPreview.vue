@@ -94,9 +94,8 @@ const previewFrameMinHeight = computed(() =>
   props.scale === 'compact' ? '986px' : '1020px',
 )
 const subtotalLabel = computed(() =>
-  model.value.taxLabel.trim().toUpperCase() === 'VAT'
-    ? 'Subtotal (excl. VAT):'
-    : `Subtotal before ${model.value.taxLabel}:`,
+  `Subtotal (excl. ${model.value.taxLabel.toUpperCase() === 'VAT'
+    ? 'VAT' : model.value.taxLabel}):`,
 )
 const totalsLabelSpan = computed(() => {
   const labels = [

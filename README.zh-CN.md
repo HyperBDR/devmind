@@ -146,8 +146,9 @@ DEPLOY_APP_VERSION=1.2.3 ./scripts/install.sh v1.2.3
 **默认端口**：HTTP 10080、HTTPS 10443（通过 `NGINX_HTTP_PORT`、`NGINX_HTTPS_PORT` 修改）
 
 > 生产部署现在走蓝绿发布。`scripts/install.sh` 会运行 schema/runtime 初始化，
-> 启动闲置颜色的 API/UI，健康检查通过后 reload nginx 切流，然后滚动更新
-> worker 和 scheduler。`APP_VERSION` 由脚本从 `DEPLOY_APP_VERSION` 或 git
+> 启动并检查闲置颜色的 API/UI，先更新 worker 并确认报价队列已就绪，
+> 再 reload nginx 切流、更新 scheduler。worker 升级失败不切流；
+> 回退时保留兼容执行器，以继续处理新版已排队任务。`APP_VERSION` 由脚本从 `DEPLOY_APP_VERSION` 或 git
 > ref 推导。
 
 ## 前端
