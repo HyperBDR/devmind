@@ -51,7 +51,10 @@ from quotation.services.storage import (
 LEGACY_DEFAULT_TEMPLATE_NAME = "DevMind standard quotation"
 DEFAULT_TEMPLATE_NAME = "DevMind managed standard quotation"
 DEFAULT_TEMPLATE_VERSION = 2
-CURRENT_RENDERER_VERSION = "quotation-preview-xlsx-v16"
+CURRENT_RENDERER_VERSION = "quotation-preview-xlsx-v17"
+PRE_UNIFIED_TAX_LABEL_RENDERER_VERSION = "quotation-preview-xlsx-v16"
+UNIFIED_TAX_FIXED_RENDERER_VERSION = "quotation-preview-xlsx-v17-fixed"
+UNIFIED_TAX_IMPORTED_RENDERER_VERSION = "quotation-preview-xlsx-v17-imported"
 MANUAL_ADAPTIVE_RENDERER_VERSION = "quotation-preview-xlsx-v15"
 FIXED_SPACING_RENDERER_VERSION = "quotation-preview-xlsx-v14"
 PRE_FOOTER_PAGINATION_RENDERER_VERSION = "quotation-preview-xlsx-v13"
@@ -61,6 +64,9 @@ COMPACT_RENDERER_VERSION = "quotation-preview-xlsx-v10"
 LEGACY_RENDERER_VERSION = "quotation-preview-xlsx-v9"
 SUPPORTED_RENDERER_VERSIONS = {
     CURRENT_RENDERER_VERSION,
+    PRE_UNIFIED_TAX_LABEL_RENDERER_VERSION,
+    UNIFIED_TAX_FIXED_RENDERER_VERSION,
+    UNIFIED_TAX_IMPORTED_RENDERER_VERSION,
     MANUAL_ADAPTIVE_RENDERER_VERSION,
     FIXED_SPACING_RENDERER_VERSION,
     PRE_FOOTER_PAGINATION_RENDERER_VERSION,
@@ -960,6 +966,15 @@ def render_quotation_xlsx(
 ) -> bytes:
     """Render the spreadsheet using the live quotation preview layout."""
     del template
+    unified_layouts = {
+        CURRENT_RENDERER_VERSION: PRE_UNIFIED_TAX_LABEL_RENDERER_VERSION,
+        UNIFIED_TAX_FIXED_RENDERER_VERSION: FIXED_SPACING_RENDERER_VERSION,
+        UNIFIED_TAX_IMPORTED_RENDERER_VERSION: (
+            MANUAL_ADAPTIVE_RENDERER_VERSION
+        ),
+    }
+    unified_tax_labels = renderer_version in unified_layouts
+    renderer_version = unified_layouts.get(renderer_version, renderer_version)
     workbook = Workbook()
     sheet = workbook.active
     sheet.title = DEFAULT_WORKSHEET
@@ -1067,7 +1082,7 @@ def render_quotation_xlsx(
 
     is_imported_quotation = snapshot.get("source_type") == "document_import"
     adaptive_spacing = (
-        renderer_version == CURRENT_RENDERER_VERSION
+        renderer_version == PRE_UNIFIED_TAX_LABEL_RENDERER_VERSION
         or (
             renderer_version == MANUAL_ADAPTIVE_RENDERER_VERSION
             and not is_imported_quotation
@@ -1527,7 +1542,7 @@ def render_quotation_xlsx(
         str(snapshot.get("deduction_amount") or 0)
     )
     uses_current_layout = renderer_version in {
-        CURRENT_RENDERER_VERSION,
+        PRE_UNIFIED_TAX_LABEL_RENDERER_VERSION,
         MANUAL_ADAPTIVE_RENDERER_VERSION,
         FIXED_SPACING_RENDERER_VERSION,
         PRE_FOOTER_PAGINATION_RENDERER_VERSION,
@@ -1541,9 +1556,14 @@ def render_quotation_xlsx(
     ):
         tax_label = value("tax_label")
         subtotal_label = f"Subtotal before {tax_label}:"
-        if (
+        if unified_tax_labels:
+            tax_label = " ".join(str(tax_label).split()) or "VAT"
+            if tax_label.upper() == "VAT":
+                tax_label = "VAT"
+            subtotal_label = f"Subtotal (excl. {tax_label}):"
+        elif (
             renderer_version in {
-                CURRENT_RENDERER_VERSION,
+                PRE_UNIFIED_TAX_LABEL_RENDERER_VERSION,
                 MANUAL_ADAPTIVE_RENDERER_VERSION,
                 FIXED_SPACING_RENDERER_VERSION,
                 PRE_FOOTER_PAGINATION_RENDERER_VERSION,
@@ -1608,6 +1628,13 @@ def render_quotation_xlsx(
             border=cell_border,
             alignment=Alignment(horizontal="right", vertical="center"),
         )
+        if unified_tax_labels and (
+            label.startswith("Subtotal (excl. ")
+            or label.startswith(f"{value('tax_label')} Amount (")
+        ):
+            sheet.cell(row, total_label_start).alignment = Alignment(
+                horizontal="right", vertical="center", shrink_to_fit=True,
+            )
         fit_row(
             row,
             label,
@@ -1916,7 +1943,7 @@ def render_quotation_xlsx(
             break_before_row = last_note_row
         elif (
             renderer_version in {
-                CURRENT_RENDERER_VERSION,
+                PRE_UNIFIED_TAX_LABEL_RENDERER_VERSION,
                 MANUAL_ADAPTIVE_RENDERER_VERSION,
                 FIXED_SPACING_RENDERER_VERSION,
             }

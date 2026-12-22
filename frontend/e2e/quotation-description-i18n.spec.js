@@ -310,3 +310,29 @@ test('description × hides only the selected category without editing a quote', 
   expect(state.quoteWrites).toEqual([])
   expect(state.catalogWrites).toEqual([])
 })
+
+for (const locale of ['en', 'zh-CN']) {
+  test('tax subtotal format stays consistent when switching tax names in ' + locale, async ({ page }) => {
+    const state = await setup(page, locale)
+    await page.goto('/quotation/create')
+    const taxLabel = page.getByTestId('quote-tax-label-input')
+    const rate = page.getByTestId('quote-vat-rate-input')
+    const preview = page.locator('[data-quotation-pages]')
+    await rate.fill('10')
+    for (const label of ['VAT', 'GST', 'SST', 'Digital Service Tax (DST)', 'Service Tax']) {
+      await taxLabel.fill(label)
+      await taxLabel.press('Tab')
+      const subtotal = 'Subtotal (excl. ' + label + '):'
+      await expect(preview.getByText(subtotal, { exact: true })).toBeVisible()
+      if (locale === 'en') {
+        await expect(page.getByText(subtotal, { exact: true }).and(page.locator('span')).first()).toBeVisible()
+      } else {
+        await expect(page.getByText('税前小计 (Subtotal (excl. ' + label + ')):', { exact: true })).toBeVisible()
+      }
+      await expect(rate).toHaveValue('10')
+      await expect(preview.getByText('Subtotal before ' + label + ':', { exact: true })).toHaveCount(0)
+    }
+    expect(state.quoteWrites).toHaveLength(0)
+    expect(state.catalogWrites).toHaveLength(0)
+  })
+}

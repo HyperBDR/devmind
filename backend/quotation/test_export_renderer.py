@@ -30,6 +30,9 @@ from quotation.services.export_renderer import (
     LEGACY_DEFAULT_TEMPLATE_NAME,
     LEGACY_RENDERER_VERSION,
     PREVIOUS_RENDERER_VERSION,
+    PRE_UNIFIED_TAX_LABEL_RENDERER_VERSION,
+    UNIFIED_TAX_FIXED_RENDERER_VERSION,
+    UNIFIED_TAX_IMPORTED_RENDERER_VERSION,
     PdfConversionBusyError,
     TemplateValidationError,
     _build_managed_template_bytes,
@@ -499,7 +502,7 @@ class QuotationTemplateRendererTests(TestCase):
 
         workbook = load_workbook(io.BytesIO(content), data_only=False)
         sheet = workbook["Quotation"]
-        label = f"Subtotal before {tax_label}:"
+        label = f"Subtotal (excl. {tax_label}):"
         label_cell = next(
             cell
             for row in sheet.iter_rows()
@@ -511,6 +514,69 @@ class QuotationTemplateRendererTests(TestCase):
             f"C{label_cell.row}:F{label_cell.row}",
             {str(item) for item in sheet.merged_cells.ranges},
         )
+
+    def test_unified_subtotal_preserves_amounts_and_pinned_versions(self):
+        template = ensure_default_template()
+        for tax_label in ("VAT", "GST", "SST", "Digital Service Tax (DST)"):
+            snapshot = {
+                "currency": "USD",
+                "tax_label": tax_label,
+                "vat_rate": "10",
+                "subtotal_before_vat": "1000",
+                "vat_amount": "100",
+                "deduction_amount": "25",
+                "grand_total": "1075",
+            }
+            for version in (
+                None,
+                UNIFIED_TAX_FIXED_RENDERER_VERSION,
+                UNIFIED_TAX_IMPORTED_RENDERER_VERSION,
+                PRE_UNIFIED_TAX_LABEL_RENDERER_VERSION,
+            ):
+                with self.subTest(tax_label=tax_label, version=version):
+                    kwargs = {"renderer_version": version} if version else {}
+                    content = render_quotation_xlsx(
+                        template, snapshot, **kwargs,
+                    )
+                    workbook = load_workbook(io.BytesIO(content))
+                    sheet = workbook["Quotation"]
+                    old = version == PRE_UNIFIED_TAX_LABEL_RENDERER_VERSION
+                    label = (
+                        f"Subtotal before {tax_label}:"
+                        if old and tax_label != "VAT"
+                        else f"Subtotal (excl. {tax_label}):"
+                    )
+                    row = next(
+                        cell.row for row in sheet for cell in row
+                        if cell.value == label
+                    )
+                    self.assertEqual(sheet.cell(row, 7).value, 1000)
+                    self.assertEqual(sheet.cell(row + 1, 7).value, 100)
+                    self.assertEqual(sheet.cell(row + 2, 7).value, 25)
+                    self.assertEqual(sheet.cell(row + 3, 7).value, 1075)
+                    workbook.close()
+
+    @skipUnless(shutil.which("soffice"), "LibreOffice is not installed")
+    def test_maximum_width_tax_label_is_complete_in_pdf(self):
+        tax_label = "W" * 40
+        content = render_quotation_xlsx(
+            None,
+            {
+                "tax_label": tax_label,
+                "currency": "USD",
+                "vat_rate": "10",
+                "vat_amount": "100",
+                "subtotal_before_vat": "1000",
+                "grand_total": "1100",
+            },
+        )
+        pdf = convert_xlsx_to_pdf(content, job_id="max-tax-label")
+        with pymupdf.open(stream=pdf, filetype="pdf") as doc:
+            text = " ".join(
+                " ".join(page.get_text().split()) for page in doc
+            )
+            self.assertIn(f"Subtotal (excl. {tax_label}):", text)
+            self.assertIn(f"{tax_label} Amount (10%):", text)
 
     def test_estimates_wrapped_lines_for_long_notes(self):
         notes = "This is a long paragraph that must wrap across the merged notes area."

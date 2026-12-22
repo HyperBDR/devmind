@@ -27,14 +27,12 @@ die() { echo -e "\033[1;31m[install] ERROR:\033[0m $*" >&2; exit 1; }
 
 cd "$DEPLOY_PATH"
 
-LOCK_FILE="/tmp/devmind-install.lock"
+LOCK_FILE="${DEPLOY_LOCK_FILE:-/tmp/devmind-install.lock}"
 MAX_WAIT=300
 WAITED=0
 while ! (set -o noclobber; echo "$$ $(date)" > "$LOCK_FILE") 2>/dev/null; do
     if [ "$WAITED" -ge "$MAX_WAIT" ]; then
-        log "Lock $LOCK_FILE still held after ${MAX_WAIT}s; taking it over"
-        echo "$$ $(date)" > "$LOCK_FILE"
-        break
+        die "Lock $LOCK_FILE still held after ${MAX_WAIT}s; refusing concurrent deploy."
     fi
     log "Another install is running, waiting... (${WAITED}s)"
     sleep 5
@@ -255,6 +253,81 @@ record_active_color() {
     echo "$DEPLOY_COLOR" > "$DEPLOY_PATH/.active_color"
 }
 
+# Old API requests continue to use their pinned renderer while the worker is
+# replaced. The new worker must accept those jobs before admitting new API jobs.
+PREVIOUS_WORKER_REF="$(docker inspect -f '{{.Config.Image}}' \
+    backend-worker 2>/dev/null || true)"
+PREVIOUS_WORKER_ID="$(docker inspect -f '{{.Image}}' \
+    backend-worker 2>/dev/null || true)"
+
+restore_previous_worker() {
+    [ -n "$PREVIOUS_WORKER_REF" ] && [ -n "$PREVIOUS_WORKER_ID" ] || return 1
+    local previous_version="${PREVIOUS_WORKER_REF##*:}"
+    log "Restoring the previously deployed worker"
+    # Local rebuilds may have retagged the previous worker image.
+    docker image tag "$PREVIOUS_WORKER_ID" "$PREVIOUS_WORKER_REF" \
+        && APP_VERSION="$previous_version" compose up -d \
+            --no-deps --force-recreate backend-worker \
+        && wait_for_ready_worker "$PREVIOUS_WORKER_ID"
+}
+
+stop_candidate() {
+    compose --profile "$DEPLOY_COLOR" stop \
+        "backend-api-${DEPLOY_COLOR}" "frontend-${DEPLOY_COLOR}" || true
+}
+
+log "Preparing backend worker and scheduler images for ${IMAGE_TAG}"
+if [ "$LOCAL_MODE" = "true" ]; then
+    if ! sync_images backend-worker; then
+        stop_candidate
+        die "Worker image build failed; traffic was not switched."
+    fi
+else
+    if ! sync_images backend-worker backend-scheduler; then
+        stop_candidate
+        die "Worker/scheduler image pull failed; traffic was not switched."
+    fi
+fi
+
+if ! EXPECTED_WORKER_ID="$(docker image inspect \
+    -f '{{.Id}}' "${BACKEND_RENDER_IMAGE_REPO}:${IMAGE_TAG}")" \
+    || [ -z "$EXPECTED_WORKER_ID" ]; then
+    stop_candidate
+    die "Cannot identify candidate worker image; traffic was not switched."
+fi
+if ! REQUIRED_RENDERERS="$(read_renderer_version "backend-api-${DEPLOY_COLOR}")"; then
+    stop_candidate
+    die "Cannot determine candidate API renderer; traffic was not switched."
+fi
+if [ "$FIRST_INSTALL" != "true" ]; then
+    if ! OLD_RENDERER="$(read_renderer_version "backend-api-${CURRENT_COLOR}")"; then
+        stop_candidate
+        die "Cannot determine active API renderer; traffic was not switched."
+    fi
+    REQUIRED_RENDERERS="$REQUIRED_RENDERERS,$OLD_RENDERER"
+fi
+log "Checking candidate worker renderer compatibility before replacement"
+if ! compose run --rm --no-deps \
+    -e "DEPLOY_REQUIRED_RENDERER_VERSIONS=$REQUIRED_RENDERERS" \
+    --entrypoint python backend-worker manage.py shell -c \
+    "$(renderer_compatibility_code)"; then
+    stop_candidate
+    die "Worker renderer compatibility check failed; traffic was not switched."
+fi
+log "Rolling backend worker before switching traffic"
+if ! compose up -d --no-deps --force-recreate backend-worker \
+    || ! wait_for_ready_worker "$EXPECTED_WORKER_ID"; then
+    if restore_previous_worker; then
+        log "Previous worker restored and ready"
+    else
+        log "Previous worker could not be restored; check worker immediately"
+    fi
+    stop_candidate
+    die "New worker did not become ready; traffic was not switched."
+fi
+log "New worker is consuming quotation render and archive tasks"
+
+# The compatible worker remains upgraded even if the nginx switch fails.
 compose up -d nginx
 
 if [ "$FIRST_INSTALL" = "true" ]; then
@@ -274,17 +347,8 @@ else
         "backend-api-${CURRENT_COLOR}" "frontend-${CURRENT_COLOR}"
 fi
 
-log "Rolling backend workers and scheduler to ${IMAGE_TAG}"
-if [ "$LOCAL_MODE" = "true" ]; then
-    sync_images backend-worker
-else
-    sync_images \
-        backend-worker \
-        backend-scheduler
-fi
-compose up -d \
-    backend-worker \
-    backend-scheduler
+log "Rolling backend scheduler to ${IMAGE_TAG}"
+compose up -d --no-deps backend-scheduler
 write_color_version "$DEPLOY_COLOR" "$IMAGE_TAG"
 
 prune_old_image_tags() {

@@ -841,7 +841,7 @@
         "lineItemNetUnit": "Net unit: {amount}",
         "summarySoftware": "Software subtotal:",
         "summaryOthers": "Others subtotal:",
-        "summaryBeforeTax": "Subtotal before {taxLabel}:",
+        "summaryBeforeTax": "Subtotal (excl. {taxLabel}):",
         "taxLabel": "Label",
         "taxLabelPlaceholder": "e.g. VAT, GST, Sales Tax",
         "taxLabelHelper": "Type a label or pick one from history.",
