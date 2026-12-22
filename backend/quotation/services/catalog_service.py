@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from django.db import transaction
+from rest_framework.exceptions import ValidationError
 
 from quotation.models import UserQuotationCatalog
 
@@ -138,6 +139,42 @@ def catalog_values(validated_data: dict) -> dict:
     }
 
 
+def _price_signature(item):
+    """Compare pricing fields independently of API key casing."""
+    prices = item.get("prices") or {}
+    if not isinstance(prices, dict):
+        return None
+    return (
+        str(item.get("currency") or "USD").upper(),
+        item.get("list_price", item.get("listPrice")),
+        sorted((str(code).upper(), str(value))
+               for code, value in prices.items()),
+    )
+
+
+def validate_catalog_currency_prices(catalog, validated_data):
+    """Reject new duplicate currencies without rewriting legacy records."""
+    for field in ("products", "services"):
+        previous = {
+            _catalog_item_key(field, item): item
+            for item in getattr(catalog, field, [])
+        }
+        for item in validated_data.get(field, []):
+            old = previous.get(_catalog_item_key(field, item))
+            if (old is not None
+                    and _price_signature(old) == _price_signature(item)):
+                continue
+            prices = item.get("prices") or {}
+            primary = str(item.get("currency") or "USD").upper()
+            if not isinstance(prices, dict):
+                raise ValidationError({field: "Invalid currency prices."})
+            codes = [str(code).upper() for code in prices]
+            if primary in codes or len(codes) != len(set(codes)):
+                raise ValidationError({
+                    field: "Each currency can have only one catalog price."
+                })
+
+
 @transaction.atomic
 def replace_catalog(user, validated_data: dict) -> UserQuotationCatalog:
     (
@@ -146,6 +183,7 @@ def replace_catalog(user, validated_data: dict) -> UserQuotationCatalog:
     ) = UserQuotationCatalog.objects.select_for_update().get_or_create(
         user=user
     )
+    validate_catalog_currency_prices(catalog, validated_data)
     for field, value in catalog_values(validated_data).items():
         setattr(catalog, field, value)
     catalog.save()

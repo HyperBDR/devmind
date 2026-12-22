@@ -699,8 +699,8 @@ function loadCopiedQuoteIntoForm(sourceQuote: Quotation) {
   region.value = sourceQuote.region || ''
   industry.value = sourceQuote.industry || ''
   salesperson.value = sourceQuote.salesperson
-  currency.value = ['CNY', 'USD', 'EUR'].includes(sourceQuote.currency)
-    ? sourceQuote.currency as 'CNY' | 'USD' | 'EUR'
+  currency.value = ['CNY', 'USD', 'EUR', 'MYR', 'HKD'].includes(sourceQuote.currency)
+    ? sourceQuote.currency as LineItemCurrency
     : 'USD'
   const loadedPaymentTermOption =
     sourceQuote.paymentTermOption || inferPaymentTermOption(sourceQuote.paymentTerms || '')
@@ -1051,15 +1051,16 @@ function priceKeyForLine(item: QuotationLineItem) {
 }
 
 function listPriceForCurrency(item: QuotationLineItem, nextCurrency: LineItemCurrency) {
+  if (item.itemId) {
+    const catalogItem = catalogItemForLine(item)
+    return catalogItem ? catalogPriceForCurrency(catalogItem, nextCurrency) : undefined
+  }
   const personal = personalDescriptionPrice(descriptionPrices.value, item.type, nextCurrency, priceKeyForLine(item))
-  if (personal !== undefined) return Number(personal)
-  const catalogItem = catalogItemForLine(item)
-  if (!catalogItem) return undefined
-  return catalogPriceForCurrency(catalogItem, nextCurrency)
+  return personal !== undefined ? Number(personal) : undefined
 }
 
 function hasMissingCatalogPrice(item: QuotationLineItem): boolean {
-  if (!item.itemId) return false
+  if (!item.itemId || item.listPrice > 0) return false
   return listPriceForCurrency(
     item,
     (item.currency || currency.value) as LineItemCurrency,
@@ -1070,21 +1071,17 @@ function syncQuoteCurrency(nextCurrency: LineItemCurrency) {
   if (currency.value === nextCurrency) return
   currency.value = nextCurrency
   items.value = items.value.map((item) => {
-    const personal = personalDescriptionPrice(descriptionPrices.value, item.type, nextCurrency, priceKeyForLine(item))
+    const personal = item.itemId ? undefined : personalDescriptionPrice(descriptionPrices.value, item.type, nextCurrency, priceKeyForLine(item))
     const catalogPrice = listPriceForCurrency(item, nextCurrency)
     const nextItem: QuotationLineItem = {
       ...item,
       currency: nextCurrency,
       rememberListPrice: false,
     }
-    if (personal !== undefined || catalogPrice !== undefined || item.itemId || item.priceCandidateKey) {
-      const raw = personal ?? String(catalogPrice ?? 0)
-      nextItem.listPrice = Number(raw)
-      nextItem.inputDecimals = { ...item.inputDecimals, list_price: raw }
-      nextItem.priceMemoryBaseline = raw
-    } else {
-      nextItem.priceMemoryBaseline = item.inputDecimals?.list_price ?? String(item.listPrice)
-    }
+    const raw = personal ?? (catalogPrice === undefined ? '' : String(catalogPrice))
+    nextItem.listPrice = Number(raw) || 0
+    nextItem.inputDecimals = { ...item.inputDecimals, list_price: raw }
+    nextItem.priceMemoryBaseline = raw
     const prices = calculateLineItemPrices(nextItem)
     return {
       ...nextItem,
@@ -1107,7 +1104,7 @@ function updateEnteredItem(
     inputDecimals: { ...item.inputDecimals, [key]: raw },
     ...(key === 'list_price' ? {
       priceMemoryBaseline: base,
-      rememberListPrice: raw !== base,
+      rememberListPrice: !item.itemId && raw !== base,
     } : {}),
   })
 }
@@ -1238,7 +1235,9 @@ function descriptionOptionsFor(itemType: QuotationLineItem['type']) {
     props.lineItemHistory,
     hiddenDescriptions.value[descriptionCategory(itemType)],
     descriptionPrices.value,
-  )
+  ).map(option => option.meta?.source === 'catalog'
+    ? { ...option, label: [option.meta.itemName, option.label || t('quotation.pages.create.catalogPriceMissing')].filter(Boolean).join(' · ') }
+    : option)
 }
 
 function handleDescriptionTyping(item: QuotationLineItem, value: string) {
@@ -1281,7 +1280,7 @@ function handleDescriptionSelect(
       && (meta?.personalPrice || meta?.source === 'catalog' || !item.listPrice)) {
     raw = price
   } else if (meta?.source === 'catalog') {
-    raw = '0'
+    raw = ''
   }
   patch.listPrice = Number(raw) || 0
   patch.inputDecimals = { ...item.inputDecimals, list_price: raw }
@@ -1309,6 +1308,16 @@ const maxDeductionAmount = computed(() => Math.max(
   ),
 ))
 const grandTotal = computed(() => quotationTotals.value.grandTotal)
+function isUnpricedItem(item: QuotationLineItem) {
+  return Boolean(item.itemId || item.description || item.name) && item.listPrice <= 0
+}
+const hasUnpricedItems = computed(() => items.value.some(isUnpricedItem))
+const hasUnpricedSoftware = computed(() => items.value.some(item =>
+  item.type === 'Software' && isUnpricedItem(item),
+))
+const hasUnpricedOthers = computed(() => items.value.some(item =>
+  item.type !== 'Software' && isUnpricedItem(item),
+))
 const currencySymbol = computed(() => getCurrencySymbol(currency.value))
 
 function handleDeductionAmountInput(event: Event) {
@@ -2281,6 +2290,10 @@ const itemErrorEntries = computed(() =>
                       :loading-more="historyLoading"
                       @load-more="$emit('loadHistoryMore')"
                     />
+                    <p v-if="catalogItemForLine(item)" class="mt-1 text-xs text-dm-text-tertiary" data-testid="catalog-reference-price">
+                      {{ catalogItemForLine(item)?.name }} · {{ t('quotation.pages.create.catalogReferencePrice') }}:
+                      {{ listPriceForCurrency(item, currency as LineItemCurrency) ?? t('quotation.pages.create.catalogPriceMissing') }} {{ currency }}
+                    </p>
                     <div
                       v-if="visibleSpellIssues(`item-${item.id}`, item.description || '').length"
                       data-testid="line-item-spell-issues"
@@ -2389,12 +2402,12 @@ const itemErrorEntries = computed(() =>
                       {{ t('quotation.pages.create.lineItemSubtotal') }}
                     </span>
                     <p class="pt-2 font-mono text-sm font-bold text-dm-text">
-                      {{ getCurrencySymbol(item.currency || currency) }}{{ item.extendedPrice.toLocaleString() }}
+                      {{ item.listPrice <= 0 ? t('quotation.pages.create.pricePending') : getCurrencySymbol(item.currency || currency) + item.extendedPrice.toLocaleString() }}
                     </p>
                     <p class="font-mono text-xs text-emerald-500">
                       {{
                         t('quotation.pages.create.lineItemNetUnit', {
-                          amount: `${getCurrencySymbol(item.currency || currency)}${item.netUnitPrice.toLocaleString()}`,
+                          amount: isUnpricedItem(item) ? t('quotation.pages.create.pricePending') : `${getCurrencySymbol(item.currency || currency)}${item.netUnitPrice.toLocaleString()}`,
                         })
                       }}
                     </p>
@@ -2428,13 +2441,13 @@ const itemErrorEntries = computed(() =>
               <div class="flex justify-between">
                 <span>{{ t('quotation.pages.create.summarySoftware') }}</span>
                 <span class="font-mono font-bold text-dm-text">
-                  {{ currencySymbol }}{{ softwareSubtotal.toLocaleString() }}
+                  {{ hasUnpricedSoftware ? t('quotation.pages.create.pricePending') : currencySymbol + softwareSubtotal.toLocaleString() }}
                 </span>
               </div>
               <div class="flex justify-between">
                 <span>{{ t('quotation.pages.create.summaryOthers') }}</span>
                 <span class="font-mono font-bold text-dm-text">
-                  {{ currencySymbol }}{{ othersSubtotal.toLocaleString() }}
+                  {{ hasUnpricedOthers ? t('quotation.pages.create.pricePending') : currencySymbol + othersSubtotal.toLocaleString() }}
                 </span>
               </div>
               <div class="flex justify-between">
@@ -2446,7 +2459,7 @@ const itemErrorEntries = computed(() =>
                   }}
                 </span>
                 <span class="font-mono font-bold text-dm-text">
-                  {{ currencySymbol }}{{ subtotalBeforeVat.toLocaleString() }}
+                  {{ hasUnpricedItems ? t('quotation.pages.create.pricePending') : currencySymbol + subtotalBeforeVat.toLocaleString() }}
                 </span>
               </div>
               <div
@@ -2525,7 +2538,7 @@ const itemErrorEntries = computed(() =>
                     }}
                   </span>
                   <span class="font-mono font-bold text-dm-text">
-                    {{ currencySymbol }}{{ vatAmount.toLocaleString() }}
+                    {{ hasUnpricedItems ? t('quotation.pages.create.pricePending') : currencySymbol + vatAmount.toLocaleString() }}
                   </span>
                 </div>
                 </div>
@@ -2603,7 +2616,7 @@ const itemErrorEntries = computed(() =>
               >
                 <span class="text-dm-primary">{{ t('quotation.pages.create.grandTotal') }}</span>
                 <span class="font-mono text-dm-primary">
-                  {{ currencySymbol }}{{ grandTotal.toLocaleString() }}
+                  {{ hasUnpricedItems ? t('quotation.pages.create.pricePending') : currencySymbol + grandTotal.toLocaleString() }}
                 </span>
               </div>
             </div>
@@ -2759,7 +2772,9 @@ const itemErrorEntries = computed(() =>
           <div
             class="max-h-[calc(100vh-96px)] overflow-x-auto overflow-y-auto rounded-xl border border-dm-border bg-slate-100 p-3 shadow-inner"
           >
+            <p v-if="hasUnpricedItems" class="mb-2 text-sm text-amber-600" role="status">{{ t('quotation.pages.create.pricePending') }}</p>
             <QuotationPreview
+              v-else
               :quote="previewQuote"
               :current-user="currentUser"
               adaptive-spacing
