@@ -5,7 +5,7 @@ import type {
   QuotationLineItem,
   QuoteVersion,
 } from '../types';
-import type { LineItemDescriptionHistory } from '../utils/descriptionCatalog';
+import type { DescriptionPricePreference, LineItemDescriptionHistory } from '../utils/descriptionCatalog';
 import { formatSalespersonName, type SalespersonOption } from '../utils/salespersonName';
 import { apiRequest } from './client';
 import type { QuotationExportStatus } from './exports';
@@ -203,6 +203,7 @@ interface ApiLineItemDescriptionHistory {
   type: 'Software' | 'Other';
   description: string;
   list_price: number | string;
+  entered_price?: string;
   currency: Quotation['currency'];
 }
 
@@ -298,6 +299,7 @@ function mapApiItem(item: ApiQuotationItem | Record<string, unknown>): Quotation
       ? String(row.currency).toUpperCase() as QuotationLineItem['currency']
       : undefined,
     inputDecimals: row.input_decimals as QuotationLineItem['inputDecimals'],
+    priceCandidateKey: String(row.price_candidate_key || ''),
     listPrice: toNumber(row.list_price ?? row.listPrice),
     discountPercent: toNumber(row.discount_percent ?? row.discountPercent),
     qty: toNumber(row.qty),
@@ -697,8 +699,10 @@ export function mapQuotationToCreatePayload(quote: Quotation) {
       currency: item.currency || quote.currency || 'USD',
       name: item.name || null,
       description: item.description || null,
-      qty: item.inputDecimals?.qty || item.qty,
-      list_price: item.inputDecimals?.list_price || item.listPrice,
+      qty: item.inputDecimals?.qty ?? item.qty,
+      list_price: item.inputDecimals?.list_price ?? item.listPrice,
+      ...(item.priceCandidateKey ? { price_candidate_key: item.priceCandidateKey } : {}),
+      ...(item.rememberListPrice ? { remember_list_price: true } : {}),
       discount_percent: item.inputDecimals?.discount_percent || item.discountPercent,
       net_unit_price: item.netUnitPrice,
       extended_price: item.extendedPrice,
@@ -771,6 +775,10 @@ export async function copyQuotation(quoteId: string): Promise<Quotation> {
   return mapApiQuotation(copied);
 }
 
+export function getDescriptionPrices(): Promise<DescriptionPricePreference[]> {
+  return apiRequest('/quotations/description-prices')
+}
+
 export interface HiddenQuoteDescription {
   category: 'Software' | 'Others'
   description: string
@@ -804,6 +812,7 @@ export async function getQuotationFormContext(
       type: item.type,
       description: item.description,
       listPrice: toNumber(item.list_price),
+      listPriceRaw: item.entered_price ?? String(item.list_price),
       currency: item.currency,
     })),
     quoteNumbers: data.quote_numbers || [],

@@ -123,7 +123,8 @@ class QuotationListAPITests(TestCase):
             {
                 "type": "Software",
                 "description": "Parsed HyperBDR License",
-                "list_price": "35.00",
+                "list_price": "35.0000",
+                "entered_price": "35",
                 "currency": "USD",
             }
         ]

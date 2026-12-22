@@ -31,6 +31,7 @@ from quotation.permissions import (
     is_quotation_admin,
     user_display_email,
 )
+from quotation.services.quotation_quantities import validate_manual_quantity
 from quotation.services.storage_control import remote_document_reference
 
 MAX_QUOTATION_AMOUNT = Decimal("9999999999999999.99")
@@ -351,6 +352,7 @@ class QuotationItemSerializer(serializers.ModelSerializer):
             "list_price",
             "discount_percent",
             "input_decimals",
+            "price_candidate_key",
             "net_unit_price",
             "extended_price",
         ]
@@ -401,6 +403,12 @@ class QuotationItemWriteSerializer(serializers.Serializer):
         allow_blank=True,
         max_length=settings.QUOTATION_MAX_ITEM_DESCRIPTION_LENGTH,
     )
+    price_candidate_key = serializers.CharField(
+        required=False, allow_blank=True, max_length=20020, default="",
+    )
+    remember_list_price = serializers.BooleanField(
+        required=False, default=False,
+    )
     qty = EnteredDecimalField(
         max_digits=20,
         decimal_places=4,
@@ -435,6 +443,8 @@ class QuotationItemWriteSerializer(serializers.Serializer):
         list_serializer_class = QuotationItemListSerializer
 
     def validate(self, attrs):
+        if not self.context.get("document_import"):
+            attrs["qty"] = validate_manual_quantity(attrs.get("qty", 1))
         remember_decimal_inputs(attrs, ("qty", "list_price", "discount_percent"))
         list_price = attrs.get("list_price", Decimal("0"))
         discount = attrs.get("discount_percent", Decimal("0"))
@@ -659,9 +669,10 @@ class QuotationLineItemHistorySerializer(serializers.Serializer):
     type = serializers.CharField()
     description = serializers.CharField()
     list_price = serializers.DecimalField(
-        max_digits=18,
-        decimal_places=2,
+        max_digits=20,
+        decimal_places=4,
     )
+    entered_price = serializers.CharField(required=False)
     currency = serializers.CharField()
 
 

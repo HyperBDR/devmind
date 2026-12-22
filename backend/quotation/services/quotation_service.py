@@ -26,7 +26,15 @@ from quotation.models import (
     QuotationVersion,
     QuoteStatus,
 )
+from quotation.services.description_prices import (
+    candidate_key,
+    remember_description_prices,
+)
 from quotation.services.line_item_text import strip_description_label
+from quotation.services.quotation_quantities import (
+    canonical_quantity_inputs,
+    validate_manual_items,
+)
 from quotation.services.salesperson_identity import account_salesperson_name
 
 
@@ -427,6 +435,7 @@ def build_quotation(
             currency=item.get("currency") or data.get("currency") or "USD",
             name=item.get("name"),
             description=strip_description_label(item.get("description")),
+            price_candidate_key=candidate_key(item),
             qty=item.get("qty") or 0,
             list_price=item.get("list_price") or 0,
             discount_percent=item.get("discount_percent") or 0,
@@ -558,6 +567,10 @@ def formalize_quotation(
             raise ValueError("invalid formal quotation status")
 
         was_draft = locked.status == QuoteStatus.DRAFT
+        if locked.source_type == QuotationSourceType.MANUAL and (
+            was_draft or not locked.version_current
+        ):
+            validate_manual_items(locked.items.all())
         if was_draft or not locked.quote_no:
             if mode == QuotationNumberingMode.AUTO:
                 quote_no = get_next_auto_quote_number(
@@ -609,6 +622,7 @@ def copy_quotation(
         quotation.product_line,
         copy_date,
     )
+    validate_manual_items(quotation.items.all())
     copied = Quotation.objects.create(
         quote_no=None,
         draft_quote_no=quote_no,
@@ -663,10 +677,11 @@ def copy_quotation(
                 currency=item.currency or quotation.currency or "USD",
                 name=item.name,
                 description=item.description,
+                price_candidate_key=candidate_key(item),
                 qty=item.qty,
                 list_price=item.list_price,
                 discount_percent=item.discount_percent,
-                input_decimals=item.input_decimals,
+                input_decimals=canonical_quantity_inputs(item),
                 net_unit_price=item.net_unit_price,
                 extended_price=item.extended_price,
             )
@@ -689,6 +704,7 @@ def replace_items(
             currency=item.get("currency") or quotation.currency or "USD",
             name=item.get("name"),
             description=strip_description_label(item.get("description")),
+            price_candidate_key=candidate_key(item),
             qty=item.get("qty") or 0,
             list_price=item.get("list_price") or 0,
             discount_percent=item.get("discount_percent") or 0,
@@ -798,7 +814,11 @@ def update_quotation(
             locked.numbering_mode = numbering_mode
 
         incoming_items = data.get("items")
+        previous_items = []
         if incoming_items is not None:
+            previous_items = list(locked.items.all())
+            if locked.source_type == QuotationSourceType.MANUAL:
+                validate_manual_items(incoming_items)
             replace_items(locked, incoming_items)
             current_items = list(locked.items.order_by("line_no", "id"))
         else:
@@ -857,6 +877,8 @@ def update_quotation(
         locked.save()
         version = None
         if current_formal and (became_formal or content_changed):
+            if locked.source_type == QuotationSourceType.MANUAL:
+                validate_manual_items(current_items)
             previous_version_no = locked.version_current
             version = create_version_snapshot(
                 locked,
@@ -865,6 +887,13 @@ def update_quotation(
             )
             if version.version_no != previous_version_no:
                 _queue_version_pdf_archive(locked, version, archive_actor)
+        if (
+            incoming_items is not None
+            and locked.source_type == QuotationSourceType.MANUAL
+        ):
+            remember_description_prices(
+                saver, incoming_items, locked.currency, previous_items,
+            )
         return locked, version, content_changed
 
 

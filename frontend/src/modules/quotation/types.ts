@@ -24,6 +24,9 @@ export interface QuotationLineItem {
   description?: string;
   currency?: LineItemCurrency;
   inputDecimals?: Record<string, string>;
+  priceCandidateKey?: string;
+  priceMemoryBaseline?: string;
+  rememberListPrice?: boolean;
   listPrice: number;
   discountPercent: number; // 0 - 100
   qty: number;

@@ -148,3 +148,33 @@ test('hidden descriptions are filtered across sources without changing remaining
   assert.equal(buildDescriptionHistoryOptions('Other', products, services, quotes)[0].value, 'qa temporary')
   assert.equal(quotes[0].items[0].description, 'QA Temporary')
 })
+
+test('personal candidate price matches exact currency, category, identity, and scale', () => {
+  const products = [
+    { id: 'tier-a', name: 'Plan', description: 'Annual Plan', listPrice: 40, currency: 'USD' },
+    { id: 'tier-b', name: 'Plan', description: 'Annual Plan', listPrice: 60, currency: 'USD' },
+  ]
+  const prices = [
+    { category: 'Software', currency: 'USD', candidate_key: 'catalog:tier-a', entered_price: '55.1234' },
+    { category: 'Software', currency: 'EUR', candidate_key: 'catalog:tier-a', entered_price: '77.2300' },
+    { category: 'Others', currency: 'USD', candidate_key: 'catalog:tier-a', entered_price: '88' },
+  ]
+  const options = buildDescriptionHistoryOptions('Software', products, [], [], 'USD', [], new Set(), prices)
+  assert.equal(options[0].label, 'USD 55.1234')
+  assert.equal(options[0].meta.listPriceRaw, '55.1234')
+  assert.equal(options[1].label, 'USD 60')
+  assert.equal(buildDescriptionHistoryOptions('Software', products, [], [], 'EUR', [], new Set(), prices)[0].label, 'EUR 77.2300')
+  assert.equal(buildDescriptionHistoryOptions('Software', products, [], [], 'USD', [], new Set(['annual plan']), prices).length, 0)
+})
+
+test('private history fallback does not duplicate an already visible tier', () => {
+  const full = 'Annual. VM Quantity: 1 - 25. Cost: 20.'
+  const key = descriptionCatalog.descriptionPriceKey(full)
+  const options = buildDescriptionHistoryOptions('Software', [], [], [], 'USD', [
+    { type: 'Software', description: full, listPrice: 20, currency: 'USD' },
+  ], new Set(), [
+    { category: 'Software', currency: 'USD', candidate_key: key, candidate_label: 'Annual.', entered_price: '55.1234' },
+  ])
+  assert.equal(options.length, 1)
+  assert.equal(options[0].label, 'USD 55.1234')
+})

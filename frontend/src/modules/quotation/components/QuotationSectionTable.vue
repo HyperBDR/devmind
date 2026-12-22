@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { quantityInputText } from '../utils/quotationQuantities'
 import { formatEnteredDecimal } from "../utils/enteredDecimals"
 import { computed } from 'vue'
 import type { Quotation } from '../types'
@@ -101,7 +102,7 @@ const headerCellClass =
           {{ rowDescription(item) }}
         </td>
         <td class="border border-slate-300 px-1.5 py-1 text-center align-middle" :class="highlightCellClass(isLineChanged(item.id))">
-          {{ rowHasContent(item) ? (item.inputDecimals?.qty || item.qty) : '' }}
+          {{ rowHasContent(item) ? quantityInputText(item.inputDecimals?.qty ?? item.qty) : '' }}
         </td>
         <td :colspan="showDiscount ? 1 : 3" :class="[moneyCellClass, highlightCellClass(isLineChanged(item.id))]">
           {{ rowHasContent(item) ? (item.inputDecimals?.list_price ? formatEnteredDecimal(item.inputDecimals.list_price) : money(item.listPrice)) : '' }}
