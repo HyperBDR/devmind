@@ -38,7 +38,10 @@ from quotation.services.export_renderer import (
     CURRENT_RENDERER_VERSION,
     FIXED_SPACING_RENDERER_VERSION,
     MANUAL_ADAPTIVE_RENDERER_VERSION,
+    PRE_UNIFIED_TAX_LABEL_RENDERER_VERSION,
     SUPPORTED_RENDERER_VERSIONS,
+    UNIFIED_TAX_FIXED_RENDERER_VERSION,
+    UNIFIED_TAX_IMPORTED_RENDERER_VERSION,
     PdfConversionError,
     TemplateValidationError,
     convert_attachment_to_pdf,
@@ -392,8 +395,18 @@ def render_export_job(job_id: str) -> dict:
         if excel_bytes is None:
             if (
                 "xlsx" in job.formats
+                and workbook_version == CURRENT_RENDERER_VERSION
+            ):
+                workbook_version = (
+                    UNIFIED_TAX_IMPORTED_RENDERER_VERSION
+                    if job.quotation.source_type
+                    == QuotationSourceType.DOCUMENT_IMPORT
+                    else UNIFIED_TAX_FIXED_RENDERER_VERSION
+                )
+            elif (
+                "xlsx" in job.formats
                 and (
-                    workbook_version == CURRENT_RENDERER_VERSION
+                    workbook_version == PRE_UNIFIED_TAX_LABEL_RENDERER_VERSION
                     or (
                         workbook_version == MANUAL_ADAPTIVE_RENDERER_VERSION
                         and job.quotation.source_type

@@ -841,7 +841,7 @@
         "lineItemNetUnit": "净单价：{amount}",
         "summarySoftware": "软件产品授权小计 (Software):",
         "summaryOthers": "交付服务与其他小计 (Others):",
-        "summaryBeforeTax": "税前小计 (Subtotal before {taxLabel}):",
+        "summaryBeforeTax": "税前小计 (Subtotal (excl. {taxLabel})):",
         "taxLabel": "税种名称",
         "taxLabelPlaceholder": "如：增值税、商品及服务税、销售税",
         "taxLabelHelper": "可手动输入，也可从历史记录中选择之前用过的名称。",

@@ -147,8 +147,10 @@ DEPLOY_APP_VERSION=1.2.3 ./scripts/install.sh v1.2.3
 **Default ports**: HTTP 10080, HTTPS 10443 (configurable via `NGINX_HTTP_PORT` / `NGINX_HTTPS_PORT`)
 
 > Production deploys are blue/green. `scripts/install.sh` runs schema/runtime
-> initialization, starts the idle API/UI color, health-checks it, reloads nginx,
-> then rolls worker and scheduler. `APP_VERSION` is set by the script from
+> initialization, starts and health-checks the idle API/UI color, replaces
+> the worker and verifies that it consumes quotation queues before switching
+> nginx, then rolls the scheduler. A failed worker upgrade leaves traffic on
+> the previous color. Rollback retains the compatible worker for queued jobs. `APP_VERSION` is set by the script from
 > `DEPLOY_APP_VERSION` or the git ref.
 
 ## Frontend

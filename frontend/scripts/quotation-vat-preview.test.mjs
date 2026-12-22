@@ -63,3 +63,17 @@ test('saved legacy quotes retain their zero VAT subtotal', async () => {
     assert.match(await render(quote), /Subtotal \(excl\. VAT\):/)
   }
 })
+
+test('all tax names use the same subtotal label and preserve zero-rate rules', async () => {
+  for (const taxLabel of ['VAT', 'GST', 'SST', 'Digital Service Tax (DST)', 'Service Tax']) {
+    const quote = mapApiQuotation({
+      ...base, tax_label: taxLabel, vat_rate: '10.00', vat_amount: '10.00',
+      grand_total: '110.00', hide_zero_vat_subtotal: true,
+    })
+    const html = await render(quote)
+    assert.ok(html.includes(`Subtotal (excl. ${taxLabel}):`))
+    assert.ok(!html.includes(`Subtotal before ${taxLabel}:`))
+    quote.vatRate = 0
+    assert.ok(!(await render(quote)).includes(`Subtotal (excl. ${taxLabel}):`))
+  }
+})

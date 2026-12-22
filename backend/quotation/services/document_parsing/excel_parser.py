@@ -632,7 +632,7 @@ def _parse_excel_rows(rows: list[list[Any]]) -> ParsedDocumentData:
     if not total_amount:
         total_amount = _amount_by_label(rows, "total price vat not included")
     subtotal_before_vat = (
-        _amount_by_label(rows, "subtotal (excl. vat)")
+        _amount_by_label(rows, "subtotal (excl.")
         or _amount_by_label(rows, "subtotal before")
     )
     grand_total = _amount_by_label(rows, "grand total")

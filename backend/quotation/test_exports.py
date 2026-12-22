@@ -52,8 +52,9 @@ from quotation.services.export_pipeline import _record_export_audit
 from quotation.services.export_renderer import (
     CURRENT_RENDERER_VERSION,
     FIXED_SPACING_RENDERER_VERSION,
-    MANUAL_ADAPTIVE_RENDERER_VERSION,
     PREVIOUS_RENDERER_VERSION,
+    UNIFIED_TAX_FIXED_RENDERER_VERSION,
+    UNIFIED_TAX_IMPORTED_RENDERER_VERSION,
     PdfConversionBusyError,
     PdfConversionError,
     build_default_template_bytes,
@@ -1592,7 +1593,7 @@ class QuotationExportTaskTests(QuotationExportFixture):
         original = render_quotation_xlsx(
             job.template,
             job.quotation_version.snapshot_json,
-            renderer_version=FIXED_SPACING_RENDERER_VERSION,
+            renderer_version=UNIFIED_TAX_FIXED_RENDERER_VERSION,
         )
         self.assertEqual(
             resolve_document_path(asset.storage_key).read_bytes(), original
@@ -1644,7 +1645,7 @@ class QuotationExportTaskTests(QuotationExportFixture):
         render_xlsx.assert_called_once_with(
             job.template,
             later_version.snapshot_json,
-            renderer_version=MANUAL_ADAPTIVE_RENDERER_VERSION,
+            renderer_version=UNIFIED_TAX_IMPORTED_RENDERER_VERSION,
         )
 
     @patch(
