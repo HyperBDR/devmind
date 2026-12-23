@@ -76,6 +76,9 @@ const page = ref(1)
 const pageSize = ref<10 | 20 | 50>(10)
 const total = ref(0)
 const totalPages = ref(0)
+const fillsViewport = computed(() =>
+  !loading.value && pageSize.value === 10 && invoices.value.length === 10,
+)
 let searchTimer: number | undefined
 let suppressFilterWatch = false
 
@@ -584,8 +587,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-[1600px] flex-col gap-4">
-    <section class="dm-card overflow-visible">
+  <div
+    class="flex w-full min-w-0 flex-col gap-4"
+    :class="{ 'h-full min-h-max': fillsViewport }"
+  >
+    <section class="dm-card flex min-w-0 flex-1 flex-col overflow-visible">
       <div class="border-b border-dm-border-light p-3" data-invoice-filters>
         <div class="grid grid-cols-1 items-end gap-2 md:grid-cols-2 xl:grid-cols-[minmax(15rem,1.4fr)_minmax(10rem,.8fr)_minmax(12rem,1fr)_minmax(18rem,1.4fr)]">
           <div class="min-w-0">
@@ -733,10 +739,11 @@ onBeforeUnmount(() => {
           {{ t('quotation.sales.noInvoicesHint') }}
         </p>
       </div>
-      <div v-else class="invoice-table-scroll overflow-x-auto">
+      <div v-else class="invoice-table-scroll min-w-0 flex-1 overflow-x-auto">
         <table
           ref="listTable"
           class="dm-table dm-invoice-list-table table-fixed"
+          :class="{ 'h-full': fillsViewport }"
           :style="{
             width: textColumnsWidth ? '100%' : `${invoiceTableWidth}px`,
             minWidth: `${invoiceTableWidth}px`,
