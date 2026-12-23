@@ -173,7 +173,7 @@ export async function waitForQuotationExport(
 }
 
 async function fetchQuotationExportAsset(
-  asset: QuotationExportAsset,
+  asset: Pick<QuotationExportAsset, 'id'>,
   signal?: AbortSignal,
 ): Promise<Blob> {
   const token = getAccessToken()
@@ -203,6 +203,38 @@ export async function downloadQuotationExportAsset(
   anchor.click()
   anchor.remove()
   URL.revokeObjectURL(url)
+}
+
+// Only reuse bytes after a fresh detail response authorizes this exact PDF.
+let lastPreview: { key: string; pdf: Blob; timer: number } | undefined
+
+export async function fetchSavedPreview(
+  quoteId: string,
+  version: number,
+  documentId: string,
+  signal: AbortSignal,
+): Promise<Blob> {
+  const key = JSON.stringify([getAccessToken(), quoteId, version, documentId])
+  signal.throwIfAborted()
+  if (lastPreview?.key === key) return lastPreview.pdf
+  try {
+    const pdf = await fetchQuotationExportAsset({ id: documentId }, signal)
+    signal.throwIfAborted()
+    if (pdf.size <= 8 * 1024 * 1024) {
+      window.clearTimeout(lastPreview?.timer)
+      const timer = window.setTimeout(() => {
+        lastPreview = undefined
+      }, 60_000)
+      lastPreview = { key, pdf, timer }
+    }
+    return pdf
+  } catch (error) {
+    signal.throwIfAborted()
+    if (error instanceof ApiError && [401, 403].includes(error.status)) {
+      throw error
+    }
+    return fetchQuotationPdfPreview(quoteId, version, signal)
+  }
 }
 
 export async function fetchQuotationPdfPreview(

@@ -62,6 +62,7 @@ from quotation.services.form_context import build_line_item_description_history
 from quotation.services.quotation_queries import (
     annotate_quotation_list,
     attach_quotation_document_summaries,
+    current_preview_pdf_id,
     filter_quotation_list,
     quotation_archive_jobs,
     quotation_archive_receipts,
@@ -563,7 +564,12 @@ class QuotationDetailView(APIView):
             target_label=quotation_audit_label(quotation),
         )
         _attach_current_archive(quotation)
-        return Response(QuotationDetailSerializer(quotation).data)
+        data = QuotationDetailSerializer(quotation).data
+        if request.query_params.get("preview") == "pdf":
+            data["preview_pdf_id"] = current_preview_pdf_id(
+                quotation, request.user,
+            )
+        return Response(data)
 
     def post(self, request, quotation_id: str):
         quotation = (

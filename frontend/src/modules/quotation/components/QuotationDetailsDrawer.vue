@@ -62,7 +62,7 @@ async function loadQuote() {
   error.value = ''
   quote.value = null
   try {
-    const result = await getQuotation(quoteId)
+    const result = await getQuotation(quoteId, true)
     if (requestId === detailRequestId) {
       quote.value = result
     }

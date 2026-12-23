@@ -106,6 +106,7 @@ export interface Quotation {
     createdAt: string;
   }>;
   versionCurrent?: number;
+  previewPdfId?: string;
   projectName: string;
   clientCompany: string;
   contactPerson: string;

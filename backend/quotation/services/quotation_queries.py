@@ -25,7 +25,10 @@ from quotation.models import (
     ExportJobStatus,
     Quotation,
     QuotationSourceType,
+    QuotationTemplate,
+    QuotationTemplateStatus,
     QuotationVersion,
+    QuoteStatus,
     ReplicaSyncStatus,
 )
 from quotation.services.archive_verification import (
@@ -194,6 +197,40 @@ def quotation_archive_receipts(job_ids):
     ).exclude(remote_file_token="").annotate(
         archive_job_id=F("asset__export_job_id"),
     ).order_by("-version", "-last_synced_at", "-created_at", "-id")
+
+
+def current_preview_pdf_id(quote, user):
+    """Return the saved PDF only for an accessible current revision."""
+    from quotation.access import DocumentAction, get_accessible_document
+    from quotation.services.export_renderer import _is_legacy_managed_template
+
+    archive = quote.feishu_archive or {}
+    document_id = archive.get("document_id")
+    if (
+        not document_id
+        or archive["version_no"] != quote.version_current
+        or quote.status in {QuoteStatus.DRAFT, QuoteStatus.CANCELLED}
+    ):
+        return None
+    asset, denied = get_accessible_document(
+        user, document_id, DocumentAction.DOWNLOAD,
+    )
+    if denied or not asset or asset.export_job_id != archive["job_id"]:
+        return None
+
+    # Match the default export template without creating or upgrading it.
+    template = QuotationTemplate.objects.filter(
+        status=QuotationTemplateStatus.ACTIVE,
+    ).order_by("-version", "id").first()
+    if not template or _is_legacy_managed_template(template):
+        return None
+    if not ExportJob.objects.filter(
+        pk=archive["job_id"], template=template,
+        template_version=template.version, automatic_archive=True,
+        status=ExportJobStatus.COMPLETED,
+    ).exists():
+        return None
+    return document_id
 
 
 def quotation_archive_summaries(versions):
