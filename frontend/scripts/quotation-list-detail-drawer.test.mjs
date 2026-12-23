@@ -64,7 +64,7 @@ test('nested actions cannot trigger the row drawer', () => {
 })
 
 test('drawer loads full details and supports accessible close paths', () => {
-  assert.match(drawer, /getQuotation\(quoteId\)/)
+  assert.match(drawer, /getQuotation\(quoteId, true\)/)
   assert.match(drawer, /requestId === detailRequestId/)
   assert.match(drawer, /<Dialog/)
   assert.match(drawer, /:initial-focus="closeButton"/)

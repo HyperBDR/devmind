@@ -137,6 +137,7 @@ interface ApiQuotation {
   updated_at: string;
   items: ApiQuotationItem[];
   versions?: ApiQuotationVersion[];
+  preview_pdf_id?: string | null;
 }
 
 interface ApiQuotationListItem {
@@ -563,6 +564,7 @@ export function mapApiQuotation(api: ApiQuotation): Quotation {
     feishuPdfPath: api.feishu_pdf_path || undefined,
     feishuPdfUploadedAt: api.feishu_pdf_uploaded_at || undefined,
     feishuArchive: mapArchive(api.feishu_archive, api.version_current),
+    previewPdfId: api.preview_pdf_id || undefined,
     versions: (api.versions || []).map(mapApiVersion),
   };
 }
@@ -752,8 +754,15 @@ export async function listQuotations(
   };
 }
 
-export async function getQuotation(quoteId: string): Promise<Quotation> {
-  const data = await apiRequest<ApiQuotation>(`/quotations/${quoteId}`);
+export async function getQuotation(
+  quoteId: string,
+  previewPdf = false,
+): Promise<Quotation> {
+  const suffix = previewPdf ? '?preview=pdf' : '';
+  const data = await apiRequest<ApiQuotation>(
+    `/quotations/${quoteId}${suffix}`,
+    previewPdf ? { cache: 'no-store' } : {},
+  );
   return mapApiQuotation(data);
 }
 

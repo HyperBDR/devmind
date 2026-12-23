@@ -148,6 +148,13 @@ class QuotationRevisionArchiveTests(QuotationExportFixture):
             self.assertEqual(render_queue.call_count, 3)
 
         detail = self.client.get(url).data
+        self.assertNotIn("preview_pdf_id", detail)
+        preview = self.client.get(url, {"preview": "pdf"}).data
+        self.assertEqual(preview["preview_pdf_id"], jobs[2].assets.get().pk)
+        with patch("quotation.access.can_access_document", return_value=False):
+            denied = self.client.get(url, {"preview": "pdf"})
+            self.assertEqual(denied.status_code, 200)
+            self.assertIsNone(denied.data["preview_pdf_id"])
         rows = self.client.get("/api/v1/quotation/quotations").data["items"]
         row = next(row for row in rows if row["id"] == quote.pk)
         self.assertEqual(detail["feishu_archive"], row["feishu_archive"])
@@ -155,6 +162,10 @@ class QuotationRevisionArchiveTests(QuotationExportFixture):
         self.assertIsNone(row["feishu_archive"]["remote_status"])
         self.assertEqual(row["latest_pdf_document_id"],
                          jobs[2].assets.get().pk)
+        jobs[2].template_version += 1
+        jobs[2].save(update_fields=["template_version"])
+        stale = self.client.get(url, {"preview": "pdf"}).data
+        self.assertIsNone(stale["preview_pdf_id"])
         with self.captureOnCommitCallbacks(execute=True):
             cancelled = self.client.put(url, {"status": "cancelled"},
                                         format="json")

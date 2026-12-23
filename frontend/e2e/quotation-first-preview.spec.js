@@ -42,6 +42,8 @@ async function setup(page, mode = 'official') {
   const detail = mode === 'draft'
     ? { ...quote, status: 'draft', version_current: 0 }
     : quote
+  let version = 1
+  let downloads = 0
   let releasePdf
   let exportRequests = 0
   const pendingPdf = new Promise((resolve) => { releasePdf = resolve })
@@ -58,6 +60,7 @@ async function setup(page, mode = 'official') {
         email: 'preview@example.test',
         is_staff: true,
         access_profile: {
+          quotation_role: 'quotation_admin',
           visible_features: ['quotation_management'],
           available_platforms: [
             { key: 'quotation_management', default_path: '/quotation/list' },
@@ -69,7 +72,20 @@ async function setup(page, mode = 'official') {
     if (path === quotePath) {
       return route.fulfill({ json: { items: [detail], total: 1 } })
     }
-    if (path === quotePath + '/' + quoteId) return route.fulfill({ json: detail })
+    if (path === quotePath + '/' + quoteId) {
+      const url = new URL(route.request().url())
+      if (mode === 'saved' || mode === 'missing') {
+        expect(url.searchParams.get('preview')).toBe('pdf')
+        return route.fulfill({ json: {
+          ...detail, version_current: version,
+          preview_pdf_id: mode === 'missing' ? 'missing' : 'preview-pdf',
+        } })
+      }
+      return route.fulfill({ json: detail })
+    }
+    if (path.endsWith('/documents/missing/download')) {
+      return route.fulfill({ status: 404, json: {} })
+    }
     if (path === quotePath + '/' + quoteId + '/exports') {
       exportRequests += 1
       expect(route.request().postDataJSON()).toMatchObject({
@@ -84,6 +100,7 @@ async function setup(page, mode = 'official') {
       ] } })
     }
     if (path.endsWith('/documents/preview-pdf/download')) {
+      downloads += 1
       await pendingPdf
       return route.fulfill({ contentType: 'application/pdf', body: fixturePdf() })
     }
@@ -91,7 +108,11 @@ async function setup(page, mode = 'official') {
   })
   await page.goto('/quotation/list')
   await page.locator('[data-quotation-row]').filter({ hasText: quote.quote_no }).click()
-  return { releasePdf, exportRequests: () => exportRequests }
+  return {
+    releasePdf, exportRequests: () => exportRequests,
+    downloads: () => downloads,
+    revise: () => { version += 1 },
+  }
 }
 
 test('formal quotation drawer shows only the official PDF after its first page renders', async ({ page }) => {
@@ -123,4 +144,46 @@ test('draft quotation shows HTML without requesting a formal PDF', async ({ page
   await expect(page.locator('[data-quotation-pages]')).toBeVisible()
   expect(state.exportRequests()).toBe(0)
   await expect(page.locator('[data-quotation-official-pdf]')).toHaveCount(0)
+})
+
+test('saved PDF skips exports and refreshes on revision', async ({ page }) => {
+  const state = await setup(page, 'saved')
+  state.releasePdf()
+  const first = page.locator('[data-quotation-pdf-page="1"][data-rendered]')
+  await expect(first).toBeVisible()
+  for (const count of [1, 2]) {
+    await page.getByRole('button', { name: 'Close quote details' }).click()
+    await expect(first).toHaveCount(0)
+    if (count === 2) state.revise()
+    await page.locator('[data-quotation-row]').first().click()
+    await expect(first).toBeVisible()
+    expect(state.downloads()).toBe(count)
+    expect(state.exportRequests()).toBe(0)
+  }
+})
+
+test('missing saved PDF uses the existing export flow', async ({ page }) => {
+  const state = await setup(page, 'missing')
+  state.releasePdf()
+  await expect(page.locator('[data-quotation-pdf-page="1"]')).toBeVisible()
+  expect(state.exportRequests()).toBe(1)
+})
+
+test('reopening checks access before reusing a PDF', async ({ page }) => {
+  const state = await setup(page, 'saved')
+  state.releasePdf()
+  const first = page.locator('[data-quotation-pdf-page="1"][data-rendered]')
+  await expect(first).toBeVisible()
+  await page.getByRole('button', { name: 'Close quote details' }).click()
+  await expect(first).toHaveCount(0)
+
+  await page.route('**/quotations/preview-fixture?preview=pdf', route =>
+    route.fulfill({ status: 403, json: { detail: 'Access revoked' } }),
+  )
+  await page.locator('[data-quotation-row]').first().click()
+  await expect(page.locator('[data-quotation-detail-drawer] [role=alert]'))
+    .toBeVisible()
+  await expect(first).toHaveCount(0)
+  expect(state.downloads()).toBe(1)
+  expect(state.exportRequests()).toBe(0)
 })

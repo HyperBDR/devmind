@@ -2,7 +2,7 @@
 import { formatEnteredDecimal } from "../utils/enteredDecimals"
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Quotation } from '../types'
-import { fetchQuotationPdfPreview } from '../api/exports'
+import { fetchQuotationPdfPreview, fetchSavedPreview } from '../api/exports'
 import {
   normalizeQuotationNoteSpacing,
   paginateQuotation,
@@ -54,7 +54,16 @@ watch(
     onCleanup(() => controller.abort())
     officialPdfState.value = 'loading'
     try {
-      const pdf = await fetchQuotationPdfPreview(id, version, controller.signal)
+      if (props.waitForOfficialPdf) {
+        // Load the viewer while the PDF is in flight.
+        void import('pdfjs-dist').catch(() => {})
+        void import('pdfjs-dist/build/pdf.worker.min.mjs?worker&url')
+          .catch(() => {})
+      }
+      const savedId = props.waitForOfficialPdf && props.quote.previewPdfId
+      const pdf = savedId
+        ? await fetchSavedPreview(id, version, savedId, controller.signal)
+        : await fetchQuotationPdfPreview(id, version, controller.signal)
       if (controller.signal.aborted) return
       officialPdf.value = pdf
     } catch {
