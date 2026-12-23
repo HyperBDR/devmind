@@ -25,6 +25,7 @@ const props = withDefaults(
     currentUser?: PreviewUser
     scale?: 'normal' | 'compact'
     adaptiveSpacing?: boolean
+    fillWidth?: boolean
     officialVersion?: number
     waitForOfficialPdf?: boolean
     changedLineIds?: string[]
@@ -141,9 +142,13 @@ const titleSpacerClass = computed(() =>
 )
 const frameElement = ref<HTMLElement>()
 const availableWidth = ref(0)
-const fitScale = computed(() => availableWidth.value > 0
-  ? Math.min(1, availableWidth.value / parseFloat(previewFrameWidth.value))
-  : 1,
+const fitScale = computed(() => {
+  if (availableWidth.value <= 0) return 1
+  const scale = availableWidth.value / parseFloat(previewFrameWidth.value)
+  return props.fillWidth ? scale : Math.min(1.6, scale)
+})
+const displayWidth = computed(() =>
+  `${parseFloat(previewFrameWidth.value) * fitScale.value}px`,
 )
 const source = ref<HTMLElement>()
 const output = ref<HTMLElement>()
@@ -236,6 +241,7 @@ const moneyTotalCellClass =
     <QuotationPdfPages
       v-if="officialPdf"
       :pdf="officialPdf"
+      :style="{ maxWidth: displayWidth }"
       :class="{ invisible: waitingForOfficialPdf }"
       @ready="officialPdfState = ''"
       @failed="officialPdf = null; officialPdfState = 'failed'"

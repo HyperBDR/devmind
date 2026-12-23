@@ -162,7 +162,7 @@ test('quotation list removes the user hint and page-level horizontal scroll', ()
 test('ten-row quotation pages fill the available viewport height', () => {
   assert.match(
     list,
-    /class="flex h-full min-h-\[calc\(100dvh-7\.0625rem\)\] flex-col gap-3"/
+    /class="mx-auto flex h-full w-full min-w-0 min-h-\[calc\(100dvh-7\.0625rem\)\] flex-col gap-3"/
   )
   assert.match(list, /class="flex flex-1 flex-col rounded-xl/)
   assert.match(

@@ -470,3 +470,244 @@ test('legacy conflicting price is shown consistently and mixed priced lines wait
   await expect(page.locator('[data-quotation-pages]')).toContainText('1,050')
   expect(state.catalogWrites).toEqual([])
 })
+
+for (const language of ['en', 'zh-CN']) {
+  test('quotation layout adapts to common desktop widths (' + language + ')', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 2560, height: 1440 })
+    await setup(page, language)
+    await page.goto('/quotation/create')
+    const root = page.locator('#create-quote-root')
+    const form = page.getByTestId('quote-form-pane')
+    const preview = page.getByTestId('quote-preview-pane')
+    await expect(root).toBeVisible()
+    await page.getByRole('button', { name: /^(Got it|知道了)$/ }).click()
+    await page.getByTestId('customer-company-input').fill('Responsive QA')
+    const size = () => page.evaluate(() => {
+      const stage = document.querySelector('#app-scroll-stage')
+      const style = getComputedStyle(stage)
+      const rect = (selector) => document.querySelector(selector).getBoundingClientRect()
+      const root = rect('#create-quote-root')
+      const form = rect('[data-testid=quote-form-pane]')
+      const preview = rect('[data-testid=quote-preview-pane]')
+      const paper = rect('[data-quotation-pages]')
+      return {
+        available: stage.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+        root: root.width,
+        form: form.width,
+        preview: preview.width,
+        paper: paper.width,
+        split: preview.left >= form.right - 1,
+        overflow: stage.scrollWidth > stage.clientWidth + 1,
+      }
+    })
+    await expect.poll(async () => (await size()).root / (await size()).available).toBeGreaterThan(0.98)
+    await expect.poll(async () => (await size()).paper / (await size()).preview).toBeGreaterThan(0.94)
+    await expect.poll(async () => (await size()).form).toBeLessThan(1000)
+    for (const [width, height] of [[2560, 1440], [1920, 1080],
+      [1728, 1117], [1536, 864], [1512, 982], [1440, 900], [1366, 768], [1280, 720]]) {
+      await page.setViewportSize({ width, height })
+      await expect.poll(async () => (await size()).overflow).toBe(false)
+      await expect.poll(async () => (await size()).root / (await size()).available).toBeGreaterThan(0.98)
+      await expect.poll(async () => (await size()).paper / (await size()).preview).toBeGreaterThan(0.92)
+      await expect.poll(async () => {
+        const layout = await size()
+        return layout.available >= 940 ? layout.split : !layout.split
+      }).toBe(true)
+      await expect(form).toBeVisible()
+      await expect(preview).toBeVisible()
+      await expect(page.getByTestId('customer-company-input')).toHaveValue('Responsive QA')
+      if (width >= 1280) {
+        const billing = ['billing-company-input', 'billing-contact-input', 'billing-email-input']
+        await expect.poll(async () => {
+          const boxes = await Promise.all(billing.map(id => page.getByTestId(id).boundingBox()))
+          return boxes.every(box => Math.abs(box.y - boxes[0].y) < 2) &&
+            boxes[0].x < boxes[1].x && boxes[1].x < boxes[2].x
+        }).toBe(true)
+      }
+      if (width >= 1512) {
+        await expect.poll(async () => (await size()).form / (await size()).root).toBeLessThan(0.45)
+      }
+      await capture(page, testInfo, 'responsive-' + width + 'x' + height)
+    }
+    await page.setViewportSize({ width: 1920, height: 1080 })
+    const sidebar = page.locator('.quotation-sidebar')
+    const toggle = sidebar.locator('.sidebar-toggle')
+    await expect(toggle).toBeVisible()
+    await toggle.click()
+    await expect(sidebar).toHaveCSS('width', '64px')
+    await expect.poll(async () => (await size()).overflow).toBe(false)
+    await expect(page.getByTestId('customer-company-input')).toHaveValue('Responsive QA')
+    await toggle.click()
+    await expect(sidebar).toHaveCSS('width', '256px')
+    await expect(page.getByTestId('customer-company-input')).toHaveValue('Responsive QA')
+    const handle = page.getByTestId('quote-preview-resizer')
+    await expect(handle).toBeVisible()
+    const before = await size()
+    const box = await handle.boundingBox()
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(box.x + box.width / 2 - 100, box.y + box.height / 2, { steps: 5 })
+    await page.mouse.up()
+    await expect.poll(async () => (await size()).preview).toBeGreaterThan(before.preview + 60)
+    const notesTrigger = root.getByRole('button', { name: /^(Notes|便笺)$/ })
+    await expect.poll(() => notesTrigger.evaluate(el =>
+      getComputedStyle(el.parentElement).position)).toBe('relative')
+    const triggerBox = await notesTrigger.boundingBox()
+    await page.mouse.move(triggerBox.x + triggerBox.width / 2, triggerBox.y + triggerBox.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(triggerBox.x + triggerBox.width / 2 - 200, triggerBox.y + triggerBox.height / 2 + 20, { steps: 5 })
+    await page.mouse.up()
+    await expect.poll(() => notesTrigger.evaluate(el =>
+      getComputedStyle(el.parentElement).position)).toBe('fixed')
+
+    await page.setViewportSize({ width: 1366, height: 768 })
+    let savedNote = null
+    const noteFixture = {
+      id: 'responsive-note', author_name: 'QA Sales', author_email: email,
+      created_at: '2026-12-18T08:00:00Z',
+      updated_at: '2026-12-18T08:00:00Z', can_edit: true,
+    }
+    await page.route(/\/api\/v1\/quotation\/quotations\/description-quote\/notes\/?$/, route => {
+      if (route.request().method() === 'POST') {
+        savedNote = { ...noteFixture, ...route.request().postDataJSON() }
+        return route.fulfill({ json: savedNote })
+      }
+      return route.fulfill({ json: {
+        items: savedNote ? [savedNote] : [], total: savedNote ? 1 : 0,
+      } })
+    })
+    await page.route(/\/api\/v1\/quotation\/quotations\/description-quote\/notes\/responsive-note\/?$/, route => {
+      if (route.request().method() === 'DELETE') {
+        savedNote = null
+        return route.fulfill({ status: 204 })
+      }
+      savedNote = { ...savedNote, ...route.request().postDataJSON() }
+      return route.fulfill({ json: savedNote })
+    })
+    await page.route(/\/api\/v1\/quotation\/quotations\/description-quote\/?$/, route =>
+      route.fulfill({ json: { ...quote, status: 'draft', version_current: 0 } }))
+    await page.goto('/quotation/list')
+    await page.locator('[data-quotation-row]').first().click()
+    const drawer = page.locator('[data-quotation-detail-drawer]')
+    const notes = page.getByTestId('quotation-notes-popover')
+    await expect(drawer).toBeVisible()
+    await expect(notes).toBeVisible()
+    await expect.poll(async () => {
+      const box = await drawer.boundingBox()
+      return box.x >= 0 && box.x + box.width <= 1366
+    }).toBe(true)
+    const scroll = page.locator('[data-quotation-drawer-scroll]')
+    await expect.poll(async () => {
+      const [noteBox, detailBox] = await Promise.all([notes.boundingBox(), scroll.boundingBox()])
+      return noteBox.x + noteBox.width <= detailBox.x + 1 ||
+        detailBox.x + detailBox.width <= noteBox.x + 1 ||
+        noteBox.y + noteBox.height <= detailBox.y + 1
+    }).toBe(true)
+    await expect(notes.getByText(/Cannot read properties/)).toHaveCount(0)
+    await capture(page, testInfo, 'responsive-drawer-1366x768')
+    await notes.getByRole('button', { name: /^(Close quote notes|关闭报价便笺)$/ }).click()
+    await expect(notes).not.toBeVisible()
+    await drawer.getByRole('button', { name: /^(Notes|便笺)$/ }).click()
+    await expect(notes).toBeVisible()
+    await page.setViewportSize({ width: 960, height: 720 })
+    await expect.poll(async () => {
+      const [noteBox, detailBox] = await Promise.all([notes.boundingBox(), scroll.boundingBox()])
+      return noteBox.y + noteBox.height <= detailBox.y + 1
+    }).toBe(true)
+    await expect(scroll).toBeVisible()
+    const composer = notes.getByPlaceholder(/^(Write a note…|添加报价便笺…)$/)
+    await composer.fill('Responsive note')
+    await notes.getByRole('button', { name: /^(Add note|添加便笺)$/i }).click()
+    await expect(notes.getByText('Responsive note', { exact: true })).toBeVisible()
+    await notes.getByRole('button', { name: /^(Edit|编辑)$/ }).click()
+    await notes.locator('article textarea').fill('Updated responsive note')
+    await notes.getByRole('button', { name: /^(Save|保存)$/ }).click()
+    await expect(notes.getByText('Updated responsive note', { exact: true })).toBeVisible()
+    page.once('dialog', dialog => dialog.accept())
+    await notes.getByRole('button', { name: /^(Delete|删除)$/ }).click()
+    await expect(notes.getByText('Updated responsive note', { exact: true })).toHaveCount(0)
+    expect(savedNote).toBeNull()
+  })
+}
+
+for (const language of ['en', 'zh-CN']) {
+  test('quote workspace pages fit common desktop viewports (' + language + ')', async ({ page }, testInfo) => {
+    test.setTimeout(180_000)
+    const longCompany = 'International Enterprise Customer - 亚太区域云计算与灾难恢复服务'
+    const longDescription = 'Annual disaster recovery licence and managed maintenance for the international customer'
+    const detail = {
+      ...quote, status: 'draft', version_current: 0,
+      client_company: longCompany,
+      items: [{ ...quote.items[0], description: longDescription, list_price: '1552.1234' }],
+    }
+    const state = await setup(page, language, [{
+      id: 'responsive-product', name: longDescription,
+      description: longDescription, currency: 'USD', listPrice: 1552.1234,
+    }])
+    if (language === 'zh-CN') {
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, 'standalone', { value: true })
+      })
+    }
+    await page.route((url) => url.pathname.replace(/\/$/, '') === quotePath, route => {
+      if (route.request().method() !== 'GET') return route.fallback()
+      return route.fulfill({ json: { items: [detail], total: 1 } })
+    })
+    await page.route((url) => url.pathname.replace(/\/$/, '') === quotePath + '/' + quote.id,
+      route => route.fulfill({ json: detail }))
+    await page.route((url) => url.pathname.replace(/\/$/, '') === '/api/v1/quotation/customers/summary',
+      route => route.fulfill({ json: { customers: [{
+        company: longCompany,
+        contacts: [{ name: 'QA contact', email: 'contact@example.test', record_count: 1 }],
+        record_count: 1,
+      }] } }))
+    await page.route((url) => url.pathname.replace(/\/$/, '') === '/api/v1/quotation/audit-events',
+      route => route.fulfill({ json: { items: [], total: 0, can_export: true } }))
+    await page.route((url) => url.pathname.replace(/\/$/, '') === quotePath + '/' + quote.id + '/notes',
+      route => route.fulfill({ json: { items: [], total: 0 } }))
+
+    const viewports = [[1280, 720], [1366, 768], [1440, 900],
+      [1512, 982], [1536, 864], [1728, 1117], [1920, 1080],
+      [2560, 1440]]
+    const pages = [
+      ['/quotation/details/' + quote.id, '#quote-details-root', 'detail'],
+      ['/quotation/list', '#quote-list-root', 'list'],
+      ['/quotation/dashboard', '#dashboard-root', 'dashboard'],
+      ['/quotation/customers', '#app-scroll-stage section', 'customers'],
+      ['/quotation/catalog', '#catalog-manager-root', 'catalog'],
+      ['/quotation/audit', '#app-scroll-stage section', 'audit'],
+    ]
+    for (const [path, selector, name] of pages) {
+      await page.goto(path)
+      const root = page.locator(selector).first()
+      await expect(root).toBeVisible()
+      if (name === 'detail') {
+        await expect(page.locator('[data-quotation-pages]')).toBeVisible()
+        await expect(root).toContainText(longDescription)
+      }
+      if (name === 'list' || name === 'customers') {
+        await expect(root).toContainText(longCompany)
+      }
+      for (const [width, height] of viewports) {
+        await page.setViewportSize({ width, height })
+        await expect.poll(() => root.evaluate((element) => {
+          const stage = document.querySelector('#app-scroll-stage')
+          const rect = element.getBoundingClientRect()
+          const bounds = stage.getBoundingClientRect()
+          const style = getComputedStyle(stage)
+          const usable = stage.clientWidth - parseFloat(style.paddingLeft)
+            - parseFloat(style.paddingRight)
+          return rect.width >= usable * 0.98
+            && stage.scrollWidth <= stage.clientWidth + 1
+            && document.documentElement.scrollWidth <= innerWidth + 1
+            && rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1
+        }), { message: name + ' at ' + width + 'x' + height }).toBe(true)
+        if (name === 'detail' || width === 1366 || (width === 2560 && height === 1440)) {
+          await capture(page, testInfo, name + '-' + width + 'x' + height)
+        }
+      }
+    }
+    expect(state.quoteWrites).toEqual([])
+    expect(state.catalogWrites).toEqual([])
+  })
+}

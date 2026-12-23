@@ -948,7 +948,7 @@ function displayQuoteDate(quote: Quotation): string {
 <template>
   <div
     id="quote-list-root"
-    class="flex h-full min-h-[calc(100dvh-7.0625rem)] flex-col gap-3"
+    class="mx-auto flex h-full w-full min-w-0 min-h-[calc(100dvh-7.0625rem)] flex-col gap-3"
   >
     <div
       id="filter-panel"

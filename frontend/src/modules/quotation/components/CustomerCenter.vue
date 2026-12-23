@@ -122,7 +122,7 @@ function saveContact() {
 </script>
 
 <template>
-  <section class="space-y-4">
+  <section class="mx-auto w-full min-w-0 space-y-4">
     <div class="dm-card flex flex-wrap items-center justify-between gap-4 p-5">
       <div>
         <h2 class="text-xl font-bold text-dm-text">{{ t('quotation.customerCenter.title') }}</h2>

@@ -95,7 +95,7 @@ test('dashboard width chain shrinks after moving between displays', () => {
   )
   assert.match(
     dashboardSource,
-    /id="dashboard-root"[\s\S]{0,100}class="min-w-0 max-w-full space-y-4 overflow-x-hidden"/
+    /id="dashboard-root"[\s\S]{0,100}class="mx-auto w-full min-w-0 space-y-4 overflow-x-hidden"/
   )
   assert.match(
     dashboardSource,

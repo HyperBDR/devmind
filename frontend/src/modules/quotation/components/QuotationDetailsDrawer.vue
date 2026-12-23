@@ -168,15 +168,9 @@ onBeforeUnmount(() => {
               leave-to="translate-x-full"
             >
               <DialogPanel
-                class="pointer-events-auto flex h-full w-screen max-w-[1120px] flex-col bg-slate-50 shadow-2xl"
+                class="pointer-events-auto flex h-full w-[calc(100vw-0.5rem)] max-w-[1880px] flex-col bg-slate-50 shadow-2xl"
                 data-quotation-detail-drawer
               >
-                <QuotationNotesPopover
-                  v-if="quote"
-                  :quotation="quote"
-                  display-mode="panel"
-                />
-
                 <header
                   class="flex shrink-0 items-center justify-between gap-4 border-b border-dm-border bg-white px-4 py-3 sm:px-5"
                 >
@@ -203,48 +197,55 @@ onBeforeUnmount(() => {
                   </button>
                 </header>
 
-                <div
-                  class="quotation-drawer-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-3 sm:p-5"
-                  data-quotation-drawer-scroll
-                >
-                  <div
-                    v-if="loading"
-                    class="flex min-h-64 items-center justify-center gap-2 rounded-xl border border-dm-border bg-white text-sm text-dm-text-tertiary"
-                    role="status"
-                  >
-                    <LoaderCircle class="h-5 w-5 animate-spin" />
-                    {{ t('quotation.pages.list.drawerLoading') }}
-                  </div>
-
-                  <div
-                    v-else-if="error"
-                    class="flex min-h-64 flex-col items-center justify-center gap-3 rounded-xl border border-rose-200 bg-white px-5 text-center"
-                    role="alert"
-                  >
-                    <p class="max-w-lg text-sm font-medium text-rose-700">
-                      {{ error }}
-                    </p>
-                    <button
-                      type="button"
-                      class="inline-flex items-center gap-1.5 rounded-lg border border-dm-border bg-white px-3 py-2 text-sm font-semibold text-dm-text transition hover:bg-slate-50 focus:outline-hidden focus:ring-2 focus:ring-blue-200"
-                      @click="loadQuote"
-                    >
-                      <RefreshCw class="h-4 w-4" />
-                      {{ t('quotation.pages.list.drawerRetry') }}
-                    </button>
-                  </div>
-
-                  <QuotationDetails
-                    v-else-if="quote"
-                    embedded
-                    :quote="quote"
-                    :current-user="currentUser"
-                    @back="close"
-                    @edit-quote="handleEditQuote"
-                    @archive-checked="(id, result) => emit('archiveChecked', id, result)"
-                    @archive-settled="(id) => emit('archiveSettled', id)"
-                    @update-quote-status="handleUpdateQuoteStatus"
+                <div class="flex min-h-0 flex-1 flex-col lg:flex-row">
+                  <QuotationNotesPopover
+                    v-if="quote"
+                    :quotation="quote"
+                    display-mode="panel"
                   />
+                  <div
+                    class="quotation-drawer-scroll min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain p-3 sm:p-5"
+                    data-quotation-drawer-scroll
+                  >
+                    <div
+                      v-if="loading"
+                      class="flex min-h-64 items-center justify-center gap-2 rounded-xl border border-dm-border bg-white text-sm text-dm-text-tertiary"
+                      role="status"
+                    >
+                      <LoaderCircle class="h-5 w-5 animate-spin" />
+                      {{ t('quotation.pages.list.drawerLoading') }}
+                    </div>
+
+                    <div
+                      v-else-if="error"
+                      class="flex min-h-64 flex-col items-center justify-center gap-3 rounded-xl border border-rose-200 bg-white px-5 text-center"
+                      role="alert"
+                    >
+                      <p class="max-w-lg text-sm font-medium text-rose-700">
+                        {{ error }}
+                      </p>
+                      <button
+                        type="button"
+                        class="inline-flex items-center gap-1.5 rounded-lg border border-dm-border bg-white px-3 py-2 text-sm font-semibold text-dm-text transition hover:bg-slate-50 focus:outline-hidden focus:ring-2 focus:ring-blue-200"
+                        @click="loadQuote"
+                      >
+                        <RefreshCw class="h-4 w-4" />
+                        {{ t('quotation.pages.list.drawerRetry') }}
+                      </button>
+                    </div>
+
+                    <QuotationDetails
+                      v-else-if="quote"
+                      embedded
+                      :quote="quote"
+                      :current-user="currentUser"
+                      @back="close"
+                      @edit-quote="handleEditQuote"
+                      @archive-checked="(id, result) => emit('archiveChecked', id, result)"
+                      @archive-settled="(id) => emit('archiveSettled', id)"
+                      @update-quote-status="handleUpdateQuoteStatus"
+                    />
+                  </div>
                 </div>
               </DialogPanel>
             </TransitionChild>
