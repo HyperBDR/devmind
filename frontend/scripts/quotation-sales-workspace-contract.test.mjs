@@ -558,7 +558,7 @@ test('Invoice list filters sales records through backend query parameters', () =
   assert.match(invoiceList, /customerAddress/)
   assert.match(invoiceList, /invoice\.contact_email/)
   assert.match(invoiceList, /invoice\.customer_address/)
-  assert.match(invoiceList, /class="dm-card overflow-visible"/)
+  assert.match(invoiceList, /class="dm-card [^"]*overflow-visible"/)
   assert.doesNotMatch(invoiceList, /class="dm-card overflow-hidden"/)
   assert.match(invoiceList, /dm-input h-9 w-full py-1\.5 !pl-9 !pr-9/)
   assert.match(baseDatePicker, /!pl-9 !pr-9/)
