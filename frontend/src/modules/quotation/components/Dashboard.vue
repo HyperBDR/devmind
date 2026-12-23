@@ -743,7 +743,7 @@ onMounted(async () => {
 <template>
   <div
     id="dashboard-root"
-    class="min-w-0 max-w-full space-y-4 overflow-x-hidden"
+    class="mx-auto w-full min-w-0 space-y-4 overflow-x-hidden"
   >
     <div
       id="dashboard-overview-header"

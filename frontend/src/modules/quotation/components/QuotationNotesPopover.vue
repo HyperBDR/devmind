@@ -41,6 +41,7 @@ const editingId = ref<string | null>(null)
 const editingContent = ref('')
 const triggerGuideVisible = ref(false)
 const floatingPosition = ref({ left: 0, top: 96 })
+const floating = ref(false)
 const viewport = ref({ width: 0, height: 0 })
 let requestId = 0
 let dragStart: { x: number; y: number; left: number; top: number } | null = null
@@ -49,7 +50,6 @@ let dragPointerId: number | null = null
 let dragged = false
 
 const TRIGGER_POSITION_STORAGE_KEY = 'quotation-notes-trigger-position'
-const PANEL_POSITION_STORAGE_KEY = 'quotation-notes-panel-position'
 const TRIGGER_GUIDE_VERSION = 'quotation-notes-trigger-guide-v1'
 const VIEWPORT_MARGIN = 12
 const NOTES_CACHE_TTL_MS = 30_000
@@ -60,9 +60,6 @@ const notesCache = new Map<
 
 const enabled = computed(() => Boolean(props.quotation?.id))
 const panelMode = computed(() => props.displayMode === 'panel')
-const positionStorageKey = computed(() =>
-  panelMode.value ? PANEL_POSITION_STORAGE_KEY : TRIGGER_POSITION_STORAGE_KEY
-)
 const triggerGuideStorageKey = computed(
   () => `${TRIGGER_GUIDE_VERSION}:${props.guideUserKey}`
 )
@@ -97,6 +94,11 @@ function updateViewport() {
     width: window.innerWidth,
     height: window.innerHeight
   }
+  if (!floating.value) {
+    const rect = root.value?.getBoundingClientRect()
+    if (rect) floatingPosition.value = { left: rect.left, top: rect.top }
+    return
+  }
   floatingPosition.value = clampPosition(
     floatingPosition.value.left,
     floatingPosition.value.top
@@ -105,7 +107,7 @@ function updateViewport() {
 
 function savePosition() {
   window.localStorage.setItem(
-    positionStorageKey.value,
+    TRIGGER_POSITION_STORAGE_KEY,
     JSON.stringify(floatingPosition.value)
   )
 }
@@ -116,6 +118,7 @@ function handleDragMove(event: PointerEvent) {
   const deltaY = event.clientY - dragStart.y
   if (!dragged && Math.hypot(deltaX, deltaY) < 4) return
   dragged = true
+  floating.value = true
   event.preventDefault()
   floatingPosition.value = clampPosition(
     dragStart.left + deltaX,
@@ -145,11 +148,12 @@ function startDragging(event: PointerEvent) {
   dragHandle = event.currentTarget as HTMLElement
   dragPointerId = event.pointerId
   dragHandle.setPointerCapture(event.pointerId)
+  const rect = root.value?.getBoundingClientRect()
   dragStart = {
     x: event.clientX,
     y: event.clientY,
-    left: floatingPosition.value.left,
-    top: floatingPosition.value.top
+    left: rect?.left ?? floatingPosition.value.left,
+    top: rect?.top ?? floatingPosition.value.top
   }
   dragged = false
   window.addEventListener('pointermove', handleDragMove, { passive: false })
@@ -235,6 +239,7 @@ function toggle() {
     return
   }
   dismissTriggerGuide()
+  updateViewport()
   open.value = !open.value
 }
 
@@ -366,27 +371,25 @@ watch(
 )
 
 onMounted(() => {
+  if (panelMode.value) return
   viewport.value = { width: window.innerWidth, height: window.innerHeight }
-  const drawerLeft = Math.max(0, window.innerWidth - 1120)
-  const defaultLeft = panelMode.value
-    ? Math.max(
-        VIEWPORT_MARGIN,
-        drawerLeft - (root.value?.offsetWidth || 340) - 12
-      )
-    : window.innerWidth - (root.value?.offsetWidth || 96) - 24
-  const defaultTop = panelMode.value ? 76 : 96
   let storedPosition: { left?: number; top?: number } = {}
   try {
     storedPosition = JSON.parse(
-      window.localStorage.getItem(positionStorageKey.value) || '{}'
+      window.localStorage.getItem(TRIGGER_POSITION_STORAGE_KEY) || '{}'
     )
   } catch {
     storedPosition = {}
   }
-  floatingPosition.value = clampPosition(
-    Number.isFinite(storedPosition.left) ? storedPosition.left! : defaultLeft,
-    Number.isFinite(storedPosition.top) ? storedPosition.top! : defaultTop
-  )
+  if (Number.isFinite(storedPosition.left) &&
+      Number.isFinite(storedPosition.top)) {
+    floating.value = true
+    floatingPosition.value = clampPosition(
+      storedPosition.left!, storedPosition.top!
+    )
+  } else {
+    updateViewport()
+  }
   if (!panelMode.value) {
     try {
       triggerGuideVisible.value =
@@ -409,11 +412,26 @@ onBeforeUnmount(() => {
 <template>
   <div
     ref="root"
-    class="fixed inline-flex"
-    :class="panelMode ? 'z-[80] w-[min(340px,calc(100vw-2rem))]' : 'z-[60]'"
-    :style="floatingStyle"
+    class="inline-flex"
+    :class="panelMode
+      ? panelVisible
+        ? 'min-h-0 w-full shrink-0 p-3 lg:w-[320px] lg:pr-0'
+        : 'shrink-0 self-start p-3'
+      : floating ? 'fixed z-[60]' : 'relative z-[60]'"
+    :style="!panelMode && floating ? floatingStyle : undefined"
     @click.capture="handleRootClick"
   >
+    <button
+      v-if="panelMode && !panelVisible"
+      type="button"
+      class="inline-flex h-9 items-center gap-1.5 rounded-lg border border-dm-border bg-white px-3 text-xs font-semibold text-dm-text-secondary shadow-xs"
+      :aria-expanded="panelVisible"
+      @click="panelVisible = true"
+    >
+      <MessageSquareText class="h-4 w-4" />
+      {{ t('quotation.pages.create.notesButton') }}
+    </button>
+
     <button
       v-if="!panelMode"
       type="button"
@@ -478,7 +496,7 @@ onBeforeUnmount(() => {
       class="z-50 flex flex-col overflow-hidden rounded-xl border border-dm-border bg-white text-left shadow-2xl"
       :class="
         panelMode
-          ? 'relative h-[calc(100vh-88px)] w-full'
+          ? 'relative h-[min(360px,50dvh)] w-full lg:h-full'
           : [
               'absolute max-h-[calc(100vh-8rem)] w-[min(430px,calc(100vw-2rem))]',
               popoverOpensLeft ? 'right-0' : 'left-0',
@@ -492,8 +510,6 @@ onBeforeUnmount(() => {
       <template v-if="quotation">
         <div
           class="flex items-start justify-between gap-3 border-b border-dm-border px-4 py-3.5"
-          :class="panelMode ? 'touch-none cursor-grab select-none' : ''"
-          @pointerdown="panelMode && startDragging($event)"
         >
           <div class="min-w-0">
             <h3 class="truncate text-sm font-bold text-dm-text">
@@ -533,7 +549,7 @@ onBeforeUnmount(() => {
           {{ t('quotation.pages.create.notesVisibility') }}
         </div>
 
-        <div class="min-h-32 flex-1 overflow-y-auto px-4">
+        <div class="min-h-0 flex-1 overflow-y-auto px-4">
           <div
             v-if="loading"
             class="flex min-h-32 items-center justify-center gap-2 text-xs text-dm-text-tertiary"

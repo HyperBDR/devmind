@@ -336,7 +336,7 @@ onMounted(() => void loadEvents())
 </script>
 
 <template>
-  <section class="space-y-5">
+  <section class="mx-auto w-full min-w-0 space-y-5">
     <div class="flex flex-wrap items-end justify-between gap-4">
       <div>
         <h1 class="text-2xl font-semibold tracking-tight text-dm-text">

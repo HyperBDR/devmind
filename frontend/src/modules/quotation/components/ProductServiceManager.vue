@@ -378,7 +378,7 @@ watch(
 
 
 <template>
-  <div id="catalog-manager-root" class="space-y-5">
+  <div id="catalog-manager-root" class="mx-auto w-full min-w-0 space-y-5">
     <header>
       <h2 class="text-xl font-bold text-dm-text">{{ t('quotation.pages.catalog.catalogTitle') }}</h2>
       <p class="mt-1 text-sm text-dm-text-tertiary">{{ t('quotation.pages.catalog.catalogSubtitle') }}</p>

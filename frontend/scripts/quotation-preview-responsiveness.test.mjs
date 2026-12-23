@@ -87,5 +87,5 @@ test('history controls expose a localized accessible name', () => {
 test('visible pages fit the preview pane without scaling the measurement', () => {
   assert.match(preview, /observer\.observe\(frameElement\.value!\)/)
   assert.match(preview, /:style="\{ width: previewFrameWidth, zoom: fitScale \}"/)
-  assert.match(preview, /Math\.min\(1, availableWidth\.value \/ parseFloat\(previewFrameWidth\.value\)\)/)
+  assert.match(preview, /return props\.fillWidth \? scale : Math\.min\(1\.6, scale\)/)
 })

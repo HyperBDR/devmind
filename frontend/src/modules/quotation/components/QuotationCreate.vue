@@ -1602,8 +1602,8 @@ const itemErrorEntries = computed(() =>
 </script>
 
 <template>
-  <div id="create-quote-root" class="mx-auto max-w-[1680px] space-y-6">
-    <div class="flex items-center justify-between dm-card p-4 shadow-xs">
+  <div id="create-quote-root" class="quotation-create-layout mx-auto w-full space-y-6">
+    <div class="flex flex-wrap items-center justify-between gap-3 dm-card p-4 shadow-xs">
       <div>
         <h2 class="text-base font-bold text-dm-text">
           {{ editingQuote ? t('quotation.pages.create.titleEdit') : t('quotation.pages.create.titleCreate') }}
@@ -1635,11 +1635,14 @@ const itemErrorEntries = computed(() =>
       </div>
     </div>
 
-    <div ref="resizeContainerRef" class="flex flex-col gap-6 xl:flex-row xl:items-start xl:gap-0">
+    <div
+      ref="resizeContainerRef"
+      class="quotation-create-panes"
+      :style="{ '--preview-pane-width': `${previewWidthPercent}%` }"
+    >
       <div
         data-testid="quote-form-pane"
-        class="space-y-6 xl:min-w-[360px] xl:basis-[calc(var(--form-pane-width)-8px)] xl:pr-3"
-        :style="{ '--form-pane-width': `${100 - previewWidthPercent}%` }"
+        class="quotation-form-pane min-w-0 space-y-6"
       >
         <div class="space-y-6">
           <!-- Step 1 -->
@@ -1661,7 +1664,7 @@ const itemErrorEntries = computed(() =>
               />
             </div>
 
-            <div class="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
+            <div class="grid grid-cols-1 gap-4 text-sm quotation-form-grid-two">
               <div>
                 <label class="mb-1 block font-semibold text-dm-text-tertiary">
                   {{ t('quotation.pages.create.quoteDate') }}
@@ -1694,7 +1697,7 @@ const itemErrorEntries = computed(() =>
                 </span>
               </div>
 
-              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div class="grid grid-cols-1 gap-3 quotation-form-grid-two">
                 <div>
                   <label class="mb-1 block font-semibold text-dm-text-tertiary">
                     {{ t('quotation.pages.create.productLine') }}
@@ -1789,7 +1792,7 @@ const itemErrorEntries = computed(() =>
                     <X class="h-3.5 w-3.5" />
                   </button>
                 </div>
-                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div class="grid grid-cols-1 gap-3 quotation-form-grid-two">
                   <div>
                     <label class="mb-1 block font-semibold text-dm-text-tertiary">
                       {{ t('quotation.pages.create.productLineName') }}
@@ -1886,7 +1889,7 @@ const itemErrorEntries = computed(() =>
               <h3 class="text-sm font-bold text-dm-text">{{ t('quotation.pages.create.step2Title') }}</h3>
             </div>
 
-            <div class="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
+            <div class="grid grid-cols-1 gap-4 text-sm quotation-form-grid-two">
               <div>
                 <label class="mb-1 block font-semibold text-dm-text-tertiary">
                   {{ t('quotation.pages.create.customerCompany') }}
@@ -1969,9 +1972,9 @@ const itemErrorEntries = computed(() =>
               </div>
 
               <div
-                class="grid grid-cols-1 gap-3 rounded-lg border border-dm-border-light bg-[#fafafa]/60 p-3 sm:col-span-2 sm:grid-cols-3"
+                class="grid grid-cols-1 gap-3 rounded-lg border border-dm-border-light bg-[#fafafa]/60 p-3 quotation-form-span-two quotation-form-grid-three"
               >
-                <div class="flex items-center justify-between sm:col-span-3">
+                <div class="flex items-center justify-between col-span-full">
                   <span class="text-xs font-bold uppercase tracking-wider text-dm-text-tertiary">
                     {{ t('quotation.pages.create.billToSection') }}
                   </span>
@@ -2071,7 +2074,7 @@ const itemErrorEntries = computed(() =>
               <h3 class="text-sm font-bold text-dm-text">{{ t('quotation.pages.create.step3Title') }}</h3>
             </div>
 
-            <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div class="grid grid-cols-1 gap-4 quotation-form-grid-three">
               <div>
                 <label class="mb-1 block font-semibold text-dm-text-tertiary">
                   {{ t('quotation.pages.create.contactPerson') }}
@@ -2125,7 +2128,7 @@ const itemErrorEntries = computed(() =>
                 </p>
               </div>
 
-              <div class="sm:col-span-3">
+              <div class="col-span-full">
                 <label class="mb-1 block font-semibold text-dm-text-tertiary">
                   {{ t('quotation.pages.create.projectName') }}
                   <span class="text-red-500">*</span>
@@ -2465,7 +2468,7 @@ const itemErrorEntries = computed(() =>
               <div
                 class="space-y-3 rounded-lg border border-dm-border-light bg-[#fafafa]/70 p-3"
               >
-                <div class="grid grid-cols-1 items-end gap-3 2xl:grid-cols-[minmax(0,1fr)_220px]">
+                <div class="grid grid-cols-1 items-end gap-3 quotation-form-grid-custom-total">
                 <div class="min-w-0 space-y-3">
                   <div>
                     <label class="mb-1 block font-semibold text-dm-text-tertiary">
@@ -2750,7 +2753,7 @@ const itemErrorEntries = computed(() =>
       <button
         type="button"
         data-testid="quote-preview-resizer"
-        class="group relative hidden w-6 shrink-0 cursor-col-resize items-center justify-center xl:sticky xl:top-6 xl:flex xl:h-[calc(100vh-3rem)] xl:self-start"
+        class="quotation-preview-resizer group relative hidden w-6 shrink-0 cursor-col-resize items-center justify-center"
         :aria-label="t('quotation.pages.create.previewResizeLabel')"
         :title="t('quotation.pages.create.previewResizeTitle')"
         @pointerdown="handleResizeStart"
@@ -2765,8 +2768,7 @@ const itemErrorEntries = computed(() =>
 
       <div
         data-testid="quote-preview-pane"
-        class="xl:sticky xl:top-6 xl:flex xl:min-w-[520px] xl:basis-[calc(var(--preview-pane-width)-8px)] xl:self-start xl:pl-3"
-        :style="{ '--preview-pane-width': `${previewWidthPercent}%` }"
+        class="quotation-preview-pane min-w-0"
       >
         <div class="flex w-full flex-col">
           <div
@@ -2777,6 +2779,7 @@ const itemErrorEntries = computed(() =>
               v-else
               :quote="previewQuote"
               :current-user="currentUser"
+              fill-width
               adaptive-spacing
               :official-version="officialPreviewVersion"
             />
@@ -2788,6 +2791,61 @@ const itemErrorEntries = computed(() =>
 </template>
 
 <style>
+.quotation-create-layout {
+  container: quotation-create / inline-size;
+}
+
+.quotation-create-panes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+}
+
+.quotation-form-pane {
+  container: quotation-form / inline-size;
+}
+
+@container quotation-create (min-width: 940px) {
+  .quotation-create-panes {
+    grid-template-columns: minmax(0, 1fr) 24px
+      clamp(480px, calc(var(--preview-pane-width) - 12px), calc(100% - 444px));
+    align-items: start;
+    gap: 0;
+  }
+
+  .quotation-preview-resizer {
+    display: flex;
+    position: sticky;
+    top: 1.5rem;
+    height: calc(100vh - 3rem);
+  }
+
+  .quotation-preview-pane {
+    position: sticky;
+    top: 1.5rem;
+  }
+}
+
+@container quotation-form (min-width: 400px) {
+  .quotation-form-grid-two {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .quotation-form-span-two {
+    grid-column: span 2;
+  }
+
+  .quotation-form-grid-three {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container quotation-form (min-width: 680px) {
+  .quotation-form-grid-custom-total {
+    grid-template-columns: minmax(0, 1fr) 220px;
+  }
+}
+
 .quotation-line-items-section {
   container: quotation-line-items / inline-size;
 }

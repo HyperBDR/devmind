@@ -116,7 +116,7 @@ watch(
 <template>
   <div
     ref="container"
-    class="mx-auto w-full max-w-[721px] space-y-4"
+    class="mx-auto w-full space-y-4"
     data-quotation-official-pdf
   >
     <div v-for="(page, index) in pages" :key="page.pageNumber" class="relative">

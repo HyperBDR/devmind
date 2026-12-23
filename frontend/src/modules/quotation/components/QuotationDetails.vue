@@ -383,7 +383,7 @@ function setStatus(status: QuoteStatus) {
 <template>
   <div
     id="quote-details-root"
-    :class="embedded ? 'space-y-0' : 'mx-auto max-w-[1500px] space-y-5'"
+    :class="embedded ? 'min-w-0 space-y-0' : 'mx-auto w-full space-y-5'"
   >
     <div
       v-if="!embedded && quote.status === 'Cancelled'"
