@@ -220,6 +220,36 @@ const routes = [
     }
   },
   {
+    path: '/quotation/sales/credits',
+    name: 'QuoteDeskCredits',
+    component: () => import('@/pages/QuotationSales.vue'),
+    meta: {
+      requiresAuth: true,
+      requiredFeature: 'sales_management',
+      requiredInvoiceCapability: 'edit'
+    }
+  },
+  {
+    path: '/quotation/sales/credits/create',
+    name: 'QuoteDeskCreditCreate',
+    component: () => import('@/pages/QuotationSales.vue'),
+    meta: {
+      requiresAuth: true,
+      requiredFeature: 'sales_management',
+      requiredInvoiceCapability: 'edit'
+    }
+  },
+  {
+    path: '/quotation/sales/credits/:creditId',
+    name: 'QuoteDeskCreditDetail',
+    component: () => import('@/pages/QuotationSales.vue'),
+    meta: {
+      requiresAuth: true,
+      requiredFeature: 'sales_management',
+      requiredInvoiceCapability: 'edit'
+    }
+  },
+  {
     path: '/quotation/sales/create',
     name: 'QuoteDeskInvoiceCreate',
     component: () => import('@/pages/QuotationSales.vue'),
@@ -526,6 +556,10 @@ router.beforeEach(async (to, from, next) => {
       return
     }
 
+    if (to.path.startsWith('/quotation/sales/credits') && !userStore.userInfo?.access_profile?.invoice_credit) {
+      next('/quotation/sales/invoices')
+      return
+    }
     if (
       to.meta.requiredQuotationAdmin &&
       userStore.userInfo &&

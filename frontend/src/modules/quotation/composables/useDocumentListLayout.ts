@@ -16,10 +16,17 @@ export function useDocumentListLayout(table: Ref<HTMLTableElement | null>) {
         contents.reduce((width, content) => {
           const cell = content.closest('td')
           if (!cell) return width
-          // The span or action strip has intrinsic width independently of its cell.
+          // Measure buttons without the flexible space after Credit.
+          const children = Array.from(content.children)
+            .filter(child => child.getClientRects().length)
+          const intrinsic = content.querySelector('.dm-credit-action')
+            ? children.reduce((sum, child) =>
+                sum + child.getBoundingClientRect().width, 0)
+              + (children.length - 1) * parseFloat(getComputedStyle(content).gap)
+            : content.getBoundingClientRect().width
           const padding = cell.offsetWidth - cell.clientWidth
           const style = getComputedStyle(cell)
-          return Math.max(width, Math.ceil(content.getBoundingClientRect().width
+          return Math.max(width, Math.ceil(intrinsic
             + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)
             + padding + 1))
         }, minimum)

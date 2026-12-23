@@ -631,3 +631,65 @@ class InvoiceParseResult(models.Model):
                 name="invoice_parse_doc_status",
             ),
         ]
+
+
+class CreditNote(models.Model):
+    """A posted invoice reduction. Voids retain the original audit trail."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    invoice = models.ForeignKey(
+        Invoice, on_delete=models.PROTECT, related_name="credits"
+    )
+    amount = models.DecimalField(max_digits=18, decimal_places=2)
+    reason = models.CharField(max_length=500)
+    created_at = models.DateTimeField(auto_now_add=True)
+    creator = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT
+    )
+    voided_at = models.DateTimeField(null=True)
+    voided_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="+",
+        null=True,
+    )
+    void_reason = models.CharField(max_length=500, blank=True)
+    number = models.CharField(max_length=32, unique=True, null=True)
+    draft = models.BooleanField(default=False, db_default=False)
+    issue_date = models.DateField(null=True)
+    description = models.CharField(
+        max_length=500, blank=True, default="", db_default=""
+    )
+    terms = models.TextField(blank=True, default="", db_default="")
+    tax = models.DecimalField(
+        max_digits=18, decimal_places=2, default=0, db_default=0
+    )
+    invoice_snapshot = models.JSONField(default=dict, db_default={})
+    request_key = models.UUIDField(null=True, blank=True)
+    full = models.BooleanField(default=False, db_default=False)
+    language = models.CharField(max_length=5, default="en", db_default="en")
+    issued_pdf = models.BinaryField(null=True, editable=False)
+    signatory_name = models.CharField(
+        max_length=120, blank=True, default="", db_default=""
+    )
+    signatory_title = models.CharField(
+        max_length=120, blank=True, default="", db_default=""
+    )
+    issuer_signature = models.TextField(
+        blank=True, default="", db_default=""
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["invoice", "request_key"],
+                name="invoice_credit_request_key_unique",
+            ),
+        ]
+
+
+class CreditSequence(models.Model):
+    """Allocate numbers only when issuing a credit note."""
+
+    month = models.CharField(primary_key=True, max_length=6)
+    last = models.PositiveIntegerField(default=0)

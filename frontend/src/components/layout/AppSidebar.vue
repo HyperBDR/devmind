@@ -658,7 +658,7 @@
             class="nav-item nav-item-parent w-full"
             :class="[
               collapsed && !isMobile ? 'nav-item-collapsed' : '',
-              route.path.startsWith('/quotation/sales')
+              route.path.startsWith('/quotation/sales') && !route.path.startsWith('/quotation/sales/credits')
                 ? 'quotation-parent-active'
                 : ''
             ]"
@@ -785,6 +785,36 @@
             </router-link>
           </div>
           </Transition>
+        </div>
+
+        <div
+          v-if="isQuotationPlatform && userStore.user?.access_profile?.invoice_credit"
+          class="menu-group"
+          :class="collapsed && !isMobile ? 'menu-group-collapsed' : ''"
+        >
+          <button
+            type="button"
+            class="nav-item nav-item-parent w-full"
+            :class="[collapsed && !isMobile ? 'nav-item-collapsed' : '', route.path.startsWith('/quotation/sales/credits') ? 'quotation-parent-active' : '']"
+            :aria-expanded="creditMenuOpen"
+            :title="collapsed && !isMobile ? (locale.startsWith('zh') ? '贷项通知单' : 'Credit Notes') : undefined"
+            @click="creditMenuOpen = !creditMenuOpen"
+          >
+            <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path d="M4 3h16v18l-4-2-4 2-4-2-4 2zM8 11h8"/></svg>
+            <span v-if="isMobile || !collapsed" class="flex-1 text-left">{{ locale.startsWith('zh') ? '贷项通知单' : 'Credit Notes' }}</span>
+            <svg v-if="isMobile || !collapsed" class="h-4 w-4" :class="creditMenuOpen ? 'rotate-90' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path d="m9 5 7 7-7 7"/></svg>
+          </button>
+          <div v-if="creditMenuOpen || (collapsed && !isMobile)" class="submenu" :class="collapsed && !isMobile ? 'submenu-flyout' : ''">
+            <div v-if="collapsed && !isMobile" class="submenu-flyout-title">{{ locale.startsWith('zh') ? '贷项通知单' : 'Credit Notes' }}</div>
+            <router-link to="/quotation/sales/credits" class="nav-item nav-item-child" :class="route.path.startsWith('/quotation/sales/credits') && route.path !== '/quotation/sales/credits/create' ? 'nav-item-active' : ''" @click="isMobile && $emit('close')">
+              <span class="quotation-nav-icon" aria-hidden="true"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path d="M8 3h12v17H8zM4 7h4v15H4z"/></svg></span>
+              <span>{{ locale.startsWith('zh') ? '贷项通知单列表' : 'All Credit Notes' }}</span>
+            </router-link>
+            <router-link to="/quotation/sales/credits/create" class="nav-item nav-item-child" :class="route.path === '/quotation/sales/credits/create' ? 'nav-item-active' : ''" @click="isMobile && $emit('close')">
+              <span class="quotation-nav-icon" aria-hidden="true"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg></span>
+              <span>{{ locale.startsWith('zh') ? '新建贷项通知单' : 'New Credit Note' }}</span>
+            </router-link>
+          </div>
         </div>
 
         <template
@@ -940,7 +970,7 @@ defineProps({
 
 const emit = defineEmits(['close', 'toggle-collapse'])
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
@@ -962,6 +992,7 @@ const cloudBillingMenuOpen = ref(true)
 const dataCollectorMenuOpen = ref(true)
 const quotationMenuOpen = ref(true)
 const salesMenuOpen = ref(true)
+const creditMenuOpen = ref(true)
 
 // Load expanded state from localStorage
 const loadExpandedState = () => {

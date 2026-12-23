@@ -82,6 +82,7 @@ export interface InvoiceRecord {
   subtotal_amount: string
   tax_amount: string
   total_amount: string
+  credit_summary?: { credited: string; remaining: string }
   notes: string
   additional_notes: string
   remarks: string

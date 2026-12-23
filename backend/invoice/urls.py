@@ -18,7 +18,17 @@ from invoice.views_permissions import (
 )
 
 
+from invoice.credits import CreditPdfView, CreditView
+
 urlpatterns = [
+    path("credits", CreditView.as_view()),
+    path("credits/<uuid:note_id>", CreditView.as_view()),
+    path("credits/<uuid:note_id>/pdf", CreditPdfView.as_view()),
+    path("invoices/<str:invoice_id>/credits", CreditView.as_view()),
+    path(
+        "invoices/<str:invoice_id>/credits/<uuid:note_id>/void",
+        CreditView.as_view(),
+    ),
     path("access-permissions", InvoiceAccessGrantView.as_view()),
     path(
         "access-permissions/<int:permission_id>",
@@ -26,8 +36,13 @@ urlpatterns = [
     ),
     path("invoices", InvoiceListCreateView.as_view()),
     path("invoices/form-context", InvoiceFormContextView.as_view()),
-    path("invoices/archive-destination", InvoiceArchiveDestinationView.as_view()),
-    path("invoices/<str:invoice_id>/feishu/check", InvoiceArchiveCheckView.as_view()),
+    path(
+        "invoices/archive-destination", InvoiceArchiveDestinationView.as_view()
+    ),
+    path(
+        "invoices/<str:invoice_id>/feishu/check",
+        InvoiceArchiveCheckView.as_view(),
+    ),
     path("invoices/<str:invoice_id>", InvoiceDetailView.as_view()),
     path(
         "invoices/<str:invoice_id>/feishu",

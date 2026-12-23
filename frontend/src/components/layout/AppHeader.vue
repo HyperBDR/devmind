@@ -259,7 +259,7 @@ defineProps({
 
 defineEmits(['toggle-menu'])
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
@@ -290,7 +290,10 @@ const pageTitle = computed(() => {
     QuotationCustomers: t('quotation.customerCenter.menuLabel'),
     QuotationAudit: t('quotation.audit'),
     QuotationPermissions: t('quotation.pages.permissions.menuLabel'),
-    QuotationDetails: t('quotation.pages.details.headerTitle')
+    QuotationDetails: t('quotation.pages.details.headerTitle'),
+    QuoteDeskCredits: locale.value.startsWith('zh') ? '贷项通知单' : 'Credit notes',
+    QuoteDeskCreditCreate: locale.value.startsWith('zh') ? '创建贷项通知单' : 'Create credit note',
+    QuoteDeskCreditDetail: locale.value.startsWith('zh') ? '贷项通知单' : 'Credit note'
   }
   return routeNames[route.name] || t('common.appName')
 })

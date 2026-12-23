@@ -326,6 +326,35 @@ select option {
   padding: 0;
 }
 
+/* Credit actions use their intrinsic pill width, not the fixed icon width. */
+.dm-document-actions:has(> .dm-credit-action) {
+  width: 100%;
+}
+
+.dm-document-actions .dm-credit-action {
+  margin-right: auto;
+  width: max-content;
+  min-width: 56px;
+  flex: 0 0 auto;
+  gap: 4px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--dm-primary-bg);
+  color: var(--dm-primary);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.dm-document-actions .dm-credit-action:not(:disabled):hover {
+  filter: brightness(0.96);
+}
+
+.dm-document-actions .dm-credit-action:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .dm-document-actions-cell {
   border-left: 1px solid var(--dm-border-light);
 }
