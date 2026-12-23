@@ -72,7 +72,9 @@ const editing = computed(() =>
   [
     'QuotationCreate',
     'QuoteDeskInvoiceCreate',
-    'QuoteDeskInvoiceEdit'
+    'QuoteDeskInvoiceEdit',
+    'QuoteDeskCreditCreate',
+    'QuoteDeskCreditDetail'
   ].includes(route.name)
 )
 const available = ref('')

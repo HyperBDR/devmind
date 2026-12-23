@@ -318,6 +318,7 @@ def get_access_profile(
         'preferred_platform': preferred_platform,
         'landing_path': landing_path,
         'invoice_access': invoice_access,
+        'invoice_credit': 'edit' in invoice_access['capabilities'],
         'quotation_role': get_quotation_platform_role(user),
         'can_manage_public_attachments': can_manage_public_attachments(user),
     }

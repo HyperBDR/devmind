@@ -213,11 +213,19 @@ class InvoiceListCreateView(APIView):
             )
         total = queryset.count()
         page_start = (page - 1) * page_size
-        items = queryset[page_start : page_start + page_size]
+        items = list(queryset[page_start : page_start + page_size])
+        rows = InvoiceSerializer(items, many=True).data
+        if has_invoice_capability(request.user, InvoiceCapability.EDIT):
+            from invoice.credits import credit_list_summaries
+
+            summaries = credit_list_summaries(items)
+            for row in rows:
+                if row["id"] in summaries:
+                    row["credit_summary"] = summaries[row["id"]]
         total_pages = (total + page_size - 1) // page_size
         return Response(
             {
-                "items": InvoiceSerializer(items, many=True).data,
+                "items": rows,
                 "total": total,
                 "page": page,
                 "page_size": page_size,
@@ -315,6 +323,7 @@ class InvoiceDetailView(APIView):
         invoice = self.get_object(request, invoice_id)
         return Response(InvoiceSerializer(invoice).data)
 
+    @transaction.atomic
     def patch(self, request, invoice_id):
         _require_capability(
             request,
@@ -327,7 +336,17 @@ class InvoiceDetailView(APIView):
                 InvoiceCapability.ISSUE,
                 "Invoice issue permission is required.",
             )
+        Invoice.objects.select_for_update().filter(pk=invoice_id).first()
         invoice = self.get_object(request, invoice_id)
+        active_credit = invoice.credits.filter(
+            draft=False, voided_at__isnull=True,
+        ).exists()
+        if active_credit and request.data.get("status") in {
+            InvoiceStatus.VOID, InvoiceStatus.CANCELLED, InvoiceStatus.DRAFT,
+        }:
+            return Response(
+                {"detail": "Void effective credit notes first."}, status=409,
+            )
         if invoice.status not in {
             InvoiceStatus.DRAFT,
             InvoiceStatus.ISSUED,
@@ -382,7 +401,22 @@ class InvoiceDetailView(APIView):
                         changed_by=request.user,
                         reason=str(request.data.get("revision_reason") or ""),
                     )
+                protected = (
+                    invoice.currency, invoice.tax_rate, invoice.tax_label,
+                    invoice.subtotal_amount, invoice.tax_amount,
+                    invoice.total_amount,
+                )
                 invoice = serializer.save()
+                if active_credit and protected != (
+                    invoice.currency, invoice.tax_rate, invoice.tax_label,
+                    invoice.subtotal_amount, invoice.tax_amount,
+                    invoice.total_amount,
+                ):
+                    transaction.set_rollback(True)
+                    return Response(
+                        {"detail": "Void effective credit notes before changing "
+                         "invoice amounts, currency or tax."}, status=409,
+                    )
                 changed_fields = [
                     field
                     for field in requested_fields
@@ -432,13 +466,20 @@ class InvoiceDetailView(APIView):
             )
         return Response(InvoiceSerializer(invoice).data)
 
+    @transaction.atomic
     def delete(self, request, invoice_id):
         _require_capability(
             request,
             InvoiceCapability.EDIT,
             "Invoice edit permission is required.",
         )
+        Invoice.objects.select_for_update().filter(pk=invoice_id).first()
         invoice = self.get_object(request, invoice_id)
+        if invoice.credits.exists():
+            return Response(
+                {"detail": "Invoices with credit history cannot be modified."},
+                status=409,
+            )
         if invoice.source_type != InvoiceSourceType.MANUAL:
             return Response(
                 {"detail": "Only invoices created here can be deleted."},

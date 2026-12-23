@@ -317,6 +317,31 @@ def parse_and_create_invoice(
                 if not conflict:
                     update_data["invoice_no"] = source_number[:120]
             update_data.update(_invoice_amounts(parsed.invoice, items))
+            protected_fields = (
+                "currency", "tax_rate", "tax_label", "subtotal_amount",
+                "tax_amount", "total_amount", "document_kind",
+            )
+            if invoice.credits.filter(
+                draft=False, voided_at__isnull=True,
+            ).exists() and (
+                any(
+                    field in update_data
+                    and update_data[field] != getattr(invoice, field)
+                    for field in protected_fields
+                )
+                or update_data["status"] not in (
+                    InvoiceStatus.ISSUED, InvoiceStatus.PAID,
+                )
+            ):
+                result.status = InvoiceParseStatus.REVIEW_REQUIRED
+                result.validation_errors_json = [
+                    *result.validation_errors_json,
+                    "Effective credit notes prevent financial changes.",
+                ]
+                result.save(update_fields=[
+                    "status", "validation_errors_json", "updated_at",
+                ])
+                return invoice, True
             for field, value in update_data.items():
                 setattr(invoice, field, value)
             invoice.save(update_fields=[*update_data, "updated_at"])

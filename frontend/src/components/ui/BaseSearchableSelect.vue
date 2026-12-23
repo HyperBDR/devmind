@@ -2,13 +2,17 @@
   <Combobox
     v-model="selectedOption"
     :disabled="disabled"
-    nullable
+    :nullable="clearable"
     as="div"
     class="relative"
   >
+    <ComboboxLabel v-if="ariaLabel" class="sr-only">
+      {{ ariaLabel }}
+    </ComboboxLabel>
     <div class="relative">
       <ComboboxInput
-        class="block w-full rounded-md border border-gray-300 bg-white py-2 pl-3 pr-10 text-sm shadow-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500"
+        :class="inputClass"
+        :data-testid="testId"
         :display-value="displayOption"
         :placeholder="loading ? loadingText : placeholder"
         :disabled="disabled"
@@ -31,7 +35,8 @@
       @after-leave="query = ''"
     >
       <ComboboxOptions
-        class="absolute z-50 mt-1 max-h-64 w-full overflow-auto rounded-md border border-gray-200 bg-white py-1 text-sm shadow-lg focus:outline-none"
+        class="absolute z-50 mt-1 max-h-64 w-full overflow-auto py-1 text-sm focus:outline-none"
+        :class="panelClass"
       >
         <div v-if="loading" class="px-3 py-2 text-sm text-gray-500">
           {{ loadingText }}
@@ -57,7 +62,11 @@
             ]"
           >
             <div class="flex items-center justify-between gap-3">
-              <span class="truncate font-medium">
+              <span
+                class="min-w-0 font-medium"
+                :class="wrapLabels ? 'break-words' : 'truncate'"
+                :title="option.label"
+              >
                 {{ option.label }}
               </span>
               <span v-if="selected" class="shrink-0 text-xs text-primary-600">
@@ -83,6 +92,7 @@ import {
   Combobox,
   ComboboxButton,
   ComboboxInput,
+  ComboboxLabel,
   ComboboxOption,
   ComboboxOptions
 } from '@headlessui/vue'
@@ -115,6 +125,31 @@ const props = defineProps({
   disabled: {
     type: Boolean,
     default: false
+  },
+  ariaLabel: {
+    type: String,
+    default: undefined
+  },
+  testId: {
+    type: String,
+    default: undefined
+  },
+  inputClass: {
+    type: String,
+    default:
+      'block w-full rounded-md border border-gray-300 bg-white py-2 pl-3 pr-10 text-sm shadow-sm focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500'
+  },
+  panelClass: {
+    type: String,
+    default: 'rounded-md border border-gray-200 bg-white shadow-lg'
+  },
+  wrapLabels: {
+    type: Boolean,
+    default: false
+  },
+  clearable: {
+    type: Boolean,
+    default: true
   },
   allowCustom: {
     type: Boolean,

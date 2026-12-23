@@ -219,6 +219,44 @@ class InvoiceImportCleanupTests(TestCase):
                 document.refresh_from_db()
                 self.assertEqual(document.invoice_id, result.pk)
 
+    def test_reparse_cannot_change_invoice_with_effective_credit(self):
+        from django.contrib.auth.models import User
+        from invoice.models import CreditNote
+
+        with TemporaryDirectory() as storage_root:
+            with override_settings(INVOICE_STORAGE=storage_root):
+                invoice, document = self._linked_import()
+                invoice.currency = "MYR"
+                invoice.total_amount = Decimal("100")
+                invoice.save(update_fields=["currency", "total_amount"])
+                actor = User.objects.create_user("credit-reparse-user")
+                CreditNote.objects.create(
+                    invoice=invoice, amount=Decimal("10"),
+                    reason="Adjustment", creator=actor,
+                )
+                parsed = ParsedInvoiceDocumentData(
+                    invoice=ParsedInvoice(
+                        invoice_no=invoice.invoice_no,
+                        invoice_date=date(2025, 3, 3),
+                        customer_name="Correct customer",
+                        currency="USD", total_amount=Decimal("125.00"),
+                    ),
+                )
+                with patch(
+                    "invoice.services.imports.parse_invoice_pdf",
+                    return_value=parsed,
+                ):
+                    result, reused = parse_and_create_invoice(document)
+                self.assertTrue(reused)
+                invoice.refresh_from_db()
+                self.assertEqual(result.pk, invoice.pk)
+                self.assertEqual(invoice.currency, "MYR")
+                self.assertEqual(invoice.total_amount, Decimal("100"))
+                self.assertEqual(
+                    InvoiceParseResult.objects.get(document=document).status,
+                    InvoiceParseStatus.REVIEW_REQUIRED,
+                )
+
     def test_valid_reparse_replaces_stale_invoice_date(self):
         with TemporaryDirectory() as storage_root:
             with override_settings(INVOICE_STORAGE=storage_root):

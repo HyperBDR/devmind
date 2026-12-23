@@ -3,6 +3,8 @@ import { computed, ref, watch } from 'vue'
 import { ArrowLeft, FileText } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
+import { useUserStore } from '@/store/user'
+import InvoiceCredits from './InvoiceCredits.vue'
 
 import { checkInvoiceArchive, getInvoice, type InvoiceRecord } from '../../api/invoices'
 import InvoicePreview, {
@@ -11,6 +13,7 @@ import InvoicePreview, {
 
 const { locale, t } = useI18n()
 const route = useRoute()
+const userStore = useUserStore()
 const props = withDefaults(defineProps<{
   invoiceId?: string
   embedded?: boolean
@@ -209,6 +212,11 @@ watch(resolvedInvoiceId, loadInvoice, { immediate: true })
         </section>
       </template>
 
+      <InvoiceCredits
+        v-if="userStore.user?.access_profile?.invoice_credit && ['issued','paid'].includes(invoice.status) && invoice.document_kind === 'invoice'"
+        :invoice="invoice"
+        show-summary
+      />
       <section class="dm-card p-4">
         <div class="mb-3 flex items-center gap-2">
           <FileText class="h-4 w-4 text-dm-primary" />

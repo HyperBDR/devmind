@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import InvoiceCredits from './InvoiceCredits.vue'
+import { cents, money } from '../../utils/creditMath'
 import {
   computed,
   nextTick,
@@ -879,10 +881,23 @@ onBeforeUnmount(() => {
                 v-if="columnIsVisible('total')"
                 class="text-right font-medium tabular-nums"
               >
-                <span class="dm-document-amount">{{ formatAmount(invoice) }}</span>
+                <div class="dm-document-amount">
+                  <div>{{ formatAmount(invoice) }}</div>
+                  <div
+                    v-if="invoice.credit_summary && cents(invoice.credit_summary.credited) > 0n"
+                    class="mt-1 text-xs font-medium text-amber-700"
+                    data-testid="invoice-credited-amount"
+                  >
+                    {{ cents(invoice.credit_summary.remaining) <= 0n
+                      ? (locale.startsWith('zh') ? '全额冲减' : 'Fully credited')
+                      : (locale.startsWith('zh') ? '已冲减' : 'Credited') + ' - ' + money(invoice.credit_summary.credited, invoice.currency)
+                    }}
+                  </div>
+                </div>
               </td>
               <td class="dm-document-actions-cell text-right">
-                <div class="dm-document-actions">
+                <div class="dm-document-actions" v-if="userStore.userHasInvoiceCapability('edit')">
+                  <InvoiceCredits v-if="userStore.user?.access_profile?.invoice_credit && ['issued','paid'].includes(invoice.status) && invoice.document_kind === 'invoice'" :invoice="invoice" />
                   <button
                     v-if="
                       invoice.source_type === 'manual' &&
