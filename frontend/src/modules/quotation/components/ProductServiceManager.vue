@@ -7,7 +7,7 @@ import type {
   Service,
 } from '../types'
 import { useQuotationI18n } from '../composables/useQuotationI18n'
-import { catalogDescriptionInput } from '../utils/descriptionCatalog'
+import { catalogDescriptionInput, catalogPriceForCurrency } from '../utils/descriptionCatalog'
 import { formatCatalogPrice } from '../utils/templateCatalogs'
 import FormSelect from './FormSelect.vue'
 import PublicAttachmentManager from './PublicAttachmentManager.vue'
@@ -96,9 +96,9 @@ function openProductEditor(product: Product) {
   editingProduct.value = product
   editingService.value = null
   pName.value = product.name
-  pPrice.value = product.listPrice
-  pPrices.value = { ...(product.prices || {}) }
   pCurrency.value = toCatalogCurrency(product.currency)
+  pPrice.value = catalogPriceForCurrency(product, pCurrency.value) ?? product.listPrice
+  pPrices.value = extraPrices(product)
   pCategory.value = product.category || ''
   pDesc.value = product.description || ''
   isFormOpen.value = true
@@ -108,9 +108,9 @@ function openServiceEditor(service: Service) {
   editingService.value = service
   editingProduct.value = null
   sName.value = service.name
-  sPrice.value = service.listPrice
-  sPrices.value = { ...(service.prices || {}) }
   sCurrency.value = toCatalogCurrency(service.currency)
+  sPrice.value = catalogPriceForCurrency(service, sCurrency.value) ?? service.listPrice
+  sPrices.value = extraPrices(service)
   sDesc.value = service.description || ''
   isFormOpen.value = true
 }
@@ -119,6 +119,16 @@ function closeForm() {
   isFormOpen.value = false
   editingProduct.value = null
   editingService.value = null
+  pName.value = ''
+  pCurrency.value = 'USD'
+  pPrice.value = 0
+  pPrices.value = {}
+  pDesc.value = ''
+  sName.value = ''
+  sCurrency.value = 'USD'
+  sPrice.value = 0
+  sPrices.value = {}
+  sDesc.value = ''
 }
 
 const normalizedSearch = computed(() => searchQuery.value.trim().toLowerCase())
@@ -218,7 +228,7 @@ function handleCreateProduct(e: Event) {
     description: catalogDescriptionInput(pDesc.value),
     prices: Object.fromEntries(
       catalogCurrencies
-        .filter((code) => Number(pPrices.value[code]) > 0)
+        .filter((code) => code !== pCurrency.value && Number(pPrices.value[code]) > 0)
         .map((code) => [code, Number(pPrices.value[code])]),
     ),
   }
@@ -249,7 +259,7 @@ function handleCreateService(e: Event) {
     description: catalogDescriptionInput(sDesc.value),
     prices: Object.fromEntries(
       catalogCurrencies
-        .filter((code) => Number(sPrices.value[code]) > 0)
+        .filter((code) => code !== sCurrency.value && Number(sPrices.value[code]) > 0)
         .map((code) => [code, Number(sPrices.value[code])]),
     ),
   }
@@ -297,6 +307,36 @@ const categoryOptions = computed(() => {
 
   return options
 })
+
+function extraPrices(item: Product | Service) {
+  const primary = toCatalogCurrency(item.currency)
+  return Object.fromEntries(catalogCurrencies.flatMap(code => {
+    const value = catalogPriceForCurrency(item, code)
+    return code !== primary && value !== undefined ? [[code, value]] : []
+  })) as Partial<Record<CatalogCurrency, number>>
+}
+
+function conflictingPrice(item: Product | Service) {
+  const primary = toCatalogCurrency(item.currency)
+  const effective = catalogPriceForCurrency(item, primary)
+  return effective !== undefined && effective !== Number(item.listPrice)
+}
+
+function availableCurrencies(primary: CatalogCurrency, prices: Partial<Record<CatalogCurrency, number>>, current?: CatalogCurrency) {
+  return currencyOptions.filter(option => option.value !== primary &&
+    (option.value === current || !(option.value in prices)))
+}
+
+function addCurrency(primary: CatalogCurrency, prices: Partial<Record<CatalogCurrency, number>>) {
+  const next = availableCurrencies(primary, prices)[0]?.value as CatalogCurrency | undefined
+  if (next) prices[next] = 0
+}
+
+function changeExtraCurrency(prices: Partial<Record<CatalogCurrency, number>>, from: CatalogCurrency, to: CatalogCurrency) {
+  if (from === to || to in prices) return
+  prices[to] = prices[from]
+  delete prices[from]
+}
 
 const currencyOptions = [
   { value: 'USD', label: 'USD' },
@@ -482,7 +522,10 @@ watch(
                   </div>
                 </td>
                 <td class="px-4 py-3 text-dm-text-tertiary">{{ p.category }}</td>
-                <td class="px-4 py-3 text-right font-mono font-bold text-dm-text">{{ formatCatalogItemPrice(p.listPrice, p.pricingNote, p.currency || 'USD') }}</td>
+                <td class="px-4 py-3 text-right font-mono font-bold text-dm-text">{{ formatCatalogItemPrice(catalogPriceForCurrency(p, toCatalogCurrency(p.currency)) ?? p.listPrice, p.pricingNote, p.currency || 'USD') }}
+                  <div v-for="(price, code) in extraPrices(p)" :key="code" class="text-xs font-normal text-dm-text-tertiary">{{ formatCatalogItemPrice(price ?? 0, undefined, code) }}</div>
+                  <div v-if="conflictingPrice(p)" class="text-xs font-normal text-amber-600">{{ t('quotation.pages.catalog.legacyPriceConflict') }}</div>
+                </td>
                 <td class="px-4 py-3 text-center">
                   <button
                     type="button"
@@ -532,7 +575,10 @@ watch(
                     <p class="mt-0.5 max-w-xs truncate text-xs text-dm-text-tertiary">{{ s.description?.trim() ? s.description : t('quotation.pages.catalog.noServiceDetails') }}</p>
                   </div>
                 </td>
-                <td class="px-4 py-3 text-right font-mono font-bold text-dm-text">{{ formatCatalogItemPrice(s.listPrice, s.pricingNote, s.currency || 'USD') }}</td>
+                <td class="px-4 py-3 text-right font-mono font-bold text-dm-text">{{ formatCatalogItemPrice(catalogPriceForCurrency(s, toCatalogCurrency(s.currency)) ?? s.listPrice, s.pricingNote, s.currency || 'USD') }}
+                  <div v-for="(price, code) in extraPrices(s)" :key="code" class="text-xs font-normal text-dm-text-tertiary">{{ formatCatalogItemPrice(price ?? 0, undefined, code) }}</div>
+                  <div v-if="conflictingPrice(s)" class="text-xs font-normal text-amber-600">{{ t('quotation.pages.catalog.legacyPriceConflict') }}</div>
+                </td>
                 <td class="px-4 py-3 text-center">
                   <button
                     type="button"
@@ -604,7 +650,7 @@ watch(
     </div>
 
     <div v-if="isFormOpen" data-catalog-form-modal class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4" @click.self="closeForm">
-      <div class="w-full max-w-md overflow-hidden rounded-lg bg-white shadow-xl">
+      <div class="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-lg bg-white shadow-xl">
         <div class="flex items-center justify-between border-b border-dm-border-light px-5 py-4">
           <h3 class="text-sm font-bold text-dm-text">{{ formTitle }}</h3>
           <button type="button" class="rounded-md p-1 text-dm-text-tertiary hover:bg-slate-100 hover:text-dm-text" :aria-label="t('quotation.common.close')" @click="closeForm"><X class="h-4 w-4" /></button>
@@ -612,14 +658,20 @@ watch(
         <form v-if="subTab === 'products'" class="space-y-4 p-5 text-sm" @submit="handleCreateProduct">
           <label class="block"><span class="mb-1 block font-semibold text-dm-text-tertiary">{{ t('quotation.pages.catalog.productName') }} *</span><input v-model="pName" required :placeholder="t('quotation.pages.catalog.productNamePlaceholder')" class="catalog-input" /></label>
           <div class="grid grid-cols-[120px_1fr] gap-3">
-            <label class="block"><span class="mb-1 block font-semibold text-dm-text-tertiary">{{ t('quotation.pages.catalog.priceCurrency') }} *</span><FormSelect v-model="pCurrency" :options="currencyOptions" /></label>
+            <label class="block"><span class="mb-1 block font-semibold text-dm-text-tertiary">{{ t('quotation.pages.catalog.priceCurrency') }} *</span><FormSelect v-model="pCurrency" :options="currencyOptions.filter(option => !(option.value in pPrices))" /></label>
             <label class="block"><span class="mb-1 block font-semibold text-dm-text-tertiary">{{ t('quotation.pages.catalog.productPrice') }} *</span><input v-model.number="pPrice" type="number" min="0.01" step="0.01" required class="catalog-input font-mono" /></label>
           </div>
-          <div class="grid grid-cols-3 gap-2">
-            <label v-for="code in catalogCurrencies" :key="code" class="block">
-              <span class="mb-1 block text-xs font-semibold text-dm-text-tertiary">{{ code }}</span>
-              <input v-model.number="pPrices[code]" type="number" min="0" step="0.01" class="catalog-input font-mono" />
-            </label>
+          <div class="space-y-2">
+            <p v-if="editingProduct && conflictingPrice(editingProduct)" class="text-xs text-amber-600" role="status">{{ t('quotation.pages.catalog.legacyPriceConflict') }}</p>
+            <div class="flex items-center justify-between">
+              <span class="font-semibold text-dm-text-tertiary">{{ t('quotation.pages.catalog.otherCurrencyPrices') }}</span>
+              <button type="button" :disabled="!availableCurrencies(pCurrency, pPrices).length" class="text-dm-primary disabled:opacity-50" @click="addCurrency(pCurrency, pPrices)">{{ t('quotation.pages.catalog.addCurrency') }}</button>
+            </div>
+            <div v-for="code in catalogCurrencies.filter(code => code in pPrices)" :key="code" class="grid grid-cols-[110px_1fr_auto] items-center gap-2">
+              <FormSelect :model-value="code" :options="availableCurrencies(pCurrency, pPrices, code)" @update:model-value="changeExtraCurrency(pPrices, code, $event as CatalogCurrency)" />
+              <input v-model.number="pPrices[code]" type="number" min="0.01" step="0.01" required class="catalog-input font-mono" :aria-label="code" />
+              <button type="button" class="text-dm-text-tertiary" :aria-label="t('quotation.pages.catalog.removeCurrency', { currency: code })" @click="delete pPrices[code]"><Trash2 class="h-4 w-4" /></button>
+            </div>
           </div>
           <label class="block"><span class="mb-1 block font-semibold text-dm-text-tertiary">{{ t('quotation.pages.catalog.productCategory') }}</span><FormSelect v-model="pCategory" :options="categoryOptions" /></label>
           <label class="block"><span class="mb-1 block font-semibold text-dm-text-tertiary">{{ t('quotation.pages.catalog.productDesc') }}</span><textarea v-model="pDesc" rows="3" :placeholder="t('quotation.pages.catalog.productDescPlaceholder')" class="catalog-input h-auto resize-y" /></label>
@@ -628,14 +680,20 @@ watch(
         <form v-else-if="subTab === 'services'" class="space-y-4 p-5 text-sm" @submit="handleCreateService">
           <label class="block"><span class="mb-1 block font-semibold text-dm-text-tertiary">{{ t('quotation.pages.catalog.serviceName') }} *</span><input v-model="sName" required :placeholder="t('quotation.pages.catalog.serviceNamePlaceholder')" class="catalog-input" /></label>
           <div class="grid grid-cols-[120px_1fr] gap-3">
-            <label class="block"><span class="mb-1 block font-semibold text-dm-text-tertiary">{{ t('quotation.pages.catalog.priceCurrency') }} *</span><FormSelect v-model="sCurrency" :options="currencyOptions" /></label>
+            <label class="block"><span class="mb-1 block font-semibold text-dm-text-tertiary">{{ t('quotation.pages.catalog.priceCurrency') }} *</span><FormSelect v-model="sCurrency" :options="currencyOptions.filter(option => !(option.value in sPrices))" /></label>
             <label class="block"><span class="mb-1 block font-semibold text-dm-text-tertiary">{{ t('quotation.pages.catalog.servicePrice') }} *</span><input v-model.number="sPrice" type="number" min="0.01" step="0.01" required class="catalog-input font-mono" /></label>
           </div>
-          <div class="grid grid-cols-3 gap-2">
-            <label v-for="code in catalogCurrencies" :key="code" class="block">
-              <span class="mb-1 block text-xs font-semibold text-dm-text-tertiary">{{ code }}</span>
-              <input v-model.number="sPrices[code]" type="number" min="0" step="0.01" class="catalog-input font-mono" />
-            </label>
+          <div class="space-y-2">
+            <p v-if="editingService && conflictingPrice(editingService)" class="text-xs text-amber-600" role="status">{{ t('quotation.pages.catalog.legacyPriceConflict') }}</p>
+            <div class="flex items-center justify-between">
+              <span class="font-semibold text-dm-text-tertiary">{{ t('quotation.pages.catalog.otherCurrencyPrices') }}</span>
+              <button type="button" :disabled="!availableCurrencies(sCurrency, sPrices).length" class="text-dm-primary disabled:opacity-50" @click="addCurrency(sCurrency, sPrices)">{{ t('quotation.pages.catalog.addCurrency') }}</button>
+            </div>
+            <div v-for="code in catalogCurrencies.filter(code => code in sPrices)" :key="code" class="grid grid-cols-[110px_1fr_auto] items-center gap-2">
+              <FormSelect :model-value="code" :options="availableCurrencies(sCurrency, sPrices, code)" @update:model-value="changeExtraCurrency(sPrices, code, $event as CatalogCurrency)" />
+              <input v-model.number="sPrices[code]" type="number" min="0.01" step="0.01" required class="catalog-input font-mono" :aria-label="code" />
+              <button type="button" class="text-dm-text-tertiary" :aria-label="t('quotation.pages.catalog.removeCurrency', { currency: code })" @click="delete sPrices[code]"><Trash2 class="h-4 w-4" /></button>
+            </div>
           </div>
           <label class="block"><span class="mb-1 block font-semibold text-dm-text-tertiary">{{ t('quotation.pages.catalog.serviceDesc') }}</span><textarea v-model="sDesc" rows="3" :placeholder="t('quotation.pages.catalog.serviceDescPlaceholder')" class="catalog-input h-auto resize-y" /></label>
           <button type="submit" class="catalog-save-button">{{ t('quotation.actions.saveService') }}</button>

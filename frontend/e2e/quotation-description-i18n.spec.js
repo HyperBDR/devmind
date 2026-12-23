@@ -27,12 +27,12 @@ const quote = {
 const quotePath = '/api/v1/quotation/quotations'
 const descriptionField = 'line-item-description-input'
 
-async function setup(page, initialLanguage) {
+async function setup(page, initialLanguage, initialProducts = []) {
   const state = { catalogWrites: [], quoteWrites: [], hidden: [], rejectHide: false, prices: [] }
   let catalog = {
     version: 'description-fixture',
     initialized: true,
-    products: [],
+    products: initialProducts,
     services: [],
     discounts: [],
     product_lines: [{ value: 'BDR', label: 'HyperBDR' }],
@@ -393,3 +393,80 @@ for (const locale of ['en', 'zh-CN']) {
     expect(state.catalogWrites).toHaveLength(0)
   })
 }
+
+test('catalog multi-currency pricing is consistent across quote currency switches', async ({ page }) => {
+  const state = await setup(page, 'en')
+  await page.goto('/quotation/catalog')
+  await page.locator('[data-catalog-child="products"]').click()
+  await page.locator('[data-catalog-add]').click()
+  const form = page.locator('#catalog-manager-root form')
+  await expect(form.locator('input[type=number]')).toHaveCount(1)
+  await form.locator('input:not([type])').fill('QA Multi Currency')
+  await form.locator('textarea').fill('QA Monthly License')
+  await form.locator('input[type=number]').first().fill('100')
+  await form.getByRole('button', { name: '+ Add currency' }).click()
+  await form.getByLabel('CNY', { exact: true }).fill('700')
+  await form.getByRole('button', { name: '+ Add currency' }).click()
+  await form.getByLabel('EUR', { exact: true }).fill('95')
+  await form.locator('button[type=submit]').click()
+  await expect.poll(() => state.catalogWrites.at(-1)?.products[0]?.prices).toEqual({ CNY: 700, EUR: 95 })
+  await expect(page.getByRole('row').filter({ hasText: 'QA Multi Currency' })).toContainText('CNY 700.00')
+  await page.goto('/quotation/create')
+  const description = page.getByTestId(descriptionField)
+  await description.click()
+  await page.getByTestId(descriptionField + '-history').getByText('QA Monthly License', { exact: true }).click()
+  const price = page.getByTestId('quote-item-list-price-input')
+  await page.getByTestId('quote-item-qty-input').fill('2')
+  await page.getByTestId('quote-item-discount-input').fill('10')
+  const preview = page.locator('[data-quotation-pages]')
+  await expect(price).toHaveValue('100')
+  await expect(preview).toContainText('180')
+  const changeCurrency = async (code) => {
+    await page.getByTestId('line-item-currency-select').click()
+    await page.getByTestId('line-item-currency-select-menu').getByText(code, { exact: true }).click()
+  }
+  await changeCurrency('CNY')
+  await expect(price).toHaveValue('700')
+  await expect(preview).toContainText('1,260')
+  await changeCurrency('EUR')
+  await expect(price).toHaveValue('95')
+  await expect(preview).toContainText('171')
+  await changeCurrency('MYR')
+  await expect(price).toHaveValue('')
+  await expect(page.getByText('This item has no MYR catalog price; enter it manually.')).toBeVisible()
+  await price.fill('450')
+  await expect(preview).toContainText('810')
+  await changeCurrency('USD')
+  await expect(price).toHaveValue('100')
+  await expect(preview).toContainText('180')
+  expect(state.catalogWrites).toHaveLength(1)
+})
+
+test('legacy conflicting price is shown consistently and mixed priced lines wait for input', async ({ page }) => {
+  const products = [
+    { id: 'a', name: 'Legacy plan', description: 'Legacy license', currency: 'USD', listPrice: 100, prices: { USD: 90, CNY: 700 } },
+    { id: 'b', name: 'Second plan', description: 'Second license', currency: 'USD', listPrice: 50, prices: {} },
+  ]
+  const state = await setup(page, 'en', products)
+  await page.goto('/quotation/catalog')
+  const legacy = page.getByRole('row').filter({ hasText: 'Legacy plan' })
+  await expect(legacy).toContainText('USD 90.00')
+  await expect(legacy).toContainText('Legacy price conflict')
+  await page.goto('/quotation/create')
+  await page.getByTestId(descriptionField).first().click()
+  await page.getByTestId(descriptionField + '-history').getByText('Legacy license', { exact: true }).click()
+  const prices = page.getByTestId('quote-item-list-price-input')
+  await expect(prices.first()).toHaveValue('90')
+  await page.getByRole('button', { name: 'Add line item' }).click()
+  await page.getByTestId(descriptionField).nth(1).click()
+  await page.getByTestId(descriptionField + '-history').getByText('Second license', { exact: true }).click()
+  await expect(prices.nth(1)).toHaveValue('50')
+  await page.getByTestId('line-item-currency-select').first().click()
+  await page.getByTestId('line-item-currency-select-menu').getByText('CNY', { exact: true }).click()
+  await expect(prices.first()).toHaveValue('700')
+  await expect(prices.nth(1)).toHaveValue('')
+  await expect(page.getByText('Awaiting price input').first()).toBeVisible()
+  await prices.nth(1).fill('350')
+  await expect(page.locator('[data-quotation-pages]')).toContainText('1,050')
+  expect(state.catalogWrites).toEqual([])
+})

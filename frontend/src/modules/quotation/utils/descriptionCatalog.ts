@@ -30,9 +30,9 @@ export function catalogPriceForCurrency(
 ): number | undefined {
   const prices = item.prices as Record<string, number> | undefined
   const value = prices?.[currency] ?? prices?.[currency.toLowerCase()]
-  if (value !== undefined) return Number(value)
-  if ((item.currency || 'USD') === currency) return Number(item.listPrice)
-  return undefined
+  const effective = value ?? ((item.currency || 'USD') === currency ? item.listPrice : undefined)
+  const price = Number(effective)
+  return Number.isFinite(price) && price > 0 ? price : undefined
 }
 
 export interface LineItemDescriptionHistory {
@@ -148,7 +148,8 @@ export function buildDescriptionHistoryOptions(
     seenIdentities.add(identity)
     seen.add(key)
     const priceKey = meta?.priceKey || descriptionPriceKey(trimmed, meta?.itemId)
-    const personal = personalDescriptionPrice(preferences, itemType, currency, priceKey)
+    const personal = meta?.source === 'catalog' || meta?.itemId
+      ? undefined : personalDescriptionPrice(preferences, itemType, currency, priceKey)
     const raw = personal ?? meta?.listPriceRaw ?? (
       meta?.listPrice !== undefined ? String(meta.listPrice) : undefined
     )
@@ -325,7 +326,7 @@ export function upsertDescriptionsToCatalog(
         code: buildAutoCode('SW'),
         listPrice: Number(item.listPrice) || 0,
         currency,
-        prices: { [currency as LineItemCurrency]: Number(item.listPrice) || 0 },
+        prices: {},
         category,
         description: text,
       })
@@ -341,7 +342,7 @@ export function upsertDescriptionsToCatalog(
       code: buildAutoCode('OT'),
       listPrice: Number(item.listPrice) || 0,
       currency,
-      prices: { [currency as LineItemCurrency]: Number(item.listPrice) || 0 },
+      prices: {},
       unit: 'item',
       description: text,
     })

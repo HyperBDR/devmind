@@ -149,7 +149,7 @@ test('hidden descriptions are filtered across sources without changing remaining
   assert.equal(quotes[0].items[0].description, 'QA Temporary')
 })
 
-test('personal candidate price matches exact currency, category, identity, and scale', () => {
+test('catalog candidates prefer current price over saved personal price', () => {
   const products = [
     { id: 'tier-a', name: 'Plan', description: 'Annual Plan', listPrice: 40, currency: 'USD' },
     { id: 'tier-b', name: 'Plan', description: 'Annual Plan', listPrice: 60, currency: 'USD' },
@@ -160,10 +160,10 @@ test('personal candidate price matches exact currency, category, identity, and s
     { category: 'Others', currency: 'USD', candidate_key: 'catalog:tier-a', entered_price: '88' },
   ]
   const options = buildDescriptionHistoryOptions('Software', products, [], [], 'USD', [], new Set(), prices)
-  assert.equal(options[0].label, 'USD 55.1234')
-  assert.equal(options[0].meta.listPriceRaw, '55.1234')
+  assert.equal(options[0].label, 'USD 40')
+  assert.equal(options[0].meta.listPriceRaw, '40')
   assert.equal(options[1].label, 'USD 60')
-  assert.equal(buildDescriptionHistoryOptions('Software', products, [], [], 'EUR', [], new Set(), prices)[0].label, 'EUR 77.2300')
+  assert.equal(buildDescriptionHistoryOptions('Software', products, [], [], 'EUR', [], new Set(), prices)[0].meta.listPrice, undefined)
   assert.equal(buildDescriptionHistoryOptions('Software', products, [], [], 'USD', [], new Set(['annual plan']), prices).length, 0)
 })
 

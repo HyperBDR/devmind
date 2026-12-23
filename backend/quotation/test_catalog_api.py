@@ -87,6 +87,40 @@ class UserQuotationCatalogApiTests(TestCase):
         self.assertEqual(catalog.products[0]["name"], "Product A")
         self.assertEqual(catalog.products[0]["currency"], "CNY")
 
+    def test_put_rejects_new_duplicate_catalog_currency(self):
+        payload = catalog_payload()
+        payload["products"][0].update(
+            currency="USD", prices={"usd": 90, "CNY": 700},
+        )
+        self.api.force_authenticate(self.alice)
+        response = self.api.put(
+            "/api/v1/quotation/catalog", payload, format="json",
+        )
+        self.assertEqual(response.status_code, 400)
+
+    def test_put_preserves_unchanged_legacy_conflict(self):
+        payload = catalog_payload()
+        payload["products"][0].update(
+            currency="USD", prices={"USD": 90, "CNY": 700},
+        )
+        UserQuotationCatalog.objects.create(
+            user=self.alice, products=payload["products"],
+        )
+        self.api.force_authenticate(self.alice)
+        response = self.api.put(
+            "/api/v1/quotation/catalog", payload, format="json",
+        )
+        self.assertEqual(response.status_code, 200)
+        actual = response.data["products"][0]
+        self.assertEqual(actual["currency"], "USD")
+        self.assertEqual(
+            actual.get("listPrice", actual.get("list_price")), 100,
+        )
+        self.assertEqual(
+            {k.upper(): v for k, v in actual["prices"].items()},
+            {"USD": 90, "CNY": 700},
+        )
+
     def test_empty_descriptions_round_trip_across_locales(self):
         payload = catalog_payload()
         product = payload["products"][0]
