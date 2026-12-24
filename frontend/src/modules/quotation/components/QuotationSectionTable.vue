@@ -16,9 +16,11 @@ const props = defineProps<{
   sectionTitleSize: string
   totalsLabelSpan: number
   changedLineIds: Set<string>
+  pendingPriceLineIds: Set<string>
 }>()
 
 const totalsSpacerSpan = computed(() => 6 - props.totalsLabelSpan)
+const hasPendingPrices = computed(() => props.items.some(item => props.pendingPriceLineIds.has(item.id)))
 
 function money(value: number): string {
   if (!value) return ''
@@ -105,16 +107,16 @@ const headerCellClass =
           {{ rowHasContent(item) ? quantityInputText(item.inputDecimals?.qty ?? item.qty) : '' }}
         </td>
         <td :colspan="showDiscount ? 1 : 3" :class="[moneyCellClass, highlightCellClass(isLineChanged(item.id))]">
-          {{ rowHasContent(item) ? (item.inputDecimals?.list_price ? formatEnteredDecimal(item.inputDecimals.list_price) : money(item.listPrice)) : '' }}
+          {{ pendingPriceLineIds.has(item.id) ? '' : (rowHasContent(item) ? (item.inputDecimals?.list_price ? formatEnteredDecimal(item.inputDecimals.list_price) : money(item.listPrice)) : '') }}
         </td>
         <td v-if="showDiscount" class="border border-slate-300 px-1.5 py-1 text-center align-middle" :class="highlightCellClass(isLineChanged(item.id))">
           {{ rowHasContent(item) && Number(item.discountPercent) > 0 ? (item.inputDecimals?.discount_percent ? `${item.inputDecimals.discount_percent}%` : percent(item.discountPercent)) : '' }}
         </td>
         <td v-if="showDiscount" :class="[moneyCellClass, highlightCellClass(isLineChanged(item.id))]">
-          {{ rowHasContent(item) && item.netUnitPrice ? item.netUnitPrice.toLocaleString(undefined, { maximumFractionDigits: 4 }) : '' }}
+          {{ pendingPriceLineIds.has(item.id) ? '' : (rowHasContent(item) && item.netUnitPrice ? item.netUnitPrice.toLocaleString(undefined, { maximumFractionDigits: 4 }) : '') }}
         </td>
         <td :class="[moneyCellClass, highlightCellClass(isLineChanged(item.id))]">
-          {{ rowHasContent(item) ? money(item.extendedPrice) : '' }}
+          {{ pendingPriceLineIds.has(item.id) ? '' : (rowHasContent(item) ? money(item.extendedPrice) : '') }}
         </td>
       </tr>
       <tr>
@@ -122,7 +124,7 @@ const headerCellClass =
         <td :colspan="totalsLabelSpan" class="whitespace-normal break-words border border-slate-300 px-1.5 py-1 text-right font-semibold leading-tight align-middle">
           {{ title === 'Software' ? 'Software subscription subtotal:' : 'Others Subtotal:' }}
         </td>
-        <td :class="moneyTotalCellClass">{{ money(subtotal) }}</td>
+        <td :class="moneyTotalCellClass">{{ hasPendingPrices ? '' : money(subtotal) }}</td>
       </tr>
     </tbody>
   </table>

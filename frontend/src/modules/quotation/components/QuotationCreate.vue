@@ -1311,7 +1311,8 @@ const grandTotal = computed(() => quotationTotals.value.grandTotal)
 function isUnpricedItem(item: QuotationLineItem) {
   return Boolean(item.itemId || item.description || item.name) && item.listPrice <= 0
 }
-const hasUnpricedItems = computed(() => items.value.some(isUnpricedItem))
+const unpricedItemIds = computed(() => items.value.filter(isUnpricedItem).map(item => item.id))
+const hasUnpricedItems = computed(() => unpricedItemIds.value.length > 0)
 const hasUnpricedSoftware = computed(() => items.value.some(item =>
   item.type === 'Software' && isUnpricedItem(item),
 ))
@@ -1413,6 +1414,7 @@ watch(
 )
 const officialPreviewVersion = computed(() =>
   editingQuoteIsFormal.value
+    && !hasUnpricedItems.value
     && props.editingQuote?.status !== 'Cancelled'
     && props.editingQuote?.issuerContactName === issuerContactName.value
     && props.editingQuote?.issuerContactEmail === issuerContactEmail.value
@@ -2407,7 +2409,7 @@ const itemErrorEntries = computed(() =>
                     <p class="font-mono text-xs text-emerald-500">
                       {{
                         t('quotation.pages.create.lineItemNetUnit', {
-                          amount: isUnpricedItem(item) ? t('quotation.pages.create.pricePending') : `${getCurrencySymbol(item.currency || currency)}${item.netUnitPrice.toLocaleString()}`,
+                          amount: isUnpricedItem(item) ? t('quotation.pages.create.pricePending') : `${getCurrencySymbol(item.currency || currency)}${item.netUnitPrice.toLocaleString(undefined, { maximumFractionDigits: 4 })}`,
                         })
                       }}
                     </p>
@@ -2772,10 +2774,9 @@ const itemErrorEntries = computed(() =>
           <div
             class="max-h-[calc(100vh-96px)] overflow-x-auto overflow-y-auto rounded-xl border border-dm-border bg-slate-100 p-3 shadow-inner"
           >
-            <p v-if="hasUnpricedItems" class="mb-2 text-sm text-amber-600" role="status">{{ t('quotation.pages.create.pricePending') }}</p>
             <QuotationPreview
-              v-else
               :quote="previewQuote"
+              :pending-price-line-ids="unpricedItemIds"
               :current-user="currentUser"
               adaptive-spacing
               :official-version="officialPreviewVersion"
