@@ -1,5 +1,8 @@
+from dataclasses import dataclass
+
 from django.contrib.auth.models import User
-from rest_framework.permissions import BasePermission
+from django.db.models import Exists, OuterRef, Subquery
+from rest_framework.permissions import SAFE_METHODS, BasePermission
 
 from accounts.access import (
     get_effective_feature_keys,
@@ -227,4 +230,67 @@ class DeskAccess(BasePermission):
             } and not request.path.rstrip("/").endswith(
                 ("/download", "/content", "/access", "/exports", "/pdf")
             ) and "/exports/" not in request.path
+        return True
+
+
+@dataclass(frozen=True)
+class DashboardScope:
+    """Visibility resolved once for an authenticated dashboard request."""
+
+    is_admin: bool
+    quote_all: bool | None
+
+
+class DashboardAccess(DeskAccess):
+    """Resolve dashboard read permission and visibility in one request."""
+
+    def has_permission(self, request, view):
+        if request.method not in SAFE_METHODS:
+            return super().has_permission(request, view)
+        user = request.user
+        if not user.is_authenticated:
+            return False
+        if user.is_staff or user.is_superuser:
+            request.dashboard_scope = DashboardScope(True, None)
+            return True
+
+        memberships = QuotationMembership.objects.filter(
+            user_id=OuterRef("pk")
+        )
+        active = memberships.filter(is_active=True).order_by("-id")
+        access = (
+            User.objects.filter(pk=user.pk)
+            .annotate(
+                has_membership=Exists(memberships),
+                active_role=Subquery(active.values("role")[:1]),
+                is_admin=Exists(
+                    active.filter(role=QuotationMembershipRole.ADMIN)
+                ),
+            )
+            .values(
+                "has_membership",
+                "active_role",
+                "is_admin",
+                "deskpolicy__id",
+                "deskpolicy__quote_all",
+            )
+            .first()
+        )
+        if access is None:
+            return False
+
+        # Legacy dashboard reads without either record are allowed by both
+        # branches of DeskAccess; no feature lookup can change that result.
+        managed = (
+            access["has_membership"] or access["deskpolicy__id"] is not None
+        )
+        if managed:
+            if access["has_membership"] and not access["active_role"]:
+                return False
+            if "quotation_management" not in get_effective_feature_keys(user):
+                return False
+
+        request.dashboard_scope = DashboardScope(
+            access["is_admin"], access["deskpolicy__quote_all"]
+        )
         return True

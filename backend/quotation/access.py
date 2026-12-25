@@ -19,6 +19,7 @@ from quotation.models import (
     QuotationViewPermissionTarget,
 )
 from quotation.permissions import (
+    DashboardScope,
     can_delete_any_quotation_document,
     can_view_all_quotations,
     is_quotation_platform_admin,
@@ -288,18 +289,27 @@ def filter_accessible_quotations(
     user,
     qs: QuerySet[Quotation],
     action: str = DocumentAction.VIEW,
+    *,
+    dashboard_scope: DashboardScope | None = None,
 ):
     qs = qs.filter(archived_at__isnull=True)
-    if is_quotation_platform_admin(user):
-        return qs
-    policy = getattr(user, "deskpolicy", None)
-    if policy is not None:
-        from quotation.permissions import desk_role
+    if dashboard_scope is None:
+        if is_quotation_platform_admin(user):
+            return qs
+        policy = getattr(user, "deskpolicy", None)
+        if policy is not None:
+            from quotation.permissions import desk_role
 
-        if desk_role(user) is None:
-            return qs.none()
-    if policy is not None and policy.quote_all is not None:
-        if policy.quote_all:
+            if desk_role(user) is None:
+                return qs.none()
+        quote_all = policy.quote_all if policy is not None else None
+    else:
+        if dashboard_scope.is_admin:
+            return qs
+        quote_all = dashboard_scope.quote_all
+
+    if quote_all is not None:
+        if quote_all:
             return qs
         return qs.filter(created_by_email__iexact=user_display_email(user))
     username, identity = _quotation_owner_identity(user)
