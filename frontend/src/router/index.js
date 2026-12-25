@@ -556,6 +556,10 @@ router.beforeEach(async (to, from, next) => {
       return
     }
 
+    if (to.path === '/quotation/create' && !userStore.userHasQuotationWriteAccess()) {
+      next('/quotation/list')
+      return
+    }
     if (to.path.startsWith('/quotation/sales/credits') && !userStore.userInfo?.access_profile?.invoice_credit) {
       next('/quotation/sales/invoices')
       return

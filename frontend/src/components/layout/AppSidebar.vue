@@ -502,7 +502,8 @@
         <div
           v-if="
             isQuotationPlatform &&
-            userStore.userHasFeature('quotation_management')
+            userStore.userHasFeature('quotation_management') &&
+            userStore.user?.access_profile?.quotation_role !== null
           "
           class="menu-group"
           :class="collapsed && !isMobile ? 'menu-group-collapsed' : ''"
@@ -618,6 +619,7 @@
                 <span>{{ t('quotation.list') }}</span>
               </router-link>
               <router-link
+                v-if="userStore.userHasQuotationWriteAccess()"
                 to="/quotation/create"
                 class="nav-item nav-item-child"
                 :class="

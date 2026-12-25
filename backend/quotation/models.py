@@ -234,6 +234,7 @@ class QuotationMembershipRole(models.TextChoices):
     """Supported roles inside the quotation platform."""
 
     ADMIN = "quotation_admin", "Quotation administrator"
+    VIEWER = "quotation_viewer", "Viewer"
     USER = "quotation_user", "Quotation user"
 
 
@@ -1833,3 +1834,75 @@ class UserQuotationCatalog(TimeStampedModel):
 
     class Meta:
         db_table = "quotation_user_catalogs"
+
+
+class ApprovalTrigger(models.TextChoices):
+    ANY = "any", "Any condition"
+    ALL = "all", "All conditions"
+
+
+class DeskPolicy(TimeStampedModel):
+    """Saved module visibility and release rules for one account."""
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE
+    )
+    quote_all = models.BooleanField(default=None, null=True)
+    invoice_all = models.BooleanField(default=None, null=True)
+    credit_enabled = models.BooleanField(default=True)
+    mode = models.CharField(max_length=16, default="default")
+    trigger_mode = models.CharField(
+        max_length=3,
+        choices=ApprovalTrigger.choices,
+        default=ApprovalTrigger.ANY,
+        db_default=ApprovalTrigger.ANY,
+    )
+    limits = models.JSONField(default=dict)
+    discount = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+
+
+class QuoteAuthorizationPlan(TimeStampedModel):
+    """Reusable authorization independent of module access roles."""
+
+    name = models.CharField(max_length=120, unique=True)
+    description = models.TextField(blank=True)
+    active = models.BooleanField(default=True)
+    revision = models.PositiveIntegerField(default=1)
+    limits = models.JSONField(default=dict, blank=True)
+    discount = models.DecimalField(
+        max_digits=5, decimal_places=2, null=True, blank=True
+    )
+    unrestricted = models.BooleanField(default=False)
+    trigger_mode = models.CharField(
+        max_length=3, choices=ApprovalTrigger.choices,
+        default=ApprovalTrigger.ANY,
+    )
+
+
+class QuoteAuthorizationAssignment(models.Model):
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE
+    )
+    plan = models.ForeignKey(
+        QuoteAuthorizationPlan, on_delete=models.PROTECT
+    )
+
+
+class QuoteAuthorizationGroup(TimeStampedModel):
+    name = models.CharField(max_length=120, unique=True)
+    members = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True)
+    plan = models.ForeignKey(
+        QuoteAuthorizationPlan, on_delete=models.PROTECT,
+        null=True, blank=True,
+    )
+
+
+class QuoteAuthorizationConfig(models.Model):
+    """Singleton serializes authorization changes and quote evaluation."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1)
+    default_plan = models.ForeignKey(
+        QuoteAuthorizationPlan, on_delete=models.PROTECT,
+        null=True, blank=True,
+    )
+    revision = models.PositiveIntegerField(default=1)

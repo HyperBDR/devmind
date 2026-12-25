@@ -292,6 +292,16 @@ def filter_accessible_quotations(
     qs = qs.filter(archived_at__isnull=True)
     if is_quotation_platform_admin(user):
         return qs
+    policy = getattr(user, "deskpolicy", None)
+    if policy is not None:
+        from quotation.permissions import desk_role
+
+        if desk_role(user) is None:
+            return qs.none()
+    if policy is not None and policy.quote_all is not None:
+        if policy.quote_all:
+            return qs
+        return qs.filter(created_by_email__iexact=user_display_email(user))
     username, identity = _quotation_owner_identity(user)
     email = _normalized_owner(user_display_email(user))
     folder_ids = _folder_owned_quotation_ids(user, (username, identity))
@@ -332,10 +342,12 @@ def get_accessible_quotation(
     if quotation is None:
         return None, Response({"detail": "quotation not found"}, status=404)
     if not can_access_quotation(user, quotation, action):
-        if can_view_all_quotations(user) and action in {
-            DocumentAction.VIEW,
-            DocumentAction.UPLOAD,
-        }:
+        policy = getattr(user, "deskpolicy", None)
+        if (
+            (policy is None or policy.quote_all is None)
+            and can_view_all_quotations(user)
+            and action in {DocumentAction.VIEW, DocumentAction.UPLOAD}
+        ):
             return quotation, None
         return None, forbidden_response()
     return quotation, None
@@ -346,6 +358,18 @@ def filter_accessible_documents(
     qs: QuerySet[DocumentAsset],
     action: str = DocumentAction.VIEW,
 ):
+    policy = getattr(user, "deskpolicy", None)
+    if policy is not None:
+        from quotation.permissions import desk_role
+
+        if desk_role(user) is None:
+            return qs.none()
+    if policy is not None and policy.quote_all is not None:
+        visible = filter_accessible_quotations(user, Quotation.objects.all())
+        return qs.filter(
+            Q(quotation__in=visible)
+            | Q(public_attachment__status=PublicAttachmentStatus.ACTIVE)
+        )
     if can_view_all_quotations(user):
         return qs
     email = user_display_email(user)

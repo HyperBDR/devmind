@@ -21,6 +21,7 @@ class InvoiceCapability:
 
 
 ROLE_CAPABILITIES = {
+    InvoiceAccessRole.VIEWER: (InvoiceCapability.VIEW,),
     InvoiceAccessRole.USER: (
         InvoiceCapability.VIEW,
         InvoiceCapability.EDIT,
@@ -156,6 +157,11 @@ def invoice_visibility_filter(user) -> Q:
     """Return the invoice rows visible to a user by their Invoice role."""
     if get_invoice_access_role(user) == InvoiceAccessRole.ADMIN:
         return Q()
+    policy = getattr(user, "deskpolicy", None)
+    if policy is not None and policy.invoice_all is not None:
+        if not has_invoice_access(user):
+            return Q(pk__in=[])
+        return Q() if policy.invoice_all else Q(created_by=user)
     names = {
         str(getattr(user, "username", "") or "").strip(),
         str(getattr(user, "email", "") or "").strip(),
@@ -182,6 +188,10 @@ class HasInvoiceAccess(BasePermission):
     message = "Invoice workspace access is required."
 
     def has_permission(self, request, view):
+        if get_invoice_access_role(request.user) == InvoiceAccessRole.VIEWER:
+            return request.method in {
+                "GET", "HEAD", "OPTIONS"
+            } and not request.path.rstrip("/").endswith(("/pdf", "/feishu"))
         return has_invoice_access(request.user)
 
 
@@ -219,3 +229,18 @@ class HasInvoiceIssueAccess(BasePermission):
             request.user,
             InvoiceCapability.ISSUE,
         )
+
+
+
+def has_invoice_credit_access(user) -> bool:
+    """Credits may be disabled without removing ordinary invoice access."""
+    return has_invoice_capability(user, InvoiceCapability.EDIT) and getattr(
+        getattr(user, "deskpolicy", None), "credit_enabled", True
+    )
+
+
+class HasInvoiceCreditAccess(BasePermission):
+    message = "Invoice credit permission is required."
+
+    def has_permission(self, request, view):
+        return has_invoice_credit_access(request.user)

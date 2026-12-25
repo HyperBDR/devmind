@@ -22,7 +22,7 @@ from invoice.models import (
     InvoiceStatus,
 )
 from invoice.permissions import (
-    HasInvoiceEditAccess,
+    HasInvoiceCreditAccess,
     InvoiceCapability,
     has_invoice_capability,
     invoice_visibility_filter,
@@ -419,7 +419,7 @@ def save_note(invoice, user, data):
 
 
 class CreditView(APIView):
-    permission_classes = [HasInvoiceEditAccess]
+    permission_classes = [HasInvoiceCreditAccess]
 
     def visible(self, request):
         return Invoice.objects.filter(invoice_visibility_filter(request.user))

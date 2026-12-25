@@ -4,10 +4,10 @@ from uuid import uuid4
 
 from django.db import IntegrityError
 from django.http import FileResponse
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from quotation.permissions import DeskAccess
 from quotation.access import (
     DocumentAction,
     can_delete_document,
@@ -57,7 +57,7 @@ from quotation.services.upload_validation import validate_quotation_upload
 
 
 class DocumentListView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def get(self, request):
         source = request.query_params.get("source")
@@ -126,7 +126,7 @@ class DocumentListView(APIView):
 
 
 class DocumentDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def delete(self, request, document_id: str):
         asset, denied = get_accessible_document(
@@ -169,7 +169,7 @@ class DocumentDetailView(APIView):
 
 
 class DocumentRestoreView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def post(self, request, document_id: str):
         asset, denied = get_accessible_document(
@@ -208,7 +208,7 @@ class DocumentRestoreView(APIView):
 
 
 class QuotationDocumentListCreateView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def get(self, request, quotation_id: str):
         quotation, denied = get_accessible_quotation(
@@ -284,7 +284,7 @@ class QuotationDocumentListCreateView(APIView):
 
 
 class DocumentDownloadView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def get(self, request, document_id: str):
         asset, denied = get_accessible_document(
@@ -311,7 +311,7 @@ class DocumentDownloadView(APIView):
 class DocumentParseView(APIView):
     """Create or retrieve the latest reviewable parse result."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def get_asset(self, request, document_id: str):
         return get_accessible_document(
@@ -357,7 +357,7 @@ class DocumentParseView(APIView):
 class DocumentParseConfirmView(APIView):
     """Confirm a reviewed parse result and create a generated quotation."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def post(self, request, parse_result_id: str):
         result = (

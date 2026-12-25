@@ -290,8 +290,12 @@ def get_access_profile(
         user,
         effective_roles=resolved_roles,
     )
-    from invoice.permissions import get_invoice_access_profile
+    from invoice.permissions import (
+        get_invoice_access_profile,
+        has_invoice_credit_access,
+    )
 
+    quote_enabled = "quotation_management" in feature_keys
     invoice_access = get_invoice_access_profile(user)
     if invoice_access['enabled']:
         feature_keys = normalize_feature_keys(
@@ -318,7 +322,9 @@ def get_access_profile(
         'preferred_platform': preferred_platform,
         'landing_path': landing_path,
         'invoice_access': invoice_access,
-        'invoice_credit': 'edit' in invoice_access['capabilities'],
-        'quotation_role': get_quotation_platform_role(user),
+        'invoice_credit': has_invoice_credit_access(user),
+        'quotation_role': (
+            get_quotation_platform_role(user) if quote_enabled else None
+        ),
         'can_manage_public_attachments': can_manage_public_attachments(user),
     }

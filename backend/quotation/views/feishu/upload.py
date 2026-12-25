@@ -10,7 +10,7 @@ from djangorestframework_camel_case.parser import (
     CamelCaseJSONParser,
     CamelCaseMultiPartParser,
 )
-from rest_framework.permissions import IsAuthenticated
+from quotation.permissions import DeskAccess
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -52,7 +52,7 @@ from . import common
 
 
 class FeishuUploadView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
     parser_classes = [
         CamelCaseMultiPartParser,
         CamelCaseFormParser,

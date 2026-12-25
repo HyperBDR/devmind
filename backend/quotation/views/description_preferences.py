@@ -4,6 +4,7 @@ from rest_framework import serializers, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from quotation.permissions import DeskAccess
 from quotation.models import HiddenQuoteDescription, QuoteDescriptionPrice
 from quotation.permissions import HasQuotationPlatformAccess
 
@@ -20,7 +21,7 @@ class HiddenQuoteDescriptionSerializer(serializers.Serializer):
 class HiddenQuoteDescriptionView(APIView):
     """Read and update only the signed-in user's hidden suggestions."""
 
-    permission_classes = [HasQuotationPlatformAccess]
+    permission_classes = [HasQuotationPlatformAccess, DeskAccess]
 
     def get(self, request):
         hidden = HiddenQuoteDescription.objects.filter(user=request.user)
@@ -48,7 +49,7 @@ class HiddenQuoteDescriptionView(APIView):
 class QuoteDescriptionPriceView(APIView):
     """Expose only the authenticated user's list-price preferences."""
 
-    permission_classes = [HasQuotationPlatformAccess]
+    permission_classes = [HasQuotationPlatformAccess, DeskAccess]
 
     def get(self, request):
         prices = QuoteDescriptionPrice.objects.filter(user=request.user)

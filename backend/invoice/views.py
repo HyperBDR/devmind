@@ -215,7 +215,9 @@ class InvoiceListCreateView(APIView):
         page_start = (page - 1) * page_size
         items = list(queryset[page_start : page_start + page_size])
         rows = InvoiceSerializer(items, many=True).data
-        if has_invoice_capability(request.user, InvoiceCapability.EDIT):
+        from invoice.permissions import has_invoice_credit_access
+
+        if has_invoice_credit_access(request.user):
             from invoice.credits import credit_list_summaries
 
             summaries = credit_list_summaries(items)
