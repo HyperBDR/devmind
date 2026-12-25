@@ -40,6 +40,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   'update:modelValue': [value: string]
   change: [value: string]
+  open: []
 }>()
 
 const open = ref(false)
@@ -56,7 +57,9 @@ const selectedOption = computed(() =>
 const displayLabel = computed(() => selectedOption.value?.label || (props.placeholder ?? t('quotation.common.chooseOption')))
 
 function toggleOpen() {
-  if (!props.disabled) open.value = !open.value
+  if (props.disabled) return
+  open.value = !open.value
+  if (open.value) emit('open')
 }
 
 function selectOption(option: FormSelectOption) {

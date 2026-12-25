@@ -77,6 +77,10 @@ from quotation.views.quotations import (
     QuotationListCreateView,
     QuotationVersionDetailView,
 )
+from quotation.views.remarks_templates import (
+    QuoteRemarksTemplateDetailView,
+    QuoteRemarksTemplateListView,
+)
 from quotation.views.upload_permissions import (
     QuotationUploadPermissionDetailView,
     QuotationUploadPermissionView,
@@ -126,6 +130,14 @@ urlpatterns = [
         QuotationUploadPermissionDetailView.as_view(),
     ),
     path("catalog", UserQuotationCatalogView.as_view()),
+    path(
+        "catalog/remarks-templates",
+        QuoteRemarksTemplateListView.as_view(),
+    ),
+    path(
+        "catalog/remarks-templates/<int:template_id>",
+        QuoteRemarksTemplateDetailView.as_view(),
+    ),
     path("catalog/product-lines", CatalogProductLineView.as_view()),
     path(
         "catalog/product-lines/<str:prefix>",
