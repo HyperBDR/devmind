@@ -3,9 +3,9 @@ from __future__ import annotations
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from quotation.permissions import DeskAccess
 from quotation.access import filter_accessible_quotations
 from quotation.models import Quotation
+from quotation.permissions import DashboardAccess
 from quotation.serializers import (
     DashboardCurrencyQuerySerializer,
     DashboardRecentQuerySerializer,
@@ -22,13 +22,14 @@ def _accessible_quotations(request):
     return filter_accessible_quotations(
         request.user,
         Quotation.objects.all(),
+        dashboard_scope=request.dashboard_scope,
     )
 
 
 class DashboardSummaryView(APIView):
     """Return the quotation dashboard KPI summary."""
 
-    permission_classes = [DeskAccess]
+    permission_classes = [DashboardAccess]
 
     def get(self, request):
         serializer = DashboardSummaryQuerySerializer(
@@ -48,7 +49,7 @@ class DashboardSummaryView(APIView):
 class DashboardAnalyticsView(APIView):
     """Return bounded quotation dashboard chart aggregates."""
 
-    permission_classes = [DeskAccess]
+    permission_classes = [DashboardAccess]
 
     def get(self, request):
         serializer = DashboardCurrencyQuerySerializer(
@@ -67,7 +68,7 @@ class DashboardAnalyticsView(APIView):
 class DashboardRecentView(APIView):
     """Return the latest accessible quotations as a narrow projection."""
 
-    permission_classes = [DeskAccess]
+    permission_classes = [DashboardAccess]
 
     def get(self, request):
         serializer = DashboardRecentQuerySerializer(
@@ -87,7 +88,7 @@ class DashboardRecentView(APIView):
 class DashboardOverviewView(APIView):
     """Return the dashboard summary, charts, and recent rows together."""
 
-    permission_classes = [DeskAccess]
+    permission_classes = [DashboardAccess]
 
     def get(self, request):
         serializer = DashboardCurrencyQuerySerializer(

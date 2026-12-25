@@ -1,14 +1,28 @@
 from datetime import timedelta
 from decimal import Decimal
+from unittest.mock import patch
 
-from django.contrib.auth.models import User
+from django.contrib.auth.models import Group, User
 from django.db import connection
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from quotation.models import Quotation, QuotationVersion, QuoteStatus
+from accounts.access import get_effective_feature_keys
+from accounts.models import Role
+from quotation.models import (
+    DeskPolicy,
+    DocumentAsset,
+    DocumentType,
+    Quotation,
+    QuotationMembership,
+    QuotationMembershipRole,
+    QuotationVersion,
+    QuotationViewPermission,
+    QuotationViewPermissionTarget,
+    QuoteStatus,
+)
 
 
 class QuotationDashboardTests(TestCase):
@@ -578,6 +592,203 @@ class QuotationDashboardTests(TestCase):
         assert len(summary_queries) <= 8
         assert len(analytics_queries) <= 12
         assert len(recent_queries) <= 6
+
+    def _fresh_dashboard(self, endpoint="overview?currency=USD"):
+        """Use a fresh user for each request to avoid relation caches."""
+        client = APIClient()
+        client.force_authenticate(User.objects.get(pk=self.user.pk))
+        return client, f"/api/v1/quotation/dashboard/{endpoint}"
+
+    def test_dashboard_query_budget_for_fresh_requests_and_overview(self):
+        self._quote("Q-COUNT-1")
+        endpoints = {
+            "summary?currency=USD": 8,
+            "analytics?currency=USD": 12,
+            "recent?limit=5": 6,
+            "overview?currency=USD": 16,
+        }
+
+        def query_counts():
+            counts = {}
+            for endpoint, budget in endpoints.items():
+                client, url = self._fresh_dashboard(endpoint)
+                with CaptureQueriesContext(connection) as queries:
+                    response = client.get(url)
+                self.assertEqual(response.status_code, 200)
+                counts[endpoint] = len(queries)
+                self.assertLessEqual(len(queries), budget, endpoint)
+            return counts
+
+        small = query_counts()
+        for index in range(20):
+            self._quote(f"Q-COUNT-21-{index}")
+        self.assertEqual(query_counts(), small)
+        for index in range(180):
+            self._quote(f"Q-COUNT-201-{index}")
+        self.assertEqual(query_counts(), small)
+
+    def test_managed_dashboard_resolves_feature_access_once_per_request(self):
+        role = Role.objects.create(
+            name="Dashboard Sales",
+            visible_features=["quotation_management"],
+        )
+        role.users.add(self.user)
+        QuotationMembership.objects.create(
+            user=self.user,
+            role=QuotationMembershipRole.USER,
+        )
+        DeskPolicy.objects.create(user=self.user, quote_all=False)
+        self._quote("Q-MANAGED-1")
+
+        def read():
+            client, url = self._fresh_dashboard()
+            with patch(
+                "quotation.permissions.get_effective_feature_keys",
+                wraps=get_effective_feature_keys,
+            ) as features:
+                with CaptureQueriesContext(connection) as queries:
+                    response = client.get(url)
+            self.assertEqual(response.status_code, 200)
+            features.assert_called_once()
+            self.assertLessEqual(len(queries), 16)
+            return len(queries)
+
+        small = read()
+        for index in range(40):
+            self._quote(f"Q-MANAGED-{index:02d}")
+        self.assertEqual(read(), small)
+
+    def test_dashboard_permission_scope_grants_and_revocation(self):
+        today = timezone.localdate().isoformat()
+        self._quote("Q-OWN", amount="100", quote_date=today)
+        self._quote(
+            "Q-OTHER",
+            amount="200",
+            owner="other@example.com",
+            quote_date=today,
+        )
+        granted = self._quote(
+            "Q-GRANTED",
+            amount="300",
+            owner="other@example.com",
+            quote_date=today,
+        )
+        archived = self._quote("Q-ARCHIVED", quote_date=today)
+        Quotation.objects.filter(pk=archived.pk).update(
+            archived_at=timezone.now()
+        )
+        asset = DocumentAsset.objects.create(
+            quotation=granted,
+            doc_type=DocumentType.PDF,
+            file_name="granted.pdf",
+            mime_type="application/pdf",
+            storage_key="test/granted.pdf",
+            source="feishu",
+        )
+        grant = QuotationViewPermission.objects.create(
+            user=self.user,
+            target_type=QuotationViewPermissionTarget.DOCUMENT,
+            document=asset,
+            granted_by=self.user,
+        )
+
+        def visible(expected):
+            client, url = self._fresh_dashboard()
+            response = client.get(url)
+            self.assertEqual(response.status_code, 200)
+            result = response.data
+            self.assertEqual(
+                {row["quote_no"] for row in result["recent"]["items"]},
+                set(expected),
+            )
+            self.assertEqual(
+                result["summary"]["follow_up_count"], len(expected)
+            )
+            self.assertEqual(
+                Decimal(result["analytics"]["breakdown_total_amount"]),
+                sum(expected.values()),
+            )
+
+        def denied():
+            for endpoint in (
+                "summary?currency=USD",
+                "analytics?currency=USD",
+                "recent?limit=5",
+                "overview?currency=USD",
+            ):
+                client, url = self._fresh_dashboard(endpoint)
+                self.assertEqual(client.get(url).status_code, 403)
+
+        own = {"Q-OWN": 100}
+        legacy = {**own, "Q-GRANTED": 300}
+        all_visible = {**legacy, "Q-OTHER": 200}
+        visible(legacy)
+
+        role = Role.objects.create(
+            name="Quote feature", visible_features=["quotation_management"]
+        )
+        role.users.add(self.user)
+        visible(legacy)
+
+        policy = DeskPolicy.objects.create(user=self.user, quote_all=False)
+        visible(own)
+        role.users.remove(self.user)
+        denied()
+
+        group = Group.objects.create(name="Quote group")
+        role.groups.add(group)
+        self.user.groups.add(group)
+        membership = QuotationMembership.objects.create(
+            user=self.user, role=QuotationMembershipRole.USER
+        )
+        visible(own)
+
+        membership.role = QuotationMembershipRole.VIEWER
+        membership.save(update_fields=["role"])
+        policy.quote_all = True
+        policy.save(update_fields=["quote_all"])
+        visible(all_visible)
+        client, _ = self._fresh_dashboard()
+        self.assertEqual(
+            client.post(
+                "/api/v1/quotation/quotations", {}, format="json"
+            ).status_code,
+            403,
+        )
+
+        policy.quote_all = None
+        policy.save(update_fields=["quote_all"])
+        visible(legacy)
+        grant.expires_at = timezone.now() - timedelta(minutes=1)
+        grant.save(update_fields=["expires_at"])
+        visible(own)
+
+        policy.quote_all = False
+        policy.save(update_fields=["quote_all"])
+        membership.role = QuotationMembershipRole.ADMIN
+        membership.save(update_fields=["role"])
+        visible(all_visible)
+        membership.is_active = False
+        membership.save(update_fields=["is_active"])
+        denied()
+
+        membership.is_active = True
+        membership.role = QuotationMembershipRole.USER
+        membership.save(update_fields=["is_active", "role"])
+        self.user.groups.remove(group)
+        denied()
+
+        self.user.is_staff = True
+        self.user.save(update_fields=["is_staff"])
+        visible(all_visible)
+        self.user.is_staff = False
+        self.user.is_superuser = True
+        self.user.save(update_fields=["is_staff", "is_superuser"])
+        visible(all_visible)
+
+    def test_dashboard_without_authentication_remains_denied(self):
+        response = APIClient().get("/api/v1/quotation/dashboard/overview")
+        self.assertIn(response.status_code, (401, 403))
 
     def test_dashboard_query_validation_rejects_unbounded_inputs(self):
         invalid_currency = self.api.get(
