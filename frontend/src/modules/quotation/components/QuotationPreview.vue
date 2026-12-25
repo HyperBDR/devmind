@@ -27,11 +27,13 @@ const props = withDefaults(
     adaptiveSpacing?: boolean
     officialVersion?: number
     waitForOfficialPdf?: boolean
+    pendingPriceLineIds?: string[]
     changedLineIds?: string[]
     changedHeaderKeys?: string[]
   }>(),
   {
     scale: 'normal',
+    pendingPriceLineIds: () => [],
     changedLineIds: () => [],
     changedHeaderKeys: () => [],
   },
@@ -72,6 +74,9 @@ watch(
   },
   { immediate: true },
 )
+
+const pendingPriceLineIdSet = computed(() => new Set(props.pendingPriceLineIds))
+const hasPendingPrices = computed(() => pendingPriceLineIdSet.value.size > 0)
 
 const changedLineIdSet = computed(() => new Set(props.changedLineIds || []))
 const changedHeaderKeySet = computed(
@@ -188,7 +193,7 @@ function schedulePages(): void {
 watch(
   [
     model, () => props.scale, () => props.adaptiveSpacing, changedLineIdSet,
-    changedHeaderKeySet, locale,
+    changedHeaderKeySet, pendingPriceLineIdSet, locale,
   ],
   schedulePages,
   { flush: 'post' },
@@ -500,6 +505,7 @@ const moneyTotalCellClass =
               :section-title-size="sectionTitleSize"
               :totals-label-span="totalsLabelSpan"
               :changed-line-ids="changedLineIdSet"
+              :pending-price-line-ids="pendingPriceLineIdSet"
             />
           </td>
         </tr>
@@ -519,6 +525,7 @@ const moneyTotalCellClass =
               :section-title-size="sectionTitleSize"
               :totals-label-span="totalsLabelSpan"
               :changed-line-ids="changedLineIdSet"
+              :pending-price-line-ids="pendingPriceLineIdSet"
             />
           </td>
         </tr>
@@ -534,10 +541,10 @@ const moneyTotalCellClass =
             {{ subtotalLabel }}
           </td>
           <td :class="moneyTotalCellClass">
-            {{ money(model.subtotalBeforeVat) }}
+            {{ hasPendingPrices ? '' : money(model.subtotalBeforeVat) }}
           </td>
         </tr>
-        <tr v-if="model.vatAmount !== 0">
+        <tr v-if="model.vatAmount !== 0 || (hasPendingPrices && model.vatRate !== 0)">
           <td :colspan="totalsSpacerSpan" class="px-1.5 py-1 align-middle" />
           <td
             :colspan="totalsLabelSpan"
@@ -546,10 +553,10 @@ const moneyTotalCellClass =
             {{ model.taxLabel }} Amount ({{ model.inputDecimals?.vat_rate || model.vatRate }}%):
           </td>
           <td :class="moneyTotalCellClass">
-            {{ money(model.vatAmount) }}
+            {{ hasPendingPrices ? '' : money(model.vatAmount) }}
           </td>
         </tr>
-        <tr v-if="model.deductionAmount !== 0">
+        <tr v-if="model.deductionAmount !== 0 || (hasPendingPrices && Number(model.inputDecimals?.deduction_amount) > 0)">
           <td :colspan="totalsSpacerSpan" class="px-1.5 py-1 align-middle" />
           <td
             :colspan="totalsLabelSpan"
@@ -558,7 +565,7 @@ const moneyTotalCellClass =
             {{ t('quotation.pages.create.deductionAmount') }}:
           </td>
           <td :class="moneyTotalCellClass">
-            {{ model.inputDecimals?.deduction_amount ? formatEnteredDecimal(model.inputDecimals.deduction_amount) : money(model.deductionAmount) }}
+            {{ hasPendingPrices ? '' : (model.inputDecimals?.deduction_amount ? formatEnteredDecimal(model.inputDecimals.deduction_amount) : money(model.deductionAmount)) }}
           </td>
         </tr>
         <tr v-if="model.customTotalLabel?.trim() || model.customTotalAmount">
@@ -593,7 +600,7 @@ const moneyTotalCellClass =
               highlightCellClass(isHeaderChanged('grandTotal')),
             ]"
           >
-            {{ money(model.grandTotal) }}
+            {{ hasPendingPrices ? '' : money(model.grandTotal) }}
           </td>
         </tr>
         <tr class="h-[8px]" data-preview-gap>

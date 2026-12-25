@@ -19,8 +19,8 @@ const quote = {
   created_at: '2026-12-18T08:00:00Z',
   updated_at: '2026-12-18T08:00:00Z',
   items: [
-    { id: 'line-a', type: 'Software', description: '保留真实的中文软件描述', qty: 2, list_price: 100 },
-    { id: 'line-b', type: 'Other', description: 'No description', qty: 1, list_price: 200 },
+    { id: 'line-a', type: 'Software', description: '保留真实的中文软件描述', qty: 2, list_price: 100, net_unit_price: 100, extended_price: 200 },
+    { id: 'line-b', type: 'Other', description: 'No description', qty: 1, list_price: 200, net_unit_price: 200, extended_price: 200 },
   ],
   versions: [],
 }
@@ -466,7 +466,115 @@ test('legacy conflicting price is shown consistently and mixed priced lines wait
   await expect(prices.first()).toHaveValue('700')
   await expect(prices.nth(1)).toHaveValue('')
   await expect(page.getByText('Awaiting price input').first()).toBeVisible()
+  const preview = page.locator('[data-quotation-pages]')
+  await expect(preview).toBeVisible()
+  await expect(preview.getByText('Grand Total:', { exact: true }).locator('..').locator('td').last()).toHaveText('')
+  await expect(preview.locator('[data-preview-item]').filter({ hasText: 'Legacy license' })).toContainText('700')
   await prices.nth(1).fill('350')
   await expect(page.locator('[data-quotation-pages]')).toContainText('1,050')
   expect(state.catalogWrites).toEqual([])
 })
+
+for (const locale of ['en', 'zh-CN']) {
+  test('incomplete price keeps the quote preview and leaves affected amounts blank (' + locale + ')', async ({ page }) => {
+    const state = await setup(page, locale, [
+      { id: 'a', name: 'QA plan', description: 'QA license', currency: 'USD', listPrice: 100, prices: {} },
+    ])
+    await page.goto('/quotation/create')
+    const pages = page.locator('[data-quotation-pages]')
+    const prices = page.getByTestId('quote-item-list-price-input')
+    const grand = pages.getByText('Grand Total:', { exact: true }).locator('..').locator('td').last()
+    await expect(pages).toBeVisible()
+    await page.getByTestId(descriptionField).first().click()
+    await page.getByTestId(descriptionField + '-history').getByText('QA license', { exact: true }).click()
+    await page.getByTestId('quote-item-qty-input').first().fill('2')
+    await page.getByTestId('quote-item-discount-input').first().fill('10')
+    await page.getByTestId('customer-company-input').fill('QA customer')
+    await page.getByTestId('customer-contact-input').fill('QA contact')
+    await page.getByTestId('customer-email-input').fill('buyer@example.test')
+    await page.getByPlaceholder(/^(Full project name for this quote|请输入本次报价对应的项目全称)$/).fill('QA project')
+    await page.getByTestId('quote-vat-rate-input').fill('10')
+    await expect(grand).toHaveText('198')
+    await page.getByRole('button', { name: /^(Add line item|添加行项)$/ }).click()
+    await page.getByTestId('line-item-category-select').nth(1).click()
+    await page.getByTestId('line-item-category-select-menu').getByRole('button', { name: /^(Others|其他服务)$/ }).click()
+    await page.getByTestId(descriptionField).nth(1).fill('QA unpriced service')
+    await expect(prices.nth(1)).toHaveValue('')
+    await expect(pages).toBeVisible()
+    await expect(pages).toContainText('QA customer')
+    await expect(page.getByTestId('quote-preview-pane').getByText(locale === 'zh-CN' ? '等待输入标价' : 'Awaiting price input', { exact: true })).toHaveCount(0)
+    const software = pages.locator('table.quotation-pdf-section').filter({ hasText: 'Software subscription subtotal:' })
+    const others = pages.locator('table.quotation-pdf-section').filter({ hasText: 'Others Subtotal:' })
+    await expect(software.getByText('Software subscription subtotal:', { exact: true }).locator('..').locator('td').last()).toHaveText('180')
+    const missing = others.locator('[data-preview-item]').filter({ hasText: 'QA unpriced service' })
+    await expect(missing.locator('td').last()).toHaveText('')
+    await expect(others.getByText('Others Subtotal:', { exact: true }).locator('..').locator('td').last()).toHaveText('')
+    await expect(pages.getByText(/Subtotal \(excl\./).locator('..').locator('td').last()).toHaveText('')
+    await expect(pages.getByText(/VAT Amount/).locator('..').locator('td').last()).toHaveText('')
+    await expect(grand).toHaveText('')
+    await expect(pages.getByText(/^(Pending|待定)$/)).toHaveCount(0)
+    await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), 'qmp_create_quote_draft_' + email)).toContain('QA unpriced service')
+    await page.reload()
+    await expect(prices.nth(1)).toHaveValue('')
+    await expect(pages).toBeVisible()
+    await expect(grand).toHaveText('')
+    await prices.nth(1).fill('0')
+    await expect(grand).toHaveText('')
+    let message = ''
+    page.once('dialog', async dialog => { message = dialog.message(); await dialog.accept() })
+    await page.getByRole('button', { name: /^(Save Quote|保存报价单)$/ }).click()
+    expect(message).toMatch(/list price|List Price/i)
+    expect(state.quoteWrites).toHaveLength(0)
+    await prices.nth(1).fill('50')
+    await expect(grand).toHaveText('253')
+    await expect(pages.getByText(/^(Pending|待定)$/)).toHaveCount(0)
+    await page.getByTestId('quote-item-discount-input').nth(1).fill('100')
+    await expect(grand).toHaveText('198')
+    await expect(pages.getByText(/^(Pending|待定)$/)).toHaveCount(0)
+    await page.getByTestId('quote-item-discount-input').nth(1).fill('0')
+    await page.getByRole('button', { name: /^(Save Quote|保存报价单)$/ }).click()
+    await expect.poll(() => state.quoteWrites.length).toBe(1)
+    expect(Number(state.quoteWrites[0].items[1].list_price)).toBe(50)
+  })
+}
+
+test('editing and copying a quote with a cleared software price preserve other lines and localized preview', async ({ page }) => {
+  const state = await setup(page, 'en')
+  for (const action of ['Edit quote', 'Copy quote']) {
+    await page.goto('/quotation/list')
+    await page.getByRole('row').filter({ hasText: quote.quote_no }).getByTitle(action, { exact: true }).click()
+    const pages = page.locator('[data-quotation-pages]')
+    const prices = page.getByTestId('quote-item-list-price-input')
+    await expect(prices.first()).toHaveValue('100')
+    await prices.first().fill('')
+    await expect(pages).toBeVisible()
+    await expect(pages).toContainText(quote.client_company)
+    await expect(pages.locator('[data-preview-item]').filter({ hasText: '保留真实的中文软件描述' }).locator('td').last()).toHaveText('')
+    await expect(pages.getByText('Others Subtotal:', { exact: true }).locator('..').locator('td').last()).toHaveText('200')
+    await expect(pages.getByText('Grand Total:', { exact: true }).locator('..').locator('td').last()).toHaveText('')
+    await selectLanguage(page, 'zh-CN')
+    await expect(pages.getByText('Grand Total:', { exact: true }).locator('..').locator('td').last()).toHaveText('')
+    await prices.first().fill('100')
+    await expect(pages.getByText('Grand Total:', { exact: true }).locator('..').locator('td').last()).toHaveText('400')
+    await selectLanguage(page, 'en')
+  }
+  expect(state.quoteWrites).toEqual([])
+})
+
+for (const locale of ['en', 'zh-CN']) {
+  test('net unit display retains four decimal places without changing extended amount (' + locale + ')', async ({ page }) => {
+    await setup(page, locale)
+    await page.goto('/quotation/create')
+    await page.getByTestId(descriptionField).fill('QA sub-cent product')
+    const price = page.getByTestId('quote-item-list-price-input')
+    const qty = page.getByTestId('quote-item-qty-input')
+    const net = locale === 'zh-CN' ? '净单价：' : 'Net unit: '
+    await price.fill('0.0013')
+    await expect(page.getByText(net + '$0.0013', { exact: true })).toBeVisible()
+    await qty.fill('100')
+    await expect(page.locator('[data-quotation-pages]').getByText('Grand Total:', { exact: true }).locator('..').locator('td').last()).toHaveText('0.13')
+    await expect(page.getByText(net + '$0.0013', { exact: true })).toBeVisible()
+    await price.fill('123.4567')
+    await expect(page.getByText(net + '$123.4567', { exact: true })).toBeVisible()
+  })
+}
