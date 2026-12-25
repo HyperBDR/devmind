@@ -80,16 +80,16 @@ const invoicePermissionsApi = fs.readFileSync(
   ),
   'utf8',
 )
-const userPermissionSection = fs.readFileSync(
+const deskMembers = fs.readFileSync(
   new URL(
-    '../src/modules/quotation/components/UserPermissionSection.vue',
+    '../src/modules/quotation/components/DeskMembers.vue',
     import.meta.url,
   ),
   'utf8',
 )
-const permissionPage = fs.readFileSync(
+const permissionCenter = fs.readFileSync(
   new URL(
-    '../src/modules/quotation/components/ViewPermissionPage.vue',
+    '../src/modules/quotation/components/PermissionCenter.vue',
     import.meta.url,
   ),
   'utf8',
@@ -265,43 +265,30 @@ test('Invoice routes use the Quote Desk navigation shell', () => {
 })
 
 test('Quote and Invoice roles use clearly different status colors', () => {
-  assert.match(userPermissionSection, /role === 'quotation_admin' \|\| role === 'invoice_admin'/)
-  assert.match(userPermissionSection, /bg-indigo-700/)
-  assert.match(userPermissionSection, /bg-sky-400/)
-  assert.doesNotMatch(userPermissionSection, /role === 'quotation_user' \|\| role === 'invoice_user'.*bg-blue-400/)
+  assert.match(deskMembers, /Viewer: 'blue', User: 'green', Admin: 'purple'/)
+  assert.match(deskMembers, /#design \.green/)
+  assert.match(deskMembers, /#design \.purple/)
 })
 
-test('Invoice access is managed inside the existing authorization page', () => {
-  assert.match(
-    invoicePermissionsApi,
-    /\/v1\/invoice\/access-permissions/,
-  )
-  assert.match(permissionPage, /UserPermissionSection/)
-  assert.match(permissionPage, /grantInvoiceAccess/)
-  assert.match(permissionPage, /revokeInvoiceAccess/)
-  assert.match(userPermissionSection, /invoiceColumn/)
-  assert.match(userPermissionSection, /platformOff/)
-  assert.match(userPermissionSection, /invoiceRoleOptions/)
-  assert.match(userPermissionSection, /InvoiceAccessRole/)
-  assert.match(
-    invoicePermissionsApi,
-    /'invoice_user' \| 'invoice_admin'/,
-  )
-  assert.match(invoicePermissionsApi, /role: InvoiceAccessRole/)
-  assert.match(userPermissionSection, /<select/)
-  assert.match(userPermissionSection, /saveWorkspaceAccess/)
-})
-
-test('Invoice access table stays compact with two roles', () => {
-  assert.match(userPermissionSection, /invoiceRoleUser/)
-  assert.match(userPermissionSection, /invoiceRoleAdmin/)
+test('Invoice access is managed only in the new member permission editor', () => {
+  assert.match(invoicePermissionsApi, /\/v1\/invoice\/access-permissions/)
   assert.doesNotMatch(
-    userPermissionSection,
-    /invoiceRoleViewer|invoiceRoleOperator|invoiceRoleManager/,
+    permissionCenter,
+    /ViewPermissionPage|UserPermissionSection|<details/
   )
-  assert.doesNotMatch(userPermissionSection, /assignedByColumn/)
-  assert.doesNotMatch(userPermissionSection, /min-w-\[1320px\]/)
-  assert.match(userPermissionSection, /table-fixed/)
+  assert.match(deskMembers, /roleKey\(e.invoice, 'invoice'\)/)
+  assert.match(deskMembers, /apiRequest\('\/desk\/members\/' \+ e.id/)
+  assert.match(deskMembers, /FormSelect/)
+  assert.match(invoicePermissionsApi, /role: InvoiceAccessRole/)
+})
+
+test('Member access table remains compact with current supported roles', () => {
+  assert.match(
+    deskMembers,
+    /const roles = \['No access', 'Viewer', 'User', 'Admin'\]/
+  )
+  assert.doesNotMatch(deskMembers, /assignedByColumn|min-w-\[1320px\]/)
+  assert.match(deskMembers, /class="accessTable"/)
 })
 
 test('Invoice creation does not ask users to enter a manual sales region', () => {

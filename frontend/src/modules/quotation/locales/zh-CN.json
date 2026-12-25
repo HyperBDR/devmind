@@ -111,7 +111,8 @@
       "visibleRecords": "数据可见范围",
       "workspaceMembers": "工作区成员",
       "existingAccessManagement": "原有文件和访问授权",
-      "existingAccess": "原有权限",
+      "existingAccess": "本人及已授权数据",
+      "legacyScopeHint": "本人相关记录和已有的单独文件授权保持原样。",
       "approvalIntegrationHint": "此处维护规则。实际送审需要独立接入审批流程。"
     },
     "descriptionRemoval": {

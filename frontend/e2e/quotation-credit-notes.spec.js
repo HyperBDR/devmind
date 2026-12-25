@@ -231,10 +231,8 @@ for (const language of ['en', 'zh-CN']) {
       if (language === 'en') {
         await expect(page.getByPlaceholder('MM / DD / YYYY')).toBeVisible()
       }
-      await expect(
-        sidebar.getByText(/^(All Credit Notes|贷项通知单列表)$/)
-      ).toBeVisible()
-      await sidebar.getByText(/^(New Credit Note|新建贷项通知单)$/).click()
+      await expect(sidebar.getByText(/^(Credits|冲减)$/)).toBeVisible()
+      await sidebar.getByText(/^(New Credit|新建冲减)$/).click()
       const invoicePicker = page.getByTestId('credit-source')
       await invoicePicker.fill('qa-inv-001')
       await page.getByRole('option', { name: /QA-INV-001/ }).click()
@@ -350,7 +348,7 @@ for (const language of ['en', 'zh-CN']) {
         .getByRole('button', { name: /^(Download PDF|下载 PDF)$/ })
         .click()
       expect((await download).suggestedFilename()).toBe('CN_231226.pdf')
-      await sidebar.getByText(/^(All Credit Notes|贷项通知单列表)$/).click()
+      await sidebar.getByText(/^(Credits|冲减)$/).click()
       await page.getByTestId('credit-ledger').getByRole('row').filter({
         hasText: 'CN_231226'
       }).getByText('QA Customer').click()

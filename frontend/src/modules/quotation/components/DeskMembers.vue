@@ -61,6 +61,8 @@ const roleKeys = {
   'All records': 'allRecords'
 }
 const tr = (value) => (roleKeys[value] ? t(roleKeys[value]) : value)
+const visibleScope = (value) =>
+  tr(value === 'Existing access' ? 'Own only' : value)
 const color = (r) =>
   ({ Viewer: 'blue', User: 'green', Admin: 'purple' })[r] || 'gray'
 const person = (name) =>
@@ -629,9 +631,15 @@ async function copyToken() {
                   ><Eye v-if="u[k] === 'Viewer'" :size="14" />{{
                     tr(u[k])
                   }}</span
-                ><small v-if="u[k] !== 'No access'">{{
-                  tr(u[k + 'Scope'])
-                }}</small>
+                ><small
+                  v-if="u[k] !== 'No access'"
+                  :title="
+                    u[k + 'Scope'] === 'Existing access'
+                      ? t('legacyScopeHint')
+                      : undefined
+                  "
+                  >{{ visibleScope(u[k + 'Scope']) }}</small
+                >
               </td>
               <td>
                 <span
@@ -668,6 +676,8 @@ async function copyToken() {
               ['10', '20', '50'].map((value) => ({ value, label: value }))
             "
             :aria-label="t('rowsPerPage')"
+            panel-class-name="!bottom-full !top-auto !mb-1 !mt-0"
+            test-id="desk-page-size"
           />
           <button :disabled="currentPage === 1" @click="currentPage--">
             {{ t('previous') }}
