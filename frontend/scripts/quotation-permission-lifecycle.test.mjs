@@ -13,8 +13,11 @@ async function optionalSource(path) {
 const permissionPage = await optionalSource(
   '../src/modules/quotation/components/ViewPermissionPage.vue'
 )
-const userPermissionSection = await optionalSource(
-  '../src/modules/quotation/components/UserPermissionSection.vue'
+const permissionCenter = await optionalSource(
+  '../src/modules/quotation/components/PermissionCenter.vue'
+)
+const deskMembers = await optionalSource(
+  '../src/modules/quotation/components/DeskMembers.vue'
 )
 const viewGrantSection = await optionalSource(
   '../src/modules/quotation/components/ViewGrantSection.vue'
@@ -49,17 +52,16 @@ test('permission API supports role assignment and role changes', () => {
   assert.match(permissionApi, /method: 'PATCH'/)
 })
 
-test('permission page exposes a dedicated user permission section', () => {
-  assert.match(permissionPage, /UserPermissionSection/)
-  assert.match(userPermissionSection, /userPermissionsTitle/)
-  assert.match(userPermissionSection, /quotation_admin/)
-  assert.match(userPermissionSection, /quotation_user/)
-  assert.match(userPermissionSection, /@click="saveChanges/)
-  assert.match(userPermissionSection, /platformColumn/)
-  assert.match(userPermissionSection, /invoiceColumn/)
-  assert.match(userPermissionSection, /platformOff/)
-  assert.match(userPermissionSection, /invoiceRoleUser/)
-  assert.match(userPermissionSection, /invoiceRoleAdmin/)
+test('member permissions have a single editor and no legacy workspace table', () => {
+  assert.doesNotMatch(
+    permissionCenter,
+    /ViewPermissionPage|UserPermissionSection|<details/
+  )
+  assert.match(deskMembers, /desk-' \+ k \+ '-role/)
+  assert.match(deskMembers, /visibleScope/)
+  assert.match(deskMembers, /roleKey\(e.quote, 'quotation'\)/)
+  assert.match(deskMembers, /roleKey\(e.invoice, 'invoice'\)/)
+  assert.match(deskMembers, /@submit.prevent="save"/)
   assert.match(invoicePermissionApi, /role: InvoiceAccessRole/)
 })
 
@@ -74,7 +76,7 @@ test('view grants support create, expiry edit, status, and revocation', () => {
   assert.match(viewGrantTable, /@click="revoke/)
 })
 
-test('access requests stay visible while management remains admin-only', () => {
+test('existing file authorization remains admin-only but is not mounted in permission center', () => {
   assert.match(quotationApp, /currentTab === 'permissions'/)
   assert.doesNotMatch(
     quotationApp,
@@ -82,7 +84,8 @@ test('access requests stay visible while management remains admin-only', () => {
   )
   assert.doesNotMatch(sidebar, /v-if="quotationViewPermissionAdmin"/)
   assert.match(permissionPage, /<template v-if="isAdmin">/)
-  assert.doesNotMatch(userPermissionSection, /v-html/)
+  assert.doesNotMatch(permissionCenter, /ViewPermissionPage/)
+  assert.doesNotMatch(deskMembers, /v-html/)
   assert.doesNotMatch(viewGrantSection, /v-html/)
   assert.doesNotMatch(viewGrantForm, /v-html/)
   assert.doesNotMatch(viewGrantTable, /v-html/)

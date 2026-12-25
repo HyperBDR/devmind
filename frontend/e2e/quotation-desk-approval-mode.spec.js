@@ -77,6 +77,7 @@ for (const language of ['en', 'zh-CN']) {
     async ({ page }, testInfo) => {
       const users = Array.from({ length: 12 }, (_, i) => ({
         ...base,
+        ...(i === 0 ? { quote_all: null, invoice_all: null } : {}),
         id: i + 2,
         name: 'Sales QA ' + (i + 1),
         email: 'sales' + i + '@example.test'
@@ -90,7 +91,8 @@ for (const language of ['en', 'zh-CN']) {
       }
       const calls = [],
         roleCalls = [],
-        tokenCalls = []
+        tokenCalls = [],
+        legacyWorkspaceCalls = []
       const otherLanguage = language === 'en' ? 'zh-CN' : 'en'
       const personal = (p) => ({
         source: 'personal',
@@ -112,6 +114,18 @@ for (const language of ['en', 'zh-CN']) {
         const request = route.request()
         const p = new URL(request.url()).pathname.replace(/\/$/, '')
         if (p === '/api/v1/auth/user') return route.fulfill({ json: admin })
+        if (
+          [
+            '/api/v1/quotation/access-requests',
+            '/api/v1/quotation/view-permissions',
+            '/api/v1/quotation/upload-permissions',
+            '/api/v1/quotation/memberships',
+            '/api/v1/invoice/access-permissions'
+          ].includes(p)
+        ) {
+          legacyWorkspaceCalls.push(p)
+          return route.fulfill({ json: {} })
+        }
         if (p === '/api/v1/mcp/robots' && request.method() === 'POST') {
           tokenCalls.push(request.postDataJSON())
           return route.fulfill({
@@ -186,6 +200,8 @@ for (const language of ['en', 'zh-CN']) {
       await page.goto('/quotation/permissions')
       const row = page.getByRole('row', { name: /Sales QA 1 sales0/ })
       await expect(row).toBeVisible()
+      await expect(row).toContainText(language === 'en' ? 'Own only' : '仅自己')
+      await expect(row).not.toContainText(/Existing access|原有权限/)
       await expect(
         page.getByRole('tab', { name: /Member permissions|成员权限/ })
       ).toHaveAttribute('aria-selected', 'true')
@@ -199,8 +215,41 @@ for (const language of ['en', 'zh-CN']) {
       await expect(row).toContainText(
         otherLanguage === 'en' ? 'User' : '普通用户'
       )
+      await expect(row).toContainText(
+        otherLanguage === 'en' ? 'Own only' : '仅自己'
+      )
       await switchLanguage(page, language)
+      await expect(
+        page.getByText(
+          /^(File and folder access|文件和目录授权|Existing file and access grants|原有文件和访问授权)$/
+        )
+      ).toHaveCount(0)
+      await expect(page.locator('.workspace-access-table')).toHaveCount(0)
+      expect(legacyWorkspaceCalls).toEqual([])
       await expect(page.locator('.accessTable tbody tr')).toHaveCount(10)
+      await page.setViewportSize({ width: 1280, height: 720 })
+      const pageSize = page.getByTestId('desk-page-size')
+      await pageSize.scrollIntoViewIfNeeded()
+      await pageSize.evaluate((el) => el.scrollIntoView({ block: 'end' }))
+      await pageSize.click()
+      const sizeMenu = page.getByTestId('desk-page-size-menu')
+      await expect(sizeMenu).toBeVisible()
+      const triggerBox = await pageSize.boundingBox()
+      const menuBox = await sizeMenu.boundingBox()
+      expect(menuBox.y).toBeGreaterThanOrEqual(0)
+      expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(triggerBox.y + 1)
+      await expect(
+        sizeMenu.getByRole('button', { name: '50', exact: true })
+      ).toBeVisible()
+      await sizeMenu.getByRole('button', { name: '20', exact: true }).click()
+      await expect(page.locator('.accessTable tbody tr')).toHaveCount(12)
+      await pageSize.click()
+      await sizeMenu.getByRole('button', { name: '10', exact: true }).click()
+      await expect(page.locator('.accessTable tbody tr')).toHaveCount(10)
+      await page.setViewportSize({
+        width: language === 'en' ? 1440 : 1920,
+        height: language === 'en' ? 900 : 1080
+      })
       await page.getByRole('button', { name: /^(Next|下一页)$/ }).click()
       await expect(page.locator('.accessTable tbody tr')).toHaveCount(2)
       await page.getByRole('button', { name: /^(Previous|上一页)$/ }).click()
@@ -247,6 +296,7 @@ for (const language of ['en', 'zh-CN']) {
       await expect(dialog).toHaveCount(0)
       expect(roleCalls[0]).toMatchObject({
         quote: 'quotation_admin',
+        invoice_all: null,
         credit_enabled: false
       })
       expect(roleCalls[0]).not.toHaveProperty('authorization')

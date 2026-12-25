@@ -111,7 +111,8 @@
       "visibleRecords": "Visible records",
       "workspaceMembers": "Workspace members",
       "existingAccessManagement": "Existing file and access grants",
-      "existingAccess": "Existing access",
+      "existingAccess": "Own & granted records",
+      "legacyScopeHint": "Legacy personal visibility and separate file grants are preserved.",
       "approvalIntegrationHint": "Rules are configured here. Sending a quote for approval requires the separate approval integration."
     },
     "descriptionRemoval": {
