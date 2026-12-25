@@ -2,12 +2,12 @@ from __future__ import annotations
 
 from itertools import chain
 
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from invoice.models import Invoice
 from invoice.permissions import has_invoice_access, invoice_visibility_filter
+from quotation.permissions import DeskAccess
 from quotation.access import filter_accessible_quotations
 from quotation.models import Quotation
 
@@ -83,7 +83,7 @@ def _build_customer_summary(records) -> list[dict]:
 class CustomerSummaryView(APIView):
     """Return a compact, permission-filtered customer aggregation."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def get(self, request):
         quotation_rows = filter_accessible_quotations(

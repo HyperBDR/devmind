@@ -85,6 +85,7 @@ class InvoiceSyncTrigger(models.TextChoices):
 
 
 class InvoiceAccessRole(models.TextChoices):
+    VIEWER = "invoice_viewer", "Viewer"
     USER = "invoice_user", "Invoice user"
     ADMIN = "invoice_admin", "Invoice administrator"
 

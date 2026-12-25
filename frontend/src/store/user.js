@@ -244,6 +244,11 @@ export const useUserStore = defineStore('user', () => {
   const userHasFeature = (featureKey) => hasFeature(user.value, featureKey)
   const userHasInvoiceCapability = (capability) =>
     hasInvoiceCapability(user.value, capability)
+  const userHasQuotationWriteAccess = () => {
+    const role = user.value?.access_profile?.quotation_role
+    return userHasFeature('quotation_management') &&
+      role !== 'quotation_viewer' && role !== null
+  }
   const userHasQuotationAdminAccess = () =>
     hasQuotationAdminAccess(user.value)
   const getUserLandingPath = () => getLandingPath(user.value)
@@ -271,6 +276,7 @@ export const useUserStore = defineStore('user', () => {
     userHasFeature,
     userHasInvoiceCapability,
     userHasQuotationAdminAccess,
+    userHasQuotationWriteAccess,
     getUserLandingPath,
     // Helper functions
     loadUserPreferences

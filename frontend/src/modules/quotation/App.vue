@@ -27,7 +27,7 @@ import QuotationCreate from './components/QuotationCreate.vue'
 import QuotationDetails from './components/QuotationDetails.vue'
 import QuotationDetailsDrawer from './components/QuotationDetailsDrawer.vue'
 import AuditLogPage from './components/AuditLogPage.vue'
-import ViewPermissionPage from './components/ViewPermissionPage.vue'
+import PermissionCenter from './components/PermissionCenter.vue'
 import ProductServiceManager from './components/ProductServiceManager.vue'
 import CustomerCenter from './components/CustomerCenter.vue'
 import { isFeishuLinkOnlyUpdate, reconcileFeishuQuotationLinks } from './utils/feishuLinkState'
@@ -776,6 +776,7 @@ function quotationSaveError(error: unknown) {
 }
 
 async function handleSaveQuotation(newQuote: Quotation) {
+  if (!userStore.userHasQuotationWriteAccess()) return
   if (savingQuotation.value) return
   if (!auth.currentUser) {
     triggerToast(t('quotation.app.loginRequired'), 'error')
@@ -1035,6 +1036,7 @@ async function handleDeleteProductLine(productLine: QuoteProductLine) {
 }
 
 async function handleEditQuote(id: string) {
+  if (!userStore.userHasQuotationWriteAccess()) return
   copySourceQuote.value = null
   editingQuoteId.value = id
   await loadEditingQuote(id)
@@ -1046,6 +1048,7 @@ async function handleEditQuote(id: string) {
 }
 
 async function handleCopyQuote(id: string) {
+  if (!userStore.userHasQuotationWriteAccess()) return
   try {
     const sourceQuote = await getQuotationApi(id)
     if (sourceQuote.sourceType === 'document_import') {
@@ -1262,7 +1265,7 @@ function reloadPage() {
         </div>
 
         <QuotationCreate
-          v-if="currentTab === 'create'"
+          v-if="currentTab === 'create' && userStore.userHasQuotationWriteAccess()"
           :products="products"
           :services="services"
           :discounts="discounts"
@@ -1321,7 +1324,7 @@ function reloadPage() {
 
         <AuditLogPage v-if="currentTab === 'audit'" />
 
-        <ViewPermissionPage v-if="currentTab === 'permissions'" />
+        <PermissionCenter v-if="currentTab === 'permissions'" />
 
         <CustomerCenter
           v-if="currentTab === 'customers'"

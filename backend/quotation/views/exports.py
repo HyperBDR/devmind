@@ -4,10 +4,11 @@ from django.conf import settings
 from django.db import IntegrityError, transaction
 from rest_framework import serializers, status
 from rest_framework.parsers import MultiPartParser
-from rest_framework.permissions import IsAdminUser, IsAuthenticated
+from rest_framework.permissions import IsAdminUser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from quotation.permissions import DeskAccess
 from quotation.access import (
     UploadAuthorizationError,
     can_access_quotation,
@@ -209,7 +210,7 @@ def export_job_data(job: ExportJob) -> dict:
 
 
 class QuotationExportCreateView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def post(self, request, quotation_id: str):
         quotation = (
@@ -287,7 +288,7 @@ class QuotationExportCreateView(APIView):
 
 
 class ExportJobDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def get(self, request, job_id: str):
         job = (
@@ -322,7 +323,7 @@ class ExportJobDetailView(APIView):
 class ExportJobRetryUploadView(APIView):
     """Recover an authorized archive by job or by formal quotation version."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def post(self, request, job_id=None, quotation_id=None, version_no=None):
         from quotation.services.export_pipeline import queue_replica_uploads

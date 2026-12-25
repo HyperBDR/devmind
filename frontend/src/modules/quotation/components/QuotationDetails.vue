@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useUserStore } from '@/store/user'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowLeft,
@@ -38,6 +39,7 @@ import PublicAttachmentPicker from './PublicAttachmentPicker.vue'
 import StatusBadge from './StatusBadge.vue'
 import { useQuotationI18n } from '../composables/useQuotationI18n'
 
+const userStore = useUserStore()
 const { t } = useQuotationI18n()
 
 const props = defineProps<{
@@ -428,7 +430,7 @@ function setStatus(status: QuoteStatus) {
           </p>
         </div>
 
-        <div class="relative ml-auto flex flex-wrap items-center justify-end gap-2 pb-5">
+        <div v-if="userStore.userHasQuotationWriteAccess()" class="relative ml-auto flex flex-wrap items-center justify-end gap-2 pb-5">
         <button
           v-if="
             quote.status !== 'Cancelled' &&

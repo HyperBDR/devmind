@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useUserStore } from '@/store/user'
 import { useDocumentListLayout } from "../composables/useDocumentListLayout"
 import { getQuotationDeleteImpact } from "../api/quotations"
 import {
@@ -91,6 +92,7 @@ const emit = defineEmits<{
   queryChange: [query: QuotationListParams]
 }>()
 
+const userStore = useUserStore()
 const { t } = useQuotationI18n()
 
 const productLineFilterOptions = computed(() => [
@@ -1339,7 +1341,7 @@ function displayQuoteDate(quote: Quotation): string {
                   ? 'sticky right-0 z-10 bg-white shadow-[-6px_0_8px_-8px_rgba(15,23,42,0.25)] group-hover:bg-[#fafafa]'
                   : ''"
               >
-                <div class="dm-document-actions">
+                <div v-if="userStore.userHasQuotationWriteAccess()" class="dm-document-actions">
                   <button
                     v-if="quote.sourceType !== 'document_import'"
                     :title="

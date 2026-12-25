@@ -10,10 +10,10 @@ from django.db.models.deletion import ProtectedError
 from django.db.models.functions import Coalesce
 from django.db.models.fields.json import KeyTextTransform
 from rest_framework import status
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from quotation.permissions import DeskAccess
 from quotation.access import (
     can_access_quotation,
     filter_accessible_quotations,
@@ -246,7 +246,7 @@ def _quotation_change_details(quotation: Quotation, data: dict) -> dict:
 
 
 class QuotationListCreateView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def get(self, request):
         query_serializer = QuotationListQuerySerializer(
@@ -408,7 +408,7 @@ class QuotationListCreateView(APIView):
 class QuotationFormContextView(APIView):
     """Return paginated parsed quotation history used by the create form."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def get(self, request):
         query_serializer = QuotationFormContextQuerySerializer(
@@ -474,7 +474,7 @@ class QuotationFormContextView(APIView):
 
 
 class QuotationDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def get_object(self, quotation_id: str) -> Quotation | None:
         return (
@@ -727,7 +727,7 @@ class QuotationDetailView(APIView):
 
 
 class QuotationVersionDetailView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def get(self, request, quotation_id: str, version_id: str):
         quotation = Quotation.objects.filter(pk=quotation_id).first()
@@ -756,7 +756,7 @@ class QuotationVersionDetailView(APIView):
 
 
 class QuotationArchiveCheckView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def get(self, request, quotation_id):
         quotation = Quotation.objects.filter(pk=quotation_id).first()
@@ -807,7 +807,7 @@ class QuotationArchiveCheckView(APIView):
 
 
 class QuotationGenerateView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def post(self, request, quotation_id: str):
         quotation = (

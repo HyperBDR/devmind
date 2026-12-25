@@ -86,7 +86,13 @@ from quotation.views.view_permissions import (
     QuotationViewPermissionView,
 )
 
+from quotation.views.desk import DeskAuthorizations, DeskMembers
+
 urlpatterns = [
+    path("desk/members", DeskMembers.as_view()),
+    path("desk/members/<int:user_id>", DeskMembers.as_view()),
+    path("desk/authorizations", DeskAuthorizations.as_view()),
+
     path("dashboard/overview", DashboardOverviewView.as_view()),
     path("dashboard/summary", DashboardSummaryView.as_view()),
     path("dashboard/analytics", DashboardAnalyticsView.as_view()),

@@ -14,5 +14,6 @@ declare module '@/store/user' {
     logout(): Promise<unknown>
     userHasInvoiceCapability(capability: string): boolean
     userHasQuotationAdminAccess(): boolean
+    userHasQuotationWriteAccess(): boolean
   }
 }

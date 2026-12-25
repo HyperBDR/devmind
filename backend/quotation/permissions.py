@@ -43,7 +43,8 @@ class HasQuotationPlatformAccess(BasePermission):
         allowed = "quotation_management" in get_effective_feature_keys(user)
         if allowed:
             ensure_default_quotation_membership(user)
-        return allowed
+            return DeskAccess().has_permission(request, view)
+        return False
 
 
 def is_quotation_platform_admin(user: User) -> bool:
@@ -183,3 +184,47 @@ def can_delete_any_quotation_document(user: User) -> bool:
 
 def user_display_email(user: User) -> str:
     return (user.email or user.username or "").lower()
+
+
+def desk_role(user):
+    """Read the effective quote role without creating a membership."""
+    if not user.is_authenticated:
+        return None
+    if user.is_staff or user.is_superuser:
+        return QuotationMembershipRole.ADMIN
+    if "quotation_management" not in get_effective_feature_keys(user):
+        return None
+    grant = (
+        QuotationMembership.objects.filter(user=user)
+        .order_by("-is_active", "-id")
+        .values_list("is_active", "role")
+        .first()
+    )
+    if grant:
+        return grant[1] if grant[0] else None
+    return QuotationMembershipRole.USER
+
+
+class DeskAccess(BasePermission):
+    """Check read/write access after DRF authentication."""
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not user.is_authenticated:
+            return False
+        role = desk_role(user)
+        request.desk_role = role
+        if not role:
+            return (
+                not getattr(user, "deskpolicy", None)
+                and not QuotationMembership.objects.filter(user=user).exists()
+            )
+        if role == QuotationMembershipRole.VIEWER:
+            return request.method in {
+                "GET",
+                "HEAD",
+                "OPTIONS",
+            } and not request.path.rstrip("/").endswith(
+                ("/download", "/content", "/access", "/exports", "/pdf")
+            ) and "/exports/" not in request.path
+        return True

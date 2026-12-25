@@ -84,7 +84,7 @@ from quotation.services.storage_control import (
     preserve_remote_file_reference,
     remote_document_reference,
 )
-from rest_framework.permissions import IsAuthenticated
+from quotation.permissions import DeskAccess
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -132,7 +132,7 @@ def _existing_asset_priority(asset: DocumentAsset):
 
 
 class FeishuImportView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def post(self, request, file_token: str):
         quotation_id = request.query_params.get("quotation_id")
@@ -291,7 +291,7 @@ class FeishuImportView(APIView):
 
 
 class FeishuFolderSyncView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def post(self, request):
         if bool(request.data.get("async")):
@@ -1286,7 +1286,7 @@ class FeishuFolderSyncView(APIView):
 class FeishuLoginSyncView(APIView):
     """Idempotently trigger synchronization after authentication."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def post(self, request):
         from quotation.tasks import reparse_user_documents_after_login
@@ -1319,7 +1319,7 @@ class FeishuLoginSyncView(APIView):
 class FeishuSyncStatusView(APIView):
     """Return synchronization state without crossing access boundaries."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def get(self, request):
         differences = FeishuSyncDifference.objects.select_related(
@@ -1501,7 +1501,7 @@ class FeishuSyncStatusView(APIView):
 class FeishuSyncDifferenceResolveView(APIView):
     """Resolve a Feishu deletion after administrator confirmation."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def post(self, request, difference_id: str):
         if not is_sync_admin(request.user):
@@ -1573,7 +1573,7 @@ class FeishuSyncDifferenceResolveView(APIView):
 class FeishuSyncJobDetailView(APIView):
     """Return one caller-owned synchronization job."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def get(self, request, job_id: str):
         job = SyncJob.objects.filter(pk=job_id, actor=request.user).first()
@@ -1611,7 +1611,7 @@ def _automatic_pdf_job_ids(assets):
 class FeishuFileAccessView(APIView):
     """Check the remote state of one authorized document asset."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def get(self, request, document_id: str):
         asset, denied = get_accessible_document(
@@ -1756,7 +1756,7 @@ class FeishuFileAccessView(APIView):
 class FeishuFileAccessBatchView(APIView):
     """Validate remote state for authorized document assets."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def post(self, request):
         raw_items = request.data.get("items") or []
@@ -1947,7 +1947,7 @@ class FeishuFileAccessBatchView(APIView):
 
 
 class FeishuFileContentView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def get(self, request, document_id: str):
         asset, denied = get_accessible_document(

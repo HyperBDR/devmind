@@ -1,9 +1,9 @@
 from django.shortcuts import get_object_or_404
 from rest_framework import status
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from quotation.permissions import DeskAccess
 from quotation.access import can_access_quotation, forbidden_response
 from quotation.audit import quotation_audit_label, set_request_audit_target
 from quotation.models import Quotation, QuotationNote
@@ -33,7 +33,7 @@ def _author_name(user) -> str:
 class QuotationNoteListCreateView(APIView):
     """List or create internal notes for one accessible quotation."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def get(self, request, quotation_id: str):
         quotation, denied = _quotation_or_response(
@@ -83,7 +83,7 @@ class QuotationNoteListCreateView(APIView):
 class QuotationNoteDetailView(APIView):
     """Update or delete a note owned by the current user."""
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [DeskAccess]
 
     def get_note(self, quotation_id: str, note_id: str) -> QuotationNote:
         return get_object_or_404(
