@@ -3,6 +3,7 @@ type ColumnScope = 'quote' | 'invoice'
 const STORAGE_PREFIX = 'quote-desk.visible-columns.v1'
 
 function storageKey(scope: ColumnScope): string {
+  if (scope === 'quote') return 'quote-desk.visible-columns.v2.quote'
   return `${STORAGE_PREFIX}.${scope}`
 }
 
@@ -13,10 +14,14 @@ export function loadVisibleColumns<T extends string>(
 ): T[] {
   if (typeof window === 'undefined') return [...defaultColumns]
   try {
-    const value = JSON.parse(
-      window.localStorage.getItem(storageKey(scope)) || 'null',
-    )
+    const current = window.localStorage.getItem(storageKey(scope))
+    const legacy = scope === 'quote' && current === null
+    const raw = legacy
+      ? window.localStorage.getItem(`${STORAGE_PREFIX}.quote`)
+      : current
+    const value = JSON.parse(raw || 'null')
     if (!Array.isArray(value)) return [...defaultColumns]
+    if (legacy && value.includes('quoteNo')) value.push('approval')
     const available = new Set<string>(availableColumns)
     const columns = Array.from(
       new Set(value.filter((key): key is T => available.has(key))),

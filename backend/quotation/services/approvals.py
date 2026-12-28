@@ -1,6 +1,7 @@
 """Version-bound Feishu submission, reconciliation and release."""
 
 import json
+import re
 from datetime import timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ from urllib.parse import urlencode
 
 from allauth.account.models import EmailAddress
 from django.conf import settings
+from django.core.cache import cache
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
@@ -20,7 +22,7 @@ from quotation.models import (
     QuoteApprovalConfig,
 )
 from quotation.models import QuoteApprovalStatus as State
-from quotation.services.approval_form import FormError, build_form
+from quotation.services.approval_form import FormError, build_form, fingerprint
 from quotation.services.approval_gate import (
     LOCKED,
     NON_FORMAL,
@@ -400,19 +402,61 @@ def _prepare(attempt):
     _send(attempt, api, payload)
 
 
-def _remote_progress(data):
+def _task_people(data, api, mapping):
+    """Resolve pending users first without exposing provider identifiers."""
+    tasks = [t for t in data.get("task_list") or [] if isinstance(t, dict)]
+    people = {}
+    budget = 3
+    scope = binding_scope(mapping.connection, mapping.approval_code)
+    for task in sorted(tasks, key=lambda t: t.get("status") != "PENDING"):
+        oid = task.get("open_id")
+        if not isinstance(oid, str) or not re.fullmatch(r"ou_[\w-]{1,128}", oid):
+            continue
+        if oid in people or task.get("approver_name"):
+            continue
+        key = "approval-name:" + fingerprint([scope, oid])
+        name = cache.get(key)
+        if name is None and budget:
+            budget -= 1
+            try:
+                name = api.approver_name(oid)
+            except ApprovalRemoteError as exc:
+                if exc.code == 99991672:
+                    budget = 0
+                name = ""
+            cache.set(key, name, timeout=600 if name else 60)
+        if name:
+            people[oid] = {"approver_name": name}
+        elif oid == data.get("open_id"):
+            people[oid] = {"is_submitter": True}
+    return people
+
+
+def _remote_progress(data, api, mapping):
+    """Associate decision comments only with their exact provider task."""
+    people = _task_people(data, api, mapping)
+    comments = {
+        str(event["task_id"]): event["comment"][:4000]
+        for event in data.get("timeline") or []
+        if isinstance(event, dict)
+        and event.get("task_id")
+        and isinstance(event.get("comment"), str)
+    }
     return {
+        "synced_at": timezone.now().isoformat(),
         "tasks": [
             {
-                k: task[k]
-                for k in (
+                "comment": comments.get(str(task.get("id")), ""),
+                **{k: task[k] for k in (
+                    "approver_name",
                     "node_id",
                     "node_name",
                     "status",
                     "start_time",
                     "end_time",
                 )
-                if isinstance(task.get(k), str)
+                if isinstance(task.get(k), str)},
+                **people.get(str(task.get("open_id")), {}),
             }
             for task in (data.get("task_list") or [])
             if isinstance(task, dict)
@@ -514,7 +558,7 @@ def _reconcile(attempt, *, resend=False):
         attempt,
         state,
         instance=instance,
-        progress=_remote_progress(data),
+        progress=_remote_progress(data, api, mapping),
         issue=(
             {"code": "unknown_remote_status"}
             if state == State.REVIEW
@@ -652,7 +696,7 @@ def approval_details(quote, *, actor, admin=False):
         ),
         "can_withdraw": attempt.actor_id == actor.pk
         and (
-            attempt.status == State.QUEUED
+            attempt.status == State.QUEUED and not attempt.payload
             or attempt.status == State.PENDING
             and bool(attempt.instance_code)
         ),

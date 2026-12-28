@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
 import {
+  approvalTimelineTasks,
+  configuredBinding,
   canUseFormalQuote,
   isApprovalInFlight
 } from '../src/modules/quotation/utils/approval.ts'
@@ -61,8 +63,7 @@ test('approval setup and failure states are available in both locales', async ()
     'preview',
     'activate',
     'internalOnly',
-    'withdraw',
-    'convert'
+    'withdraw'
   ]) {
     assert.notEqual(messages[0][key], messages[1][key])
     assert.ok(messages.every((locale) => locale[key]?.length))
@@ -75,4 +76,46 @@ test('approval setup and failure states are available in both locales', async ()
     Object.keys(messages[0].issues),
     Object.keys(messages[1].issues)
   )
+})
+
+test('inspection uses the active workflow even with a pending draft', () => {
+  const active = { approval_code: 'active', connection_id: 'a' }
+  const draft_binding = { approval_code: 'draft', connection_id: 'b' }
+  const settings = { active, draft_binding, inspection_only: true }
+  assert.equal(configuredBinding(settings), active)
+  assert.equal(configuredBinding({ ...settings, active: null }), draft_binding)
+  assert.equal(
+    configuredBinding({ ...settings, inspection_only: false }),
+    draft_binding
+  )
+})
+
+test('withdrawal closes undecided tasks without changing past decisions', () => {
+  const tasks = ['APPROVED', 'DONE', 'PENDING'].map(status => ({ status }))
+  const detail = {
+    status: 'canceled',
+    progress: { tasks },
+    finished_at: '2026-12-28T06:51:16Z'
+  }
+  const rows = approvalTimelineTasks(detail)
+  assert.deepEqual(rows.map(row => row.status), [
+    'APPROVED', 'CANCELED', 'CANCELED'
+  ])
+  assert.equal(rows[1].end_time, detail.finished_at)
+  assert.equal(tasks[1].status, 'DONE')
+  assert.equal(approvalTimelineTasks({ ...detail, status: 'approved' }), tasks)
+  assert.equal(
+    approvalTimelineTasks({ ...detail, progress: {} })[0].status,
+    'CANCELED'
+  )
+})
+
+
+test('quotation approval does not expose invoice conversion', async () => {
+  const [details, api] = await Promise.all([
+    readFile(new URL('../src/modules/quotation/components/QuotationDetails.vue', import.meta.url), 'utf8'),
+    readFile(new URL('../src/modules/quotation/api/invoices.ts', import.meta.url), 'utf8')
+  ])
+  assert.doesNotMatch(details, /convertQuoteToInvoice|approval\.convert/)
+  assert.doesNotMatch(api, /invoices\/from-quotation/)
 })

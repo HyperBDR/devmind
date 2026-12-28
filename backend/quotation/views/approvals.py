@@ -126,9 +126,14 @@ def _connections():
     )
 
 
+def _inspection_only():
+    return getattr(settings, "QUOTATION_APPROVAL_INSPECTION_ONLY", False)
+
+
 def _config_data(config):
     active = config.active
     return {
+        "inspection_only": _inspection_only(),
         "enabled": config.enabled,
         "revision": config.revision,
         "last_sync_at": config.last_sync_at,
@@ -150,8 +155,12 @@ def _config_data(config):
 def _error_response(exc):
     if isinstance(exc, FormError):
         return Response({"issue": exc.issue}, status=409)
+    reason = {
+        1390002: "definition_not_found",
+        99991672: "app_scope_missing",
+    }.get(exc.code, "feishu_unavailable")
     return Response(
-        {"issue": {"code": "feishu_unavailable", "provider_code": exc.code}},
+        {"issue": {"code": reason, "provider_code": exc.code}},
         status=502,
     )
 
@@ -182,8 +191,10 @@ class QuoteApprovalSettingsView(APIView):
         serializer = SettingsActionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        config = config_for_desk()
         action = data["action"]
+        if _inspection_only() and action not in {"discover", "preview"}:
+            return _error_response(FormError("inspection_only"))
+        config = config_for_desk()
         try:
             if action == "disable":
                 config = disable_mapping(data["revision"])

@@ -94,6 +94,20 @@ class ApprovalAPI:
             params={"nested_mutable_group": "true"},
         )
 
+    def approver_name(self, open_id):
+        """Read only a display name within this app's tenant."""
+        data = self.request(
+            "GET",
+            f"/contact/v3/users/{quote(open_id, safe='')}",
+            params={"user_id_type": "open_id"},
+        )
+        user = data.get("user")
+        if isinstance(user, dict) and user.get("open_id") == open_id:
+            name = user.get("name")
+            if isinstance(name, str):
+                return name.strip()[:255]
+        return ""
+
     def submitter(self, email):
         data = self.request(
             "POST",

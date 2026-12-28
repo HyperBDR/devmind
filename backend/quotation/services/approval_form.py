@@ -5,7 +5,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, time
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, localcontext
 from difflib import SequenceMatcher
 from hashlib import sha256
 from zoneinfo import ZoneInfo
@@ -34,6 +34,25 @@ class Field:
 
 
 FIELDS = {
+    "quote_revision": Field(
+        "报价单编号及版本", "Quotation number and revision", "quote_no"
+    ),
+    "validity_period": Field(
+        "报价日期及有效期", "Quotation validity period", "quote_date",
+        "date_range",
+    ),
+    "price_summary": Field(
+        "原价、折扣及折后税前小计", "List prices, discounts and subtotal",
+        "items", "multiline",
+    ),
+    "tax_summary": Field(
+        "税费与扣减明细（税种、税率、加减、金额）", "Tax and deductions",
+        "vat_amount", "multiline",
+    ),
+    "terms_notes": Field(
+        "付款条件及补充说明", "Payment terms and notes",
+        "payment_terms", "multiline",
+    ),
     "quote_no": Field(
         "报价单编号",
         "Quotation number",
@@ -210,6 +229,7 @@ TYPES = {
     "person": {"input", "textarea", "contact"},
     "multiline": {"textarea"},
     "enum": {"input", "textarea", "radio", "radioV2"},
+    "date_range": {"dateInterval"},
     "date": {"date", "input", "textarea"},
     "number": {"number", "input", "textarea"},
     "percent": {"number", "input", "textarea"},
@@ -360,7 +380,13 @@ def _same_id(old, row):
 def _template_issues(definition):
     if definition["status"] != "ACTIVE":
         yield FormError("definition_inactive").issue
-    if definition["relations"] not in (None, "", "[]", "{}", "null", [], {}):
+    relations = definition["relations"]
+    if isinstance(relations, str) and relations:
+        try:
+            relations = json.loads(relations)
+        except (ValueError, RecursionError):
+            pass
+    if relations not in (None, "", [], {}, {"groups": []}):
         yield FormError("linked_fields").issue
     for node in definition["nodes"]:
         if node.get("need_approver") is True:
@@ -522,6 +548,12 @@ def map_form(definition, previous=None, selections=None):
         for key, field in catalog.items():
             if not field.required or (depth, key) in seen:
                 continue
+            if (
+                depth == 0
+                and key in {"quote_no", "revision"}
+                and (0, "quote_revision") in seen
+            ):
+                continue
             if depth == 1 and any(
                 r["business_key"] == "items"
                 and fields[r["path"]]["type"] == "textarea"
@@ -539,6 +571,57 @@ def _options(row):
     return options if isinstance(options, list) else []
 
 
+def _date_range(row, values):
+    """Use inclusive local calendar days, independent of elapsed hours."""
+    if row["constraints"].get("value") != "YYYY-MM-DD":
+        raise ValueError
+    zone = ZoneInfo(settings.QUOTATION_APPROVAL_TIME_ZONE)
+    start, end = [
+        datetime.combine(date.fromisoformat(values[key]), time.min, zone)
+        for key in ("quote_date", "expire_date")
+    ]
+    if end < start:
+        raise ValueError
+    return {
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "interval": (end.date() - start.date()).days + 1,
+        "timezoneOffset": -int(start.utcoffset().total_seconds() / 60),
+    }
+
+
+def _price_summary(values):
+    """Show list amounts per currency and the saved pre-tax subtotal."""
+    with localcontext() as context:
+        # Both quantity and unit price have 20 significant digits.
+        context.prec = 40 + len(str(len(values["items"])))
+        return _price_lines(values)
+
+
+def _price_lines(values):
+    """Keep line numbers in sync with the adjacent item summary."""
+    lines = []
+    totals = {}
+    for index, item in enumerate(values["items"], 1):
+        unit = item["currency"]
+        price = Decimal(str(item["list_price"]))
+        amount = price * Decimal(str(item["qty"]))
+        if not amount.is_finite():
+            raise ValueError
+        totals[unit] = totals.get(unit, Decimal(0)) + amount
+        lines.append(
+            f"{index}. 原单价 {unit} {price} × {item['qty']} | "
+            f"折扣 {item['discount_percent']}% | "
+            f"折后单价 {unit} {item['net_unit_price']}"
+        )
+    for unit, total in totals.items():
+        lines.append(f"原价合计（单价×数量）：{unit} {total:f}")
+    lines.append(
+        f"折后税前小计：{values['currency']} {values['subtotal_before_vat']}"
+    )
+    return "\n".join(lines)
+
+
 def _convert(row, key, values, currency, open_id):
     field = _catalog(row)[key]
     value = values.get(field.source)
@@ -549,7 +632,30 @@ def _convert(row, key, values, currency, open_id):
         return None
     result = {"id": row["id"], "type": kind}
     try:
-        if kind in {"radio", "radioV2"}:
+        if key == "quote_revision":
+            version = int(values["version_no"])
+            if version < 1:
+                raise ValueError
+            value = f"{value} V{version}"
+        elif key == "price_summary":
+            value = _price_summary(values)
+        elif key == "tax_summary":
+            sign = {"add": "+", "subtract": "-"}[
+                values["tax_calculation_mode"]
+            ]
+            value = (
+                f"{values['tax_label']} {values['vat_rate']}%："
+                f"{sign}{currency} {value}\n"
+                f"扣减：-{currency} {values['deduction_amount']}"
+            )
+        elif key == "terms_notes":
+            notes = values.get("remarks_disclaimer") or ""
+            value = f"付款条件：{value}"
+            if notes:
+                value += f"\n补充说明：{notes}"
+        if kind == "dateInterval":
+            value = _date_range(row, values)
+        elif kind in {"radio", "radioV2"}:
             options = [
                 option
                 for option in _options(row)
@@ -612,7 +718,7 @@ def _convert(row, key, values, currency, open_id):
                 value += "%"
             if kind == "input" and ("\n" in value or "\r" in value):
                 raise ValueError
-    except (ArithmeticError, ValueError, TypeError, InvalidOperation) as exc:
+    except (ArithmeticError, ValueError, TypeError, KeyError) as exc:
         raise FormError(
             "invalid_value", row["name"], path=row["path"]
         ) from exc
@@ -649,6 +755,7 @@ def build_form(definition, mapping, snapshot, open_id):
         and Decimal(snapshot.get("vat_amount") or 0)
         and "tax_amount" in keys.values()
         and "tax_mode" not in keys.values()
+        and "tax_summary" not in keys.values()
     ):
         raise FormError("tax_mode_required")
     fields = definition["fields"]

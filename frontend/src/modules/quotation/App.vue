@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isApprovalInFlight } from './utils/approval'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '@/store/user'
@@ -484,7 +485,12 @@ async function loadEditingQuote(id: string | null) {
     return
   }
   try {
-    editingQuote.value = await getQuotationApi(id)
+    const quote = await getQuotationApi(id)
+    if (isApprovalInFlight(quote.approvalStatus)) {
+      editingQuoteId.value = null
+      throw new Error(t('quotation.approval.issues.quotation_approval_locked'))
+    }
+    editingQuote.value = quote
   } catch (error) {
     editingQuote.value = null
     triggerToast(
@@ -1030,6 +1036,7 @@ async function handleEditQuote(id: string) {
   copySourceQuote.value = null
   editingQuoteId.value = id
   await loadEditingQuote(id)
+  if (!editingQuote.value) return
   if (auth.embeddedAuth) {
     router.push({ path: '/quotation/create', query: { edit: id } })
     return
@@ -1041,6 +1048,9 @@ async function handleCopyQuote(id: string) {
   if (!userStore.userHasQuotationWriteAccess()) return
   try {
     const sourceQuote = await getQuotationApi(id)
+    if (isApprovalInFlight(sourceQuote.approvalStatus)) {
+      throw new Error(t('quotation.approval.issues.quotation_approval_locked'))
+    }
     if (sourceQuote.sourceType === 'document_import') {
       throw new Error(t('quotation.app.importCopyUnavailable'))
     }
@@ -1243,6 +1253,7 @@ function reloadPage() {
             :current-user="auth.currentUser"
             @view-quote="handleViewQuoteDetails"
             @open-detail-drawer="handleOpenDetailDrawer"
+            @approval-changed="refreshQuotations(quotationListQuery)"
             @delete-quote="handleDeleteQuote"
             @update-quote-status="handleUpdateQuote"
             @feishu-upload-done="handleFeishuUploadDone"
@@ -1333,6 +1344,7 @@ function reloadPage() {
         :quote-id="drawerQuoteId"
         :current-user="auth.currentUser"
         @close="handleCloseDetailDrawer"
+        @approval-changed="refreshQuotations(quotationListQuery)"
         @archive-checked="handleCheckedArchive"
         @archive-settled="handleFeishuUploadDone"
         @edit-quote="handleEditQuote"

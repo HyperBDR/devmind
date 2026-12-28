@@ -28,6 +28,7 @@ export interface QuoteApprovalDetail {
   }
   issue?: ApprovalIssue
   progress: {
+    synced_at?: string
     tasks?: ApprovalTask[]
     comments?: Array<{ text: string; created_at: string }>
   }
@@ -38,6 +39,9 @@ export interface QuoteApprovalDetail {
 }
 
 interface ApprovalTask {
+  approver_name?: string
+  is_submitter?: boolean
+  comment?: string
   node_name?: string
   node_id?: string
   status: string
@@ -76,11 +80,17 @@ export interface PreviewControl {
   id: string
   type: string
   currency?: string
-  value: string | number | PreviewControl[][]
+  value: string | number | PreviewControl[][] | {
+    start: string
+    end: string
+    interval: number
+    timezoneOffset: number
+  }
   open_ids?: string[]
 }
 
 export interface ApprovalSettings {
+  inspection_only: boolean
   enabled: boolean
   revision: number
   last_sync_at: string | null

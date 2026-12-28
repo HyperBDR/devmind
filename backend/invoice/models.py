@@ -182,10 +182,6 @@ class Invoice(models.Model):
         default=InvoiceSourceType.MANUAL,
         db_index=True,
     )
-    approved_quote_revision = models.OneToOneField(
-        "quotation.QuotationVersion", on_delete=models.PROTECT,
-        null=True, blank=True, related_name="converted_invoice",
-    )
     currency = models.CharField(max_length=3, default="USD")
     seller_name = models.CharField(max_length=255, blank=True, default="")
     seller_tax_id = models.CharField(max_length=120, blank=True, default="")

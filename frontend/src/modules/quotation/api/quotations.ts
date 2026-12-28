@@ -143,6 +143,8 @@ interface ApiQuotation {
 }
 
 interface ApiQuotationListItem {
+  approval_step?: string;
+  can_withdraw?: boolean;
   approval_status?: string;
   id: string;
   quote_no: string | null;
@@ -608,6 +610,8 @@ function mapApiQuotationListItem(api: ApiQuotationListItem): Quotation {
     currency: (api.currency as Quotation['currency']) || 'USD',
     paymentTerms: '',
     status: mapStatus(api.status),
+    approvalStep: api.approval_step,
+    canWithdraw: api.can_withdraw,
     approvalStatus: api.approval_status,
     items: [],
     itemCount: Number(api.item_count || 0),

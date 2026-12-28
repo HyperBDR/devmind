@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { configuredBinding } from '../utils/approval'
 import { useQuotationI18n } from '../composables/useQuotationI18n'
 import {
   approvalError,
@@ -22,10 +23,23 @@ const filter = ref('all')
 const busy = ref(false)
 const message = ref('')
 const problem = ref<ApprovalIssue>()
+const target = computed(() => code.value.trim())
+watch(
+  [target, connection],
+  () => {
+    proposal.value = undefined
+    problem.value = undefined
+    message.value = ''
+    changes.value = {}
+    filter.value = 'all'
+    search.value = ''
+  },
+  { flush: 'sync' }
+)
 const bindingMatches = computed(
   () =>
     proposal.value?.scope?.connection_id === connection.value &&
-    proposal.value.scope.approval_code === code.value.trim()
+    proposal.value.scope.approval_code === target.value
 )
 const issues = computed(
   () =>
@@ -96,6 +110,10 @@ function selected(path: string) {
   return changes.value[path] ?? matches.value.get(path)?.business_key ?? ''
 }
 function previewLabel(value: PreviewControl) {
+  const range = value.value
+  if (typeof range === 'object' && !Array.isArray(range)) {
+    return [range.start, range.end].map((date) => date.slice(0, 10)).join(' – ')
+  }
   const row = fields.value.find((field) => field.id === value.id)
   const key = row && selected(row.path)
   const option = row?.constraints?.option
@@ -134,7 +152,7 @@ async function run(action: string) {
     )
       ? {
           connection_id: connection.value,
-          approval_code: code.value.trim(),
+          approval_code: target.value,
           ...(action === 'discover'
             ? {}
             : {
@@ -176,7 +194,7 @@ async function run(action: string) {
 async function load() {
   try {
     config.value = await getApprovalSettings()
-    const binding = config.value.draft_binding || config.value.active
+    const binding = configuredBinding(config.value)
     connection.value =
       binding?.connection_id || config.value.connections?.[0]?.id || ''
     code.value = binding?.approval_code || ''
@@ -195,7 +213,13 @@ onMounted(load)
         {{ t('quotation.approval.settings') }}
       </h1>
       <p class="text-sm text-dm-text-secondary">
-        {{ t('quotation.approval.intro') }}
+        {{
+          t(
+            config?.inspection_only
+              ? 'quotation.approval.inspectHint'
+              : 'quotation.approval.intro'
+          )
+        }}
       </p>
       <div v-if="config" class="flex flex-wrap gap-4 text-sm">
         <span class="font-semibold">{{
@@ -217,42 +241,47 @@ onMounted(load)
         >
       </div>
       <div class="flex flex-wrap items-end gap-3">
-        <label class="min-w-56 text-sm"
-          >{{ t('quotation.approval.app') }}
-          <select
-            v-model="connection"
-            class="dm-input mt-1 block w-full rounded border p-2"
-            :disabled="busy"
-          >
-            <option value="">{{ t('quotation.approval.select') }}</option>
-            <option
-              v-for="app in config?.connections"
-              :key="app.id"
-              :value="app.id"
+        <template
+          v-if="config && !config.inspection_only && !configuredBinding(config)"
+        >
+          <label class="min-w-56 text-sm"
+            >{{ t('quotation.approval.app') }}
+            <select
+              v-model="connection"
+              class="dm-input mt-1 block w-full rounded border p-2"
+              :disabled="busy"
             >
-              {{ app.display_name }} · {{ app.external_tenant_id }}
-            </option>
-          </select>
-        </label>
-        <label class="min-w-64 text-sm"
-          >Approval Code
-          <input
-            v-model="code"
-            class="dm-input mt-1 block w-full rounded border p-2"
-            autocomplete="off"
-            :disabled="busy"
-          />
-        </label>
+              <option value="">{{ t('quotation.approval.select') }}</option>
+              <option
+                v-for="app in config?.connections"
+                :key="app.id"
+                :value="app.id"
+              >
+                {{ app.display_name }} · {{ app.external_tenant_id }}
+              </option>
+            </select>
+          </label>
+          <label class="min-w-64 flex-1 text-sm"
+            >Approval Code
+            <input
+              v-model="code"
+              class="dm-input mt-1 block w-full rounded border p-2"
+              autocomplete="off"
+              :disabled="busy"
+            />
+          </label>
+        </template>
         <button
+          v-if="config && (!config.inspection_only || target)"
           type="button"
           class="dm-btn-primary rounded px-3 py-2 text-sm"
-          :disabled="busy || !connection || !code.trim()"
+          :disabled="busy || !connection || !target"
           @click="run('discover')"
         >
           {{ t('quotation.approval.discover') }}
         </button>
         <button
-          v-if="config?.enabled"
+          v-if="config?.enabled && !config.inspection_only"
           type="button"
           class="dm-btn-default rounded px-3 py-2 text-sm"
           :disabled="busy"
@@ -261,7 +290,7 @@ onMounted(load)
           {{ t('quotation.approval.sync') }}
         </button>
         <button
-          v-if="config?.enabled"
+          v-if="config?.enabled && !config.inspection_only"
           type="button"
           class="dm-btn-default rounded px-3 py-2 text-sm"
           :disabled="busy"
@@ -270,7 +299,7 @@ onMounted(load)
           {{ t('quotation.approval.disable') }}
         </button>
         <button
-          v-if="config?.active"
+          v-if="config?.active && !config.inspection_only"
           type="button"
           class="dm-btn-default rounded px-3 py-2 text-sm"
           :disabled="busy"
@@ -435,6 +464,7 @@ onMounted(load)
       </div>
       <div class="flex flex-wrap items-center gap-3 text-sm">
         <button
+          v-if="!config?.inspection_only"
           type="button"
           class="dm-btn-default rounded px-3 py-2"
           :disabled="busy"
@@ -458,6 +488,7 @@ onMounted(load)
           {{ t('quotation.approval.preview') }}
         </button>
         <button
+          v-if="!config?.inspection_only"
           type="button"
           class="dm-btn-primary rounded px-3 py-2"
           :disabled="busy"

@@ -29,6 +29,8 @@ import {
   quotationPdfExportError,
   type QuotationExportStatus,
 } from '../api/exports'
+import { actOnQuoteApproval, approvalError } from '../api/approval'
+import ApprovalCell from './ApprovalCell.vue'
 import { canUseFormalQuote, isApprovalInFlight } from '../utils/approval'
 import { downloadImportedDocument } from '../api/documents'
 import DocumentDeleteDialog from './DocumentDeleteDialog.vue'
@@ -83,6 +85,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   viewQuote: [id: string]
   openDetailDrawer: [id: string]
+  approvalChanged: []
   deleteQuote: [id: string, deletesFeishuFiles: boolean]
   updateQuoteStatus: [id: string, updatedFields: Partial<Quotation>, notes?: string]
   feishuUploadDone: [id: string]
@@ -134,21 +137,21 @@ const pageSizeOptions = [10, 20, 50].map((value) => ({
 
 const columnConfig = {
   quoteNo: {
-    defaultWidth: 280,
+    defaultWidth: 204,
     minWidth: 130,
     maxWidth: 360,
     labelKey: 'quotation.pages.list.tableQuoteNo',
     align: 'left',
   },
   project: {
-    defaultWidth: 310,
+    defaultWidth: 214,
     minWidth: 180,
     maxWidth: 960,
     labelKey: 'quotation.pages.list.tableProjectName',
     align: 'left',
   },
   customer: {
-    defaultWidth: 300,
+    defaultWidth: 240,
     minWidth: 160,
     maxWidth: 600,
     labelKey: 'quotation.pages.list.tableCustomer',
@@ -174,6 +177,13 @@ const columnConfig = {
     maxWidth: 320,
     labelKey: 'quotation.pages.list.tableTotal',
     align: 'right',
+  },
+  approval: {
+    defaultWidth: 188,
+    minWidth: 156,
+    maxWidth: 520,
+    labelKey: 'quotation.pages.list.tableApproval',
+    align: 'left',
   },
   currency: {
     defaultWidth: 92,
@@ -206,6 +216,7 @@ const COLUMN_RESIZE_STEP = 16
 
 const columnWidths = ref<Record<ResizableColumnKey, number>>({
   quoteNo: columnConfig.quoteNo.defaultWidth,
+  approval: columnConfig.approval.defaultWidth,
   project: columnConfig.project.defaultWidth,
   customer: columnConfig.customer.defaultWidth,
   contact: columnConfig.contact.defaultWidth,
@@ -229,6 +240,7 @@ const defaultColumnKeys: ResizableColumnKey[] = [
   'project',
   'customer',
   'total',
+  'approval',
 ]
 const visibleColumnKeys = ref<ResizableColumnKey[]>(
   loadVisibleColumns(
@@ -420,6 +432,9 @@ function handlePageVisible() {
   if (document.visibilityState !== 'visible') return
   scheduleFeishuLinkReconcile()
   void verifyPendingFeishuOpen()
+  if (props.quotations.some(q => isApprovalInFlight(q.approvalStatus))) {
+    emit('approvalChanged')
+  }
 }
 
 const ACTION_MENU_WIDTH = 240
@@ -552,7 +567,31 @@ function isNestedRowAction(target: EventTarget | null): boolean {
   )
 }
 
+const withdrawal = ref<Quotation | null>(null)
+const withdrawing = ref(false)
+async function withdrawQuote(quote: Quotation) {
+  if (!quote.canWithdraw || !quote.versionCurrent || withdrawing.value) return
+  withdrawing.value = true
+  try {
+    const result = await actOnQuoteApproval(
+      quote.id, quote.versionCurrent, 'withdraw'
+    )
+    if (result.status === 'canceled') {
+      emit('toast', t('quotation.approval.states.canceled'), 'success')
+    } else {
+      emit('toast', t('quotation.approval.issues.withdraw_unconfirmed'), 'info')
+    }
+  } catch (error) {
+    emit('toast', t(`quotation.approval.issues.${approvalError(error).code}`), 'error')
+  } finally {
+    emit('approvalChanged')
+    withdrawing.value = false
+    withdrawal.value = null
+  }
+}
+
 function openQuoteDetails(quote: Quotation) {
+  if (isApprovalInFlight(quote.approvalStatus)) return
   emit('openDetailDrawer', quote.id)
 }
 
@@ -1224,14 +1263,15 @@ function displayQuoteDate(quote: Quotation): string {
               :key="quote.id"
               data-quotation-row
               :data-source-type="quote.sourceType"
-              tabindex="0"
+              :tabindex="isApprovalInFlight(quote.approvalStatus) ? -1 : 0"
               :aria-label="
+                isApprovalInFlight(quote.approvalStatus) ? quote.quoteNo :
                 t('quotation.pages.list.openRowDetails', {
                   quoteNo: quote.quoteNo,
                 })
               "
-              class="group transition duration-150 hover:bg-[#fafafa] focus:outline-hidden focus:ring-2 focus:ring-inset focus:ring-blue-300"
-              :class="{ 'cursor-pointer': true }"
+              class="group h-[58px] transition duration-150 hover:bg-blue-50 has-[[data-approval-trigger=true]]:bg-blue-50 focus:outline-hidden focus:ring-2 focus:ring-inset focus:ring-blue-300"
+              :class="{ 'cursor-pointer': !isApprovalInFlight(quote.approvalStatus) }"
               @click="handleRowClick(quote, $event)"
               @keydown.enter="handleRowKeydown(quote, $event)"
               @keydown.space="handleRowKeydown(quote, $event)"
@@ -1254,9 +1294,6 @@ function displayQuoteDate(quote: Quotation): string {
                   class="mt-1 text-xs font-medium text-indigo-600"
                 >
                   {{ exportProgressLabel(quote.id) }}
-                </p>
-                <p v-if="quote.approvalStatus && !['draft', 'legacy'].includes(quote.approvalStatus)" class="mt-1 text-xs font-medium text-indigo-700" data-approval-status>
-                  {{ t(`quotation.approval.states.${quote.approvalStatus}`) }}
                 </p>
                 <QuotationArchiveStatus
                   v-if="quote.sourceType !== 'document_import'
@@ -1310,6 +1347,15 @@ function displayQuoteDate(quote: Quotation): string {
               >
                 <span class="dm-document-amount">{{ displayTotal(quote) }}</span>
               </td>
+              <td v-if="visibleColumnKeys.includes('approval')" class="px-3 py-2">
+                <ApprovalCell
+                  v-if="quote.approvalStatus && !['draft', 'legacy'].includes(quote.approvalStatus)"
+                  :quote="quote"
+                  @view="openQuoteDetails(quote)"
+                  @changed="emit('approvalChanged')"
+                />
+                <span v-else class="text-dm-text-tertiary">—</span>
+              </td>
               <td
                 v-if="visibleColumnKeys.includes('currency')"
                 class="px-3 py-1 text-center text-sm text-dm-text-secondary"
@@ -1345,7 +1391,19 @@ function displayQuoteDate(quote: Quotation): string {
                   ? 'sticky right-0 z-10 bg-white shadow-[-6px_0_8px_-8px_rgba(15,23,42,0.25)] group-hover:bg-[#fafafa]'
                   : ''"
               >
-                <div v-if="userStore.userHasQuotationWriteAccess()" class="dm-document-actions">
+                <div
+                  v-if="userStore.userHasQuotationWriteAccess()"
+                  class="dm-document-actions"
+                >
+                  <button
+                    v-if="quote.canWithdraw && isApprovalInFlight(quote.approvalStatus)"
+                    type="button"
+                    class="withdraw-button mr-1 cursor-pointer whitespace-nowrap rounded-md border border-blue-200 bg-blue-50 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                    :disabled="withdrawing"
+                    @click.stop="withdrawal = quote"
+                  >
+                    {{ t('quotation.approval.withdrawShort') }}
+                  </button>
                   <button
                     v-if="quote.sourceType !== 'document_import'"
                     :title="
@@ -1367,6 +1425,7 @@ function displayQuoteDate(quote: Quotation): string {
                   <button
                     v-if="quote.sourceType !== 'document_import'"
                     type="button"
+                    :disabled="isApprovalInFlight(quote.approvalStatus)"
                     :title="t('quotation.pages.list.copyQuote')"
                     class="cursor-pointer rounded-sm p-1 text-dm-text-tertiary transition duration-100 hover:bg-blue-50 hover:text-blue-600"
                     @click.stop="emit('copyQuote', quote.id)"
@@ -1383,7 +1442,7 @@ function displayQuoteDate(quote: Quotation): string {
                             ? t('quotation.pages.list.downloadUnavailable')
                           : t('quotation.pages.list.downloadLocal')
                       "
-                      :disabled="!canDownloadQuote(quote)"
+                      :disabled="isApprovalInFlight(quote.approvalStatus) || !canDownloadQuote(quote)"
                       :class="`p-1 rounded-sm transition duration-100 ${
                         !canDownloadQuote(quote)
                           ? 'text-slate-300 cursor-not-allowed'
@@ -1432,7 +1491,8 @@ function displayQuoteDate(quote: Quotation): string {
                   </button>
 
                   <button
-                    v-if="quote.sourceType !== 'document_import' && !isApprovalInFlight(quote.approvalStatus)"
+                    v-if="quote.sourceType !== 'document_import'"
+                    :disabled="isApprovalInFlight(quote.approvalStatus)"
                     :title="t('quotation.pages.list.deleteQuote')"
                     class="p-1 text-dm-text-tertiary hover:text-red-500 hover:bg-red-50 rounded-sm transition duration-100 cursor-pointer"
                     @click="openDeleteConfirmation(quote.id)"
@@ -1518,6 +1578,20 @@ function displayQuoteDate(quote: Quotation): string {
       </div>
     </div>
 
+    <DocumentDeleteDialog
+      v-if="withdrawal"
+      intent="void"
+      :title="t('quotation.approval.withdraw')"
+      :description="t('quotation.approval.confirmWithdraw')"
+      :details="[
+        { label: t('quotation.pages.list.deleteModalQuoteNo'), value: withdrawal.quoteNo, mono: true },
+        { label: t('quotation.pages.list.deleteModalCompany'), value: withdrawal.clientCompany || '—' },
+      ]"
+      :confirm-label="t('quotation.approval.withdrawShort')"
+      :busy="withdrawing"
+      @cancel="withdrawal = null"
+      @confirm="withdrawQuote(withdrawal)"
+    />
     <DocumentDeleteDialog
       v-if="quoteToDelete"
       :title="t('quotation.pages.list.deleteModalTitle')"
@@ -1622,3 +1696,16 @@ function displayQuoteDate(quote: Quotation): string {
 
   </div>
 </template>
+
+<style scoped>
+.dm-document-actions .withdraw-button {
+  width: auto;
+  flex: none;
+  padding: 0 12px;
+}
+.dm-document-actions button:disabled {
+  color: var(--color-slate-300, #cbd5e1);
+  background: transparent;
+  cursor: not-allowed;
+}
+</style>

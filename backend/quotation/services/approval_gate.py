@@ -10,6 +10,7 @@ from quotation.models import (
 )
 from quotation.models import QuoteApprovalStatus as Approval
 from quotation.models import (
+    QuoteApproval,
     QuoteStatus,
 )
 from quotation.permissions import desk_role
@@ -89,9 +90,22 @@ def require_legacy_upload(quote, version=None):
         raise ApprovalBlocked("approval_requires_rendered_document")
 
 
-def annotate_release(queryset):
+def annotate_release(queryset, actor):
     """Read current release in one database projection."""
+    latest = QuoteApproval.objects.filter(
+        version__quotation_id=OuterRef("pk"),
+        version__version_no=OuterRef("version_current"),
+    ).order_by("-round")
+    eligible = Q(actor_id=actor.pk) & (
+        Q(status=Approval.QUEUED, payload={})
+        | (Q(status=Approval.PENDING, instance_code__isnull=False)
+           & ~Q(instance_code=""))
+    )
     return queryset.annotate(
+        approval_tasks=Subquery(latest.values("progress__tasks")[:1]),
+        can_withdraw=Subquery(
+            latest.annotate(eligible=eligible).values("eligible")[:1]
+        ),
         current_release=Subquery(
             QuotationVersion.objects.filter(
                 quotation_id=OuterRef("pk"),

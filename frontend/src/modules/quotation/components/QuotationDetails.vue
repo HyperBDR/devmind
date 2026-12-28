@@ -1,7 +1,5 @@
 <script setup lang="ts">
 import { useUserStore } from '@/store/user'
-import { useRouter } from 'vue-router'
-import { convertQuoteToInvoice } from '../api/invoices'
 import { canUseFormalQuote, isApprovalInFlight } from '../utils/approval'
 import QuotationApproval from './QuotationApproval.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -44,7 +42,6 @@ import StatusBadge from './StatusBadge.vue'
 import { useQuotationI18n } from '../composables/useQuotationI18n'
 
 const userStore = useUserStore()
-const router = useRouter()
 const { t } = useQuotationI18n()
 
 const props = defineProps<{
@@ -341,20 +338,6 @@ async function submitDraft() {
   }
 }
 
-async function convert() {
-  if (!canRelease.value || !props.quote.versionCurrent || operationBusy.value) return
-  if (!window.confirm(t('quotation.approval.confirmConvert'))) return
-  operationBusy.value = true
-  try {
-    const invoice = await convertQuoteToInvoice(props.quote.id, props.quote.versionCurrent)
-    await router.push(`/quotation/sales/invoices/${invoice.id}/edit`)
-  } catch {
-    window.alert(t('quotation.approval.convertFailed'))
-  } finally {
-    operationBusy.value = false
-  }
-}
-
 async function handleDownloadExcel() {
   if (!canRelease.value) return
   exportingFormat.value = 'xlsx'
@@ -518,10 +501,6 @@ function setStatus(status: QuoteStatus) {
           <FileDown class="h-4 w-4" />
           {{ t('quotation.pages.details.exportPdf') }}
         </button>
-        <button v-if="canRelease && !isHistoricalLink && quote.versionCurrent && userStore.userHasInvoiceCapability('edit')"
-          class="dm-btn-default rounded px-3 py-2 text-sm" type="button" :disabled="operationBusy" @click="convert">
-          {{ t('quotation.approval.convert') }}
-        </button>
         <p
           class="absolute inset-x-0 bottom-0 truncate text-right text-xs font-semibold text-indigo-600"
           role="status"
@@ -575,7 +554,7 @@ function setStatus(status: QuoteStatus) {
       </section>
     </div>
 
-    <QuotationApproval :quote="quote" @state="updateApprovalState" />
+    <QuotationApproval v-if="!embedded" :quote="quote" @state="updateApprovalState" />
     <div class="block">
       <div
         data-embedded-quotation-preview
@@ -587,6 +566,9 @@ function setStatus(status: QuoteStatus) {
           <h2 class="text-sm font-semibold text-dm-text">
             {{ t('quotation.pages.details.documentTitle') }}
           </h2>
+          <span v-if="embedded && inApproval" class="text-xs text-slate-500">
+            {{ t('quotation.approval.previewHint') }}
+          </span>
           <QuotationArchiveStatus
             v-if="quote.sourceType !== 'document_import'
               && canRelease && quote.versionCurrent"
@@ -602,7 +584,7 @@ function setStatus(status: QuoteStatus) {
             @settled="(id) => emit('archiveSettled', id)"
           />
         </div>
-        <p v-if="!canRelease" class="mb-2 rounded bg-amber-50 p-2 font-semibold text-amber-900">
+        <p v-if="!canRelease && !(embedded && inApproval)" class="mb-2 rounded bg-amber-50 p-2 font-semibold text-amber-900">
           {{ t('quotation.approval.internalOnly') }}
         </p>
         <p v-if="isHistoricalLink && !displayVersion" class="mb-2 text-sm text-dm-text-secondary">

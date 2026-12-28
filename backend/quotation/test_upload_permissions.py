@@ -8,6 +8,7 @@ from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from accounts.models import Role
 from quotation.access import can_upload_to_folder
 from quotation.models import (
     AuditEvent,
@@ -19,6 +20,7 @@ from quotation.models import (
     QuotationUploadPermission,
     QuotationViewPermission,
     QuotationViewPermissionTarget,
+    QuoteStatus,
 )
 
 
@@ -43,6 +45,9 @@ class QuotationUploadPermissionTests(TestCase):
             user=self.user,
             role=QuotationMembershipRole.USER,
         )
+        Role.objects.create(
+            name="Quotation sales", visible_features=["quotation_management"]
+        ).users.add(self.user)
         self.quotation = Quotation.objects.create(
             quote_no="Q-UPLOAD-PERMISSION",
             project_name="Upload permission",
@@ -173,6 +178,8 @@ class QuotationUploadPermissionTests(TestCase):
         own_quote = Quotation.objects.create(
             quote_no="Q-OWN-UPLOAD",
             project_name="Own upload",
+            status=QuoteStatus.GENERATED,
+            legacy_release=True,
             currency="USD",
             payment_terms="CIA",
             quote_date="2026-08-01",

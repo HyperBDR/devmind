@@ -249,3 +249,43 @@ class MappingTests(TestCase):
         values["items"][1]["currency"] = "EUR"
         with self.assertRaisesRegex(FormError, "line_currency_required"):
             build_form(definition, map_form(definition)[0], values, "ou_demo")
+
+
+class LegacyTemplateTests(TestCase):
+    def test_combined_controls_preserve_the_snapshot(self):
+        rows = widgets()[2:] + [
+            widget("quote_revision"),
+            widget("validity_period", "dateInterval", value="YYYY-MM-DD"),
+            widget("price_summary", "textarea"),
+            widget("tax_summary", "textarea"),
+            widget("terms_notes", "textarea"),
+        ]
+        definition = normalize(rows, form_widget_relation='{"groups":[]}')
+        mapping, issues = map_form(definition)
+        self.assertEqual(issues, [])
+        values = preview_values()
+        values.update(
+            payment_terms="CIA",
+            remarks_disclaimer="Demo",
+            tax_calculation_mode="subtract",
+        )
+        controls = build_form(definition, mapping, values, "ou_demo")
+        actual = {c["id"]: c["value"] for c in controls}
+        self.assertEqual(actual["widget_quote_revision"], "QT-DEMO-R2 V2")
+        period = actual["widget_validity_period"]
+        self.assertEqual(period["interval"], 31)
+        self.assertIn("USD 126.2500", actual["widget_price_summary"])
+        self.assertIn("USD 101.25", actual["widget_price_summary"])
+        self.assertIn("-USD 8.10", actual["widget_tax_summary"])
+        self.assertIn("Demo", actual["widget_terms_notes"])
+        values["expire_date"] = "2026-11-30"
+        with self.assertRaises(FormError):
+            build_form(definition, mapping, values, "ou_demo")
+
+    def test_real_relations_and_missing_revision_still_block(self):
+        rows = widgets()[2:] + [widget("quote_no")]
+        for relation in ({"groups": [{}]}, '{"groups":[],"rules":[1]}'):
+            definition = normalize(rows, form_widget_relation=relation)
+            _, issues = map_form(definition)
+            self.assertIn("linked_fields", [i["code"] for i in issues])
+            self.assertIn("revision", [i.get("business") for i in issues])

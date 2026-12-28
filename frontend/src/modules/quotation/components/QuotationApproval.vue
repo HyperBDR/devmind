@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ApprovalBadge from './ApprovalBadge.vue'
+import ApprovalTimeline from './ApprovalTimeline.vue'
+import { ExternalLink, RefreshCw } from 'lucide-vue-next'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useUserStore } from '@/store/user'
 import { useQuotationI18n } from '../composables/useQuotationI18n'
@@ -11,7 +14,7 @@ import {
 import { isApprovalInFlight } from '../utils/approval'
 import type { Quotation } from '../types'
 
-const props = defineProps<{ quote: Quotation }>()
+const props = defineProps<{ quote: Quotation; panel?: boolean }>()
 const emit = defineEmits<{ state: [status: string] }>()
 const user = useUserStore()
 const { t } = useQuotationI18n()
@@ -22,6 +25,11 @@ let timer: number | undefined
 let generation = 0
 
 function accept(next: QuoteApprovalDetail) {
+  if (next.version && next.version !== props.quote.versionCurrent) {
+    errorCode.value = 'stale_quotation_revision'
+    return
+  }
+  errorCode.value = ''
   detail.value = next.status ? next : undefined
   if (next.status) emit('state', next.status)
 }
@@ -87,6 +95,12 @@ onBeforeUnmount(() => {
   ++generation
   window.clearInterval(timer)
 })
+function money(value: string | number) {
+  return Number(value).toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  })
+}
 function time(value?: string | null) {
   if (!value) return '—'
   const date = new Date(/^\d+$/.test(value) ? Number(value) : value)
@@ -100,140 +114,168 @@ function time(value?: string | null) {
       quote.approvalStatus &&
       !['draft', 'legacy'].includes(quote.approvalStatus)
     "
-    class="dm-card space-y-3 p-4 text-sm"
+    class="flex min-h-0 flex-col bg-white text-sm"
+    :class="panel ? 'flex-1' : 'dm-card'"
     aria-live="polite"
     data-quote-approval
   >
-    <div class="flex flex-wrap items-center gap-3">
-      <h2 class="font-semibold text-dm-text">
+    <div
+      class="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain p-4"
+    >
+      <h2 v-if="!panel" class="font-semibold">
         {{ t('quotation.approval.progress') }}
       </h2>
-      <span
-        class="rounded bg-indigo-50 px-2 py-1 font-medium text-indigo-800"
-        >{{
-          t(
-            `quotation.approval.states.${detail?.status || quote.approvalStatus}`
-          )
-        }}</span
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="min-w-0">
+          <strong class="break-all text-base">{{ quote.quoteNo }}</strong>
+          <span class="ml-1 text-xs text-slate-500"
+            >V{{ quote.versionCurrent }}</span
+          >
+        </div>
+        <ApprovalBadge :status="detail?.status || quote.approvalStatus" />
+      </div>
+      <p class="break-words text-slate-600">{{ quote.clientCompany }}</p>
+      <p v-if="errorCode" class="text-rose-700" role="alert">
+        {{ t(`quotation.approval.issues.${errorCode}`) }}
+      </p>
+      <p
+        v-if="detail?.issue?.code"
+        class="rounded bg-amber-50 p-2 text-amber-900"
       >
+        {{ t(`quotation.approval.issues.${detail.issue.code}`) }}
+        {{ detail.issue.field }}
+        <template v-if="!user.userHasQuotationAdminAccess()">
+          · {{ t('quotation.approval.contactAdmin') }}</template
+        >
+      </p>
+      <ul
+        v-if="detail?.issue?.issues?.length"
+        class="list-disc pl-4 text-amber-900"
+      >
+        <li v-for="(issue, i) in detail.issue.issues" :key="i">
+          {{ t(`quotation.approval.issues.${issue.code}`) }}
+          {{ issue.field || issue.business || '' }}
+        </li>
+      </ul>
+      <div v-if="detail" class="space-y-2 rounded-lg bg-slate-50 p-3 text-xs">
+        <p v-if="detail.authorization.reasons.length" class="font-semibold">
+          {{ t('quotation.approval.reasons') }} ·
+          {{
+            detail.authorization.reasons
+              .map((r) => t(`quotation.approval.reasonsLabel.${r}`))
+              .join(' · ')
+          }}
+        </p>
+        <p class="flex justify-between gap-2 text-slate-600">
+          {{ t('quotation.pages.list.tableTotal') }}
+          <strong class="text-slate-900"
+            >{{ quote.currency }} {{ money(quote.grandTotal) }}</strong
+          >
+        </p>
+        <div
+          v-for="(plan, i) in detail.authorization.authorization.plans"
+          :key="i"
+          class="space-y-1 text-slate-600"
+        >
+          <p
+            v-if="plan.limits?.[quote.currency]"
+            class="flex justify-between gap-2"
+            :title="plan.name"
+          >
+            {{ t('quotation.approval.limit') }}
+            <span
+              >{{ quote.currency }}
+              {{ money(plan.limits[quote.currency]) }}</span
+            >
+          </p>
+          <p
+            v-if="plan.discount != null"
+            class="flex justify-between"
+            :title="plan.name"
+          >
+            {{ t('quotation.approval.discountLimit') }}
+            <span>{{ plan.discount }}%</span>
+          </p>
+        </div>
+      </div>
+      <div class="flex items-center justify-between gap-2">
+        <strong>{{ t('quotation.approval.record') }}</strong>
+        <button
+          v-if="detail?.can_refresh && user.userHasQuotationWriteAccess()"
+          type="button"
+          class="inline-flex items-center gap-1 text-xs font-medium text-blue-600"
+          :disabled="busy"
+          @click="act('refresh')"
+        >
+          <RefreshCw :size="14" :class="busy && 'animate-spin'" />
+          {{ t('quotation.approval.refresh') }}
+        </button>
+      </div>
+      <ApprovalTimeline v-if="detail" :detail="detail" />
+      <p
+        v-if="detail && !detail.submitted_at && detail.status !== 'exempt'"
+        class="text-xs text-slate-500"
+      >
+        {{ t('quotation.approval.emptyHistory') }}
+      </p>
+      <ul
+        v-if="detail?.progress.comments?.length"
+        class="space-y-1 rounded bg-slate-50 p-2"
+      >
+        <li v-for="(comment, i) in detail.progress.comments" :key="i">
+          {{ comment.text }} · {{ time(comment.created_at) }}
+        </li>
+      </ul>
+      <p
+        v-if="detail?.progress.synced_at"
+        class="border-t pt-3 text-xs text-slate-500"
+      >
+        {{ t('quotation.approval.lastCheck') }}
+        {{ time(detail.progress.synced_at) }}
+      </p>
+    </div>
+    <footer
+      v-if="
+        detail &&
+        (detail.instance_url || detail.can_retry || detail.can_withdraw)
+      "
+      class="flex shrink-0 flex-wrap items-center gap-2 border-t border-slate-200 p-4"
+    >
+      <template v-if="user.userHasQuotationWriteAccess()">
+        <button
+          v-if="detail.can_withdraw"
+          type="button"
+          class="dm-btn-default rounded px-3 py-1.5"
+          :disabled="busy"
+          @click="act('withdraw')"
+        >
+          {{ t('quotation.approval.withdraw') }}
+        </button>
+        <button
+          v-if="detail.can_retry"
+          type="button"
+          class="dm-btn-primary rounded px-3 py-1.5"
+          :disabled="busy"
+          @click="act('retry')"
+        >
+          {{
+            t(
+              detail.status === 'review'
+                ? 'quotation.approval.reconcile'
+                : 'quotation.approval.retry'
+            )
+          }}
+        </button>
+      </template>
       <a
-        v-if="detail?.instance_url"
+        v-if="detail.instance_url"
         :href="detail.instance_url"
         target="_blank"
         rel="noopener noreferrer"
-        class="font-medium text-dm-primary underline"
-        >{{ t('quotation.approval.openFeishu') }}</a
+        class="inline-flex min-h-10 flex-1 items-center justify-center gap-2 rounded-lg dm-btn-primary px-3 py-2 font-semibold text-white"
       >
-    </div>
-    <p
-      v-if="detail?.issue?.code"
-      class="rounded bg-amber-50 p-2 text-amber-900"
-    >
-      {{ t(`quotation.approval.issues.${detail.issue.code}`) }}
-      {{ detail.issue.field }}
-      <template v-if="!user.userHasQuotationAdminAccess()">
-        · {{ t('quotation.approval.contactAdmin') }}</template
-      >
-    </p>
-    <ul
-      v-if="detail?.issue?.issues?.length"
-      class="list-disc pl-4 text-amber-900"
-    >
-      <li v-for="(issue, i) in detail.issue.issues" :key="i">
-        {{ t(`quotation.approval.issues.${issue.code}`) }}
-        {{ issue.field || issue.business || '' }}
-      </li>
-    </ul>
-    <p v-if="detail" class="text-dm-text-secondary">
-      {{
-        t('quotation.approval.round', {
-          version: detail.version,
-          round: detail.round
-        })
-      }}
-      · {{ detail.submitter }} · {{ time(detail.submitted_at) }} ·
-      {{ quote.currency }} {{ quote.grandTotal.toFixed(2) }}
-    </p>
-    <p v-if="detail?.authorization.reasons.length">
-      {{ t('quotation.approval.reasons') }}:
-      {{
-        detail.authorization.reasons
-          .map((reason) => t(`quotation.approval.reasonsLabel.${reason}`))
-          .join(' · ')
-      }}
-    </p>
-    <p
-      v-for="(plan, i) in detail?.authorization.authorization.plans"
-      :key="i"
-      class="text-dm-text-secondary"
-    >
-      {{ plan.name }}
-      <template v-if="plan.limits?.[quote.currency]">
-        · {{ quote.currency }} ≤ {{ plan.limits[quote.currency] }}</template
-      >
-      <template v-if="plan.discount != null">
-        · {{ t('quotation.approval.discountLimit') }} ≤
-        {{ plan.discount }}%</template
-      >
-    </p>
-    <ul v-if="detail?.progress.tasks?.length" class="flex flex-wrap gap-2">
-      <li
-        v-for="(task, i) in detail.progress.tasks"
-        :key="i"
-        class="rounded bg-slate-50 px-2 py-1"
-      >
-        {{ task.node_name || t('quotation.approval.step', { step: i + 1 }) }} ·
-        {{ t(`quotation.approval.taskStates.${task.status}`, task.status) }}
-      </li>
-    </ul>
-    <ul
-      v-if="detail?.progress.comments?.length"
-      class="space-y-1 rounded bg-slate-50 p-2"
-    >
-      <li v-for="(comment, i) in detail.progress.comments" :key="i">
-        {{ comment.text }} · {{ time(comment.created_at) }}
-      </li>
-    </ul>
-    <div
-      v-if="detail && user.userHasQuotationWriteAccess()"
-      class="flex flex-wrap gap-2"
-    >
-      <button
-        v-if="detail.can_refresh"
-        type="button"
-        class="dm-btn-default rounded px-3 py-1.5"
-        :disabled="busy"
-        @click="act('refresh')"
-      >
-        {{ t('quotation.approval.refresh') }}
-      </button>
-      <button
-        v-if="detail.can_withdraw"
-        type="button"
-        class="dm-btn-default rounded px-3 py-1.5"
-        :disabled="busy"
-        @click="act('withdraw')"
-      >
-        {{ t('quotation.approval.withdraw') }}
-      </button>
-      <button
-        v-if="detail.can_retry"
-        type="button"
-        class="dm-btn-primary rounded px-3 py-1.5"
-        :disabled="busy"
-        @click="act('retry')"
-      >
-        {{
-          t(
-            detail.status === 'review'
-              ? 'quotation.approval.reconcile'
-              : 'quotation.approval.retry'
-          )
-        }}
-      </button>
-    </div>
-    <p v-if="errorCode" class="text-rose-700" role="alert">
-      {{ t(`quotation.approval.issues.${errorCode}`) }}
-    </p>
+        {{ t('quotation.approval.openFeishu') }} <ExternalLink :size="15" />
+      </a>
+    </footer>
   </section>
 </template>

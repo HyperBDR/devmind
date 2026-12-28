@@ -574,6 +574,21 @@ class QuotationListSerializer(serializers.ModelSerializer):
 
     display_quote_no = serializers.SerializerMethodField()
     approval_status = serializers.SerializerMethodField()
+    approval_step = serializers.SerializerMethodField()
+    can_withdraw = serializers.BooleanField(read_only=True, default=False)
+
+    def get_approval_step(self, obj):
+        """Only expose current node labels, never workflow IDs or comments."""
+        if self.get_approval_status(obj) != "pending":
+            return ""
+        return " · ".join(
+            label
+            for task in getattr(obj, "approval_tasks", None) or []
+            if task.get("status") == "PENDING"
+            for label in (task.get("node_name"), task.get("approver_name"))
+            if label
+        )
+
     feishu_archive = serializers.DictField(allow_null=True, read_only=True)
     item_count = serializers.IntegerField(read_only=True)
     latest_excel_document_id = serializers.CharField(
@@ -620,6 +635,8 @@ class QuotationListSerializer(serializers.ModelSerializer):
             "currency",
             "grand_total",
             "status",
+            "approval_step",
+            "can_withdraw",
             "approval_status",
             "version_current",
             "source_type",

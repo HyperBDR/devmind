@@ -75,6 +75,10 @@ class FeishuTransport:
             data = deepcopy(self.definition)
         elif path.endswith("/subscribe"):
             data = {}
+        elif path == "/contact/v3/users/ou_manager":
+            data = {"user": {"open_id": "ou_manager", "name": "Alex"}}
+        elif path == "/contact/v3/users/ou_qa":
+            return httpx.Response(403, json={"code": 99991672})
         elif path == "/contact/v3/users/batch_get_id":
             assert request.url.params["user_id_type"] == "open_id"
             data = {
@@ -99,8 +103,16 @@ class FeishuTransport:
                 "instance_code": instance_id,
                 "status": "PENDING",
                 "task_list": [
-                    {"node_name": "Finance", "status": "APPROVED"},
-                    {"node_name": "Management", "status": "PENDING"},
+                    {
+                        "node_name": "Finance",
+                        "status": "APPROVED",
+                        "open_id": "ou_qa",
+                    },
+                    {
+                        "node_name": "Management",
+                        "status": "PENDING",
+                        "open_id": "ou_manager",
+                    },
                 ],
                 "comment_list": [
                     {"comment": "QA only", "create_time": "1784263400000"}
@@ -204,6 +216,24 @@ class ApprovalWorkflowTests(TestCase):
             format="json",
         )
 
+    @override_settings(QUOTATION_APPROVAL_INSPECTION_ONLY=True)
+    def test_inspection_allows_other_definitions_without_writes(self):
+        found = self.settings("discover", approval_code="other")
+        self.assertEqual(found.status_code, 200)
+        self.assertTrue(found.data["inspection_only"])
+        args = {
+            "approval_code": "other",
+            "revision": found.data["revision"],
+            "fingerprint": found.data["fingerprint"],
+        }
+        self.assertTrue(self.settings("preview", **args).data["preview"])
+        for action in ("activate", "draft", "disable", "subscribe", "sync"):
+            result = self.settings(action, **args)
+            self.assertEqual(result.status_code, 409)
+            self.assertEqual(result.data["issue"]["code"], "inspection_only")
+        self.assertFalse(ApprovalMappingVersion.objects.exists())
+        self.assertFalse(self.feishu.creates)
+
     def test_settings_preview_draft_reopen_and_compare_and_swap(self):
         fields = json.loads(self.feishu.definition["form"])
         fields[2].update(custom_id="", name="Customer name")
@@ -283,7 +313,7 @@ class ApprovalWorkflowTests(TestCase):
                 },
                 format="json",
             ).status_code,
-            409,
+            405,
         )
         self.assertFalse(ExportJob.objects.exists())
         self.assertFalse(self.feishu.creates)
@@ -315,6 +345,17 @@ class ApprovalWorkflowTests(TestCase):
         attempt.refresh_from_db()
         self.assertEqual(attempt.status, "pending")
         self.assertEqual(attempt.progress["tasks"][0]["status"], "APPROVED")
+        page = self.client.get(QUOTES)
+        self.assertEqual(
+            page.data["items"][0]["approval_step"], "Management · Alex"
+        )
+        self.assertTrue(attempt.progress["tasks"][0]["is_submitter"])
+        self.assertNotIn("ou_manager", str(attempt.progress))
+        self.assertTrue(page.data["items"][0]["can_withdraw"])
+        self.assertEqual(
+            self.client.post(f"{QUOTES}/{quote.pk}/copy").status_code, 409
+        )
+        self.assertIn("synced_at", attempt.progress)
         self.assertEqual(
             self.client.put(
                 f"{QUOTES}/{quote.pk}",
@@ -353,11 +394,8 @@ class ApprovalWorkflowTests(TestCase):
             },
             format="json",
         )
-        self.assertEqual(first_invoice.status_code, 201, first_invoice.data)
-        self.assertEqual(
-            Invoice.objects.get().approved_quote_revision_id,
-            attempt.version_id,
-        )
+        self.assertEqual(first_invoice.status_code, 405, first_invoice.data)
+        self.assertFalse(Invoice.objects.exists())
         revised = self.client.put(
             f"{QUOTES}/{quote.pk}",
             {"project_name": "Revision two"},
@@ -378,7 +416,7 @@ class ApprovalWorkflowTests(TestCase):
                 },
                 format="json",
             ).status_code,
-            409,
+            405,
         )
         old_pdf_job = self.client.post(
             f"{QUOTES}/{quote.pk}/exports",
@@ -429,6 +467,8 @@ class ApprovalWorkflowTests(TestCase):
         result = self.act(quote, "withdraw")
         self.assertEqual(result.status_code, 202, result.data)
         self.assertEqual(result.data["status"], "canceled")
+        row = self.client.get(QUOTES).data["items"][0]
+        self.assertFalse(row["can_withdraw"])
         self.assertEqual(self.act(quote, "retry").status_code, 202)
         second = QuoteApproval.objects.get(round=2)
         self.assertNotEqual(first.pk, second.pk)

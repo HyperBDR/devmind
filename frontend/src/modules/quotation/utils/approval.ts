@@ -1,3 +1,4 @@
+import type { ApprovalSettings, QuoteApprovalDetail } from '../api/approval'
 import type { Quotation, QuoteVersion } from '../types'
 
 type QuoteRelease = Pick<Quotation | QuoteVersion, 'status' | 'approvalStatus'>
@@ -13,4 +14,27 @@ export function canUseFormalQuote(quote: QuoteRelease) {
 
 export function isApprovalInFlight(status?: string) {
   return ['queued', 'sending', 'pending', 'review'].includes(status || '')
+}
+
+export function configuredBinding(settings: ApprovalSettings) {
+  const { active, draft_binding, inspection_only } = settings
+  return inspection_only ? active ?? draft_binding : draft_binding ?? active
+}
+
+export function approvalTimelineTasks(
+  detail: Pick<QuoteApprovalDetail, 'status' | 'progress' | 'finished_at'>
+) {
+  const tasks = detail.progress?.tasks ?? []
+  if (detail.status !== 'canceled') return tasks
+
+  // Feishu may close an undecided task as DONE when withdrawn.
+  const rows = tasks.map(task =>
+    ['DONE', 'PENDING'].includes(task.status)
+      ? { ...task, status: 'CANCELED', end_time: task.end_time || detail.finished_at || '' }
+      : task
+  )
+  if (!rows.some(task => task.status === 'CANCELED')) {
+    rows.push({ status: 'CANCELED', end_time: detail.finished_at || '' })
+  }
+  return rows
 }

@@ -286,7 +286,9 @@ class QuotationListCreateView(APIView):
         total = queryset.count()
         page_start = (page - 1) * page_size
         items = list(
-            annotate_release(annotate_quotation_list(queryset)).order_by(
+            annotate_release(
+                annotate_quotation_list(queryset), request.user
+            ).order_by(
                 "-created_at",
                 "-id",
             )[page_start : page_start + page_size]
@@ -358,6 +360,12 @@ class QuotationListCreateView(APIView):
         for attempt in range(3):
             try:
                 with transaction.atomic():
+                    if copy_source:
+                        require_editable(
+                            Quotation.objects.select_for_update().get(
+                                pk=copy_source.pk
+                            )
+                        )
                     if numbering_mode == "auto":
                         draft_quote_no = get_next_auto_draft_quote_number(
                             data["product_line"],
@@ -612,9 +620,12 @@ class QuotationDetailView(APIView):
         for attempt in range(3):
             try:
                 with transaction.atomic():
-                    locked = Quotation.objects.prefetch_related("items").get(
-                        pk=quotation_id,
+                    locked = (
+                        Quotation.objects.select_for_update()
+                        .prefetch_related("items")
+                        .get(pk=quotation_id)
                     )
+                    require_editable(locked)
                     copied = copy_quotation(
                         locked,
                         saver=request.user,

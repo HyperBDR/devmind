@@ -41,3 +41,30 @@ test('Invoice list exposes parsed customer contact names', () => {
     '客户联系人',
   )
 })
+
+test('approval replaces no saved quote columns and can be hidden', async () => {
+  const { loadVisibleColumns, saveVisibleColumns } = await import(
+    '../src/modules/quotation/utils/visibleColumnStorage.ts'
+  )
+  const values = new Map([
+    ['quote-desk.visible-columns.v1.quote', '["quoteNo","contact"]'],
+  ])
+  const previous = globalThis.window
+  globalThis.window = {
+    localStorage: {
+      getItem: key => values.get(key) ?? null,
+      setItem: (key, value) => values.set(key, value),
+    },
+  }
+  try {
+    const load = () => loadVisibleColumns(
+      'quote', ['quoteNo', 'contact', 'approval'], ['quoteNo', 'approval'],
+    )
+    assert.deepEqual(load(), ['quoteNo', 'contact', 'approval'])
+    saveVisibleColumns('quote', ['quoteNo', 'contact'])
+    assert.deepEqual(load(), ['quoteNo', 'contact'])
+  } finally {
+    if (previous === undefined) delete globalThis.window
+    else globalThis.window = previous
+  }
+})

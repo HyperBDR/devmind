@@ -13,6 +13,7 @@ import type { Quotation } from '../types'
 import type { PreviewUser } from '../utils/quotationPreviewModel'
 import { useQuotationI18n } from '../composables/useQuotationI18n'
 import QuotationDetails from './QuotationDetails.vue'
+import QuotationApproval from './QuotationApproval.vue'
 import QuotationNotesPopover from './QuotationNotesPopover.vue'
 
 const props = defineProps<{
@@ -22,6 +23,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
+  approvalChanged: []
   archiveChecked: [id: string, result: QuotationArchiveCheck]
   archiveSettled: [id: string]
   editQuote: [id: string]
@@ -34,6 +36,18 @@ const emit = defineEmits<{
 
 const { t } = useQuotationI18n()
 const quote = ref<Quotation | null>(null)
+const showProgress = ref(false)
+const hasApproval = computed(() => {
+  const state = quote.value?.approvalStatus
+  return state && !['draft', 'legacy'].includes(state)
+})
+
+function updateApproval(state: string) {
+  if (!quote.value || quote.value.approvalStatus === state) return
+  quote.value.approvalStatus = state
+  emit('approvalChanged')
+}
+
 const loading = ref(false)
 const error = ref('')
 const closeButton = ref<HTMLButtonElement | null>(null)
@@ -105,6 +119,7 @@ watch(
   () => props.quoteId,
   (quoteId, previousQuoteId) => {
     if (quoteId) {
+      showProgress.value = window.innerWidth >= 1200
       window.clearTimeout(returnFocusTimer)
       if (!previousQuoteId && document.activeElement instanceof HTMLElement) {
         returnFocusElement = document.activeElement
@@ -168,15 +183,36 @@ onBeforeUnmount(() => {
               leave-to="translate-x-full"
             >
               <DialogPanel
-                class="pointer-events-auto flex h-full w-screen max-w-[1120px] flex-col bg-slate-50 shadow-2xl"
+                class="pointer-events-auto relative flex h-full w-screen max-w-[1120px] flex-col bg-slate-50 shadow-2xl"
+                :class="{ 'with-progress': hasApproval && showProgress }"
                 data-quotation-detail-drawer
               >
-                <QuotationNotesPopover
-                  v-if="quote"
-                  :quotation="quote"
-                  display-mode="panel"
-                />
-
+                <aside
+                  v-if="hasApproval && quote"
+                  v-show="showProgress"
+                  class="approval-side absolute z-[60] flex w-[min(340px,calc(100vw-24px))] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+                >
+                  <header
+                    class="flex shrink-0 items-center justify-between border-b border-slate-200 px-4 py-3"
+                  >
+                    <h2 class="text-sm font-semibold text-slate-900">
+                      {{ t('quotation.approval.progress') }}
+                    </h2>
+                    <button
+                      type="button"
+                      class="rounded p-1 text-slate-500 hover:bg-slate-100"
+                      :aria-label="t('quotation.pages.list.drawerClose')"
+                      @click="showProgress = false"
+                    >
+                      <X :size="18" />
+                    </button>
+                  </header>
+                  <QuotationApproval
+                    :quote="quote"
+                    panel
+                    @state="updateApproval"
+                  />
+                </aside>
                 <header
                   class="flex shrink-0 items-center justify-between gap-4 border-b border-dm-border bg-white px-4 py-3 sm:px-5"
                 >
@@ -192,15 +228,30 @@ onBeforeUnmount(() => {
                       {{ drawerSubtitle }}
                     </p>
                   </div>
-                  <button
-                    ref="closeButton"
-                    type="button"
-                    class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-dm-text-tertiary transition hover:bg-slate-100 hover:text-dm-text focus:outline-hidden focus:ring-2 focus:ring-blue-200"
-                    :aria-label="t('quotation.pages.list.drawerClose')"
-                    @click="close"
-                  >
-                    <X class="h-5 w-5" />
-                  </button>
+                  <div class="flex shrink-0 items-center gap-2">
+                    <button
+                      v-if="hasApproval && !showProgress"
+                      type="button"
+                      class="rounded-lg border bg-white px-2 py-2 text-xs font-medium text-blue-600"
+                      @click="showProgress = true"
+                    >
+                      {{ t('quotation.approval.progress') }}
+                    </button>
+                    <QuotationNotesPopover
+                      v-if="quote"
+                      :quotation="quote"
+                      display-mode="header"
+                    />
+                    <button
+                      ref="closeButton"
+                      type="button"
+                      class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-dm-text-tertiary transition hover:bg-slate-100 hover:text-dm-text focus:outline-hidden focus:ring-2 focus:ring-blue-200"
+                      :aria-label="t('quotation.pages.list.drawerClose')"
+                      @click="close"
+                    >
+                      <X class="h-5 w-5" />
+                    </button>
+                  </div>
                 </header>
 
                 <div
@@ -242,7 +293,9 @@ onBeforeUnmount(() => {
                     @back="close"
                     @edit-quote="handleEditQuote"
                     @approval-changed="loadQuote"
-                    @archive-checked="(id, result) => emit('archiveChecked', id, result)"
+                    @archive-checked="
+                      (id, result) => emit('archiveChecked', id, result)
+                    "
                     @archive-settled="(id) => emit('archiveSettled', id)"
                     @update-quote-status="handleUpdateQuoteStatus"
                   />
@@ -257,6 +310,21 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.approval-side {
+  top: min(76px, 10vh);
+  bottom: 12px;
+  left: 12px;
+}
+@media (min-width: 1200px) {
+  .with-progress {
+    width: min(1120px, calc(100vw - 368px));
+  }
+  .approval-side {
+    left: auto;
+    right: calc(100% + 10px);
+  }
+}
+
 .quotation-drawer-scroll {
   scrollbar-width: none;
 }
