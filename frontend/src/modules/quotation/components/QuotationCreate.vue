@@ -36,6 +36,7 @@ import BaseDatePicker from '@/components/ui/BaseDatePicker.vue'
 import { isPositiveIntegerQuantity, quantityInputText } from '../utils/quotationQuantities'
 import HistoryTextInput, { type NormalizedHistoryOption } from './HistoryTextInput.vue'
 import FormSelect from './FormSelect.vue'
+import RemarksTemplateSelect from './RemarksTemplateSelect.vue'
 import {
   buildDescriptionHistoryOptions,
   catalogPriceForCurrency,
@@ -48,7 +49,6 @@ import {
 } from '../utils/descriptionCatalog'
 import {
   DEFAULT_ISSUER_COMPANY_NAME,
-  DEFAULT_REMARKS_DISCLAIMER,
   getCurrencySymbol,
 } from '../utils/quotationPreviewModel'
 import {
@@ -2635,13 +2635,7 @@ const itemErrorEntries = computed(() =>
                 <label class="block font-semibold text-dm-text-tertiary">
                   {{ t('quotation.pages.create.remarksLabel') }}
                 </label>
-                <button
-                  type="button"
-                  class="cursor-pointer text-xs font-semibold text-dm-primary hover:text-blue-700"
-                  @click="remarksDisclaimer = DEFAULT_REMARKS_DISCLAIMER"
-                >
-                  {{ t('quotation.actions.showTemplate') }}
-                </button>
+                <RemarksTemplateSelect v-model="remarksDisclaimer" />
               </div>
               <textarea
                 v-model="remarksDisclaimer"

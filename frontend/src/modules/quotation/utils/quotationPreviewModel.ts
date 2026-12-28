@@ -3,14 +3,6 @@ import { resolveTaxLabel } from './taxLabels';
 
 export const DEFAULT_ISSUER_COMPANY_NAME = 'OnePro Cloud Limited';
 
-export const DEFAULT_REMARKS_DISCLAIMER = `This quotation is based on the information currently provided and collected during the pre-sales stage. Any changes to scope, environment, requirements, or deployment complexity may result in adjustments to pricing and delivery timelines.
-
-The Professional Services scope covers OnePro product-level installation, configuration, and deployment activities only. The customer is responsible for ensuring the target environment is fully prepared prior to implementation, including but not limited to network connectivity, firewall and security policy configuration, required bandwidth, system accessibility, permissions, credentials, and environment readiness.
-
-Any work outside the defined product deployment scope, including infrastructure rectification, network troubleshooting, third-party integration, OS/application-level remediation, or environment preparation, is not included unless otherwise stated.
-
-Please note that the quoted price does not include any cloud resource consumption costs. All prices quoted are exclusive of VAT and any applicable taxes.`;
-
 export interface PreviewUser {
   name: string;
   title: string;
