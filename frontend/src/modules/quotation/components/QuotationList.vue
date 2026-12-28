@@ -29,6 +29,7 @@ import {
   quotationPdfExportError,
   type QuotationExportStatus,
 } from '../api/exports'
+import { canUseFormalQuote, isApprovalInFlight } from '../utils/approval'
 import { downloadImportedDocument } from '../api/documents'
 import DocumentDeleteDialog from './DocumentDeleteDialog.vue'
 import PublicAttachmentPicker from './PublicAttachmentPicker.vue'
@@ -455,7 +456,7 @@ function toggleActionMenu(quote: Quotation, event: MouseEvent) {
 }
 
 function canDownloadQuote(quote: Quotation): boolean {
-  if (quote.status === 'Cancelled') return false
+  if (!canUseFormalQuote(quote)) return false
   if (quote.sourceType !== 'document_import') return true
   return Boolean(quote.sourceDocument)
 }
@@ -1254,9 +1255,12 @@ function displayQuoteDate(quote: Quotation): string {
                 >
                   {{ exportProgressLabel(quote.id) }}
                 </p>
+                <p v-if="quote.approvalStatus && !['draft', 'legacy'].includes(quote.approvalStatus)" class="mt-1 text-xs font-medium text-indigo-700" data-approval-status>
+                  {{ t(`quotation.approval.states.${quote.approvalStatus}`) }}
+                </p>
                 <QuotationArchiveStatus
                   v-if="quote.sourceType !== 'document_import'
-                    && quote.status !== 'Draft' && quote.versionCurrent"
+                    && canUseFormalQuote(quote) && quote.versionCurrent"
                   v-show="!exportProgressByQuote[quote.id]"
                   :key="`${quote.id}:${quote.versionCurrent}`"
                   :quote-id="quote.id"
@@ -1349,7 +1353,7 @@ function displayQuoteDate(quote: Quotation): string {
                         ? t('quotation.pages.list.editDisabled')
                         : t('quotation.pages.list.editQuote')
                     "
-                    :disabled="quote.status === 'Cancelled'"
+                    :disabled="quote.status === 'Cancelled' || isApprovalInFlight(quote.approvalStatus)"
                     :class="`p-1 rounded-sm transition duration-100 ${
                       quote.status === 'Cancelled'
                         ? 'text-slate-300 cursor-not-allowed'
@@ -1392,7 +1396,7 @@ function displayQuoteDate(quote: Quotation): string {
                   </div>
 
                   <button
-                    v-if="feishuDocumentId(quote, 'excel')"
+                    v-if="canUseFormalQuote(quote) && feishuDocumentId(quote, 'excel')"
                     :title="t('quotation.actions.openFeishuExcel')"
                     :class="[
                       'p-1 rounded-sm transition duration-100 cursor-pointer',
@@ -1410,7 +1414,7 @@ function displayQuoteDate(quote: Quotation): string {
                   </button>
 
                   <button
-                    v-if="feishuDocumentId(quote, 'pdf')"
+                    v-if="canUseFormalQuote(quote) && feishuDocumentId(quote, 'pdf')"
                     :title="t('quotation.actions.openFeishuPdf')"
                     :class="[
                       'p-1 rounded-sm transition duration-100 cursor-pointer',
@@ -1428,7 +1432,7 @@ function displayQuoteDate(quote: Quotation): string {
                   </button>
 
                   <button
-                    v-if="quote.sourceType !== 'document_import'"
+                    v-if="quote.sourceType !== 'document_import' && !isApprovalInFlight(quote.approvalStatus)"
                     :title="t('quotation.pages.list.deleteQuote')"
                     class="p-1 text-dm-text-tertiary hover:text-red-500 hover:bg-red-50 rounded-sm transition duration-100 cursor-pointer"
                     @click="openDeleteConfirmation(quote.id)"

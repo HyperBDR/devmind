@@ -1128,6 +1128,7 @@ def search_pdf_content(
         from quotation import models as quotation_models
         from quotation.access import filter_accessible_documents
         from quotation.permissions import can_view_all_quotations
+        from quotation.services.approval_gate import released_assets
 
         if can_view_all_quotations(user):
             quote_assets = quotation_models.DocumentAsset.objects.filter(
@@ -1147,7 +1148,7 @@ def search_pdf_content(
                         ),
                     ),
                 )
-        quote_assets = quote_assets.filter(
+        quote_assets = released_assets(quote_assets).filter(
             Q(quotation__isnull=False)
             | Q(quotation_version__quotation__isnull=False)
             | Q(

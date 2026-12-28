@@ -364,6 +364,13 @@ export async function getInvoiceFormContext(
   }
 }
 
+export async function convertQuoteToInvoice(quotationId: string, revision: number) {
+  const response = await apiClient.post('/v1/invoice/invoices/from-quotation', {
+    quotation_id: quotationId, revision,
+  })
+  return responseData<{ id: string }>(response)
+}
+
 export async function createInvoice(
   payload: InvoiceCreatePayload,
 ): Promise<InvoiceRecord> {

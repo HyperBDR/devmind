@@ -23,6 +23,7 @@ from quotation.models import (
     SyncJobStatus,
     SyncJobType,
 )
+from quotation.services.approval_gate import require_release
 from quotation.services.feishu_client import FeishuUploadUnconfirmed
 from quotation.services.release_archive import is_release_archive_mount
 from quotation.services.storage_control import (
@@ -189,7 +190,7 @@ def sync_export_asset(export_job_id: str, asset_id: str) -> dict:
     ).get(pk=export_job_id)
     unconfirmed = None
     with transaction.atomic():
-        Quotation.objects.select_for_update().get(pk=quotation_id)
+        quote = Quotation.objects.select_for_update().get(pk=quotation_id)
         job = (
             ExportJob.objects.select_for_update(of=("self",))
             .select_related("requested_by")
@@ -199,6 +200,7 @@ def sync_export_asset(export_job_id: str, asset_id: str) -> dict:
             "quotation",
             "quotation_version",
         ).get(pk=asset_id, export_job=job)
+        require_release(quote, job.quotation_version)
         if job.automatic_archive and job.status == ExportJobStatus.COMPLETED:
             return {"job_id": job.id, "status": job.status}
         if job.status in {

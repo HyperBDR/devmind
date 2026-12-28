@@ -34,6 +34,11 @@ from quotation.models import (
 )
 from quotation.permissions import user_display_email
 from quotation.serializers import build_feishu_file_url
+from quotation.services.approval_gate import (
+    ApprovalBlocked,
+    current_version,
+    require_legacy_upload,
+)
 from quotation.services.feishu_client import FeishuAPIError, FeishuDownloadTooLargeError
 from quotation.services.quotation_service import create_version_snapshot
 from quotation.services.storage import (
@@ -135,6 +140,8 @@ class FeishuUploadView(APIView):
                         {"detail": "Only formal quotation PDFs can be linked to a version"},
                         status=409,
                     )
+            version = version or current_version(quotation)
+            require_legacy_upload(quotation, version)
             set_request_audit_target(
                 request,
                 target_label=quotation_audit_label(quotation),
@@ -282,6 +289,9 @@ class FeishuUploadView(APIView):
                     quotation = Quotation.objects.select_for_update().get(
                         pk=quotation_id
                     )
+                    if version is not None:
+                        version.refresh_from_db()
+                    require_legacy_upload(quotation, version)
                 preserve_remote_file_reference(
                     file_token,
                     connection=storage_connection,
@@ -388,8 +398,9 @@ class FeishuUploadView(APIView):
                             quotation,
                             operator_email=user_display_email(request.user),
                             notes="Uploaded to Feishu",
+                            preserve_legacy=True,
                         )
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
             if local_storage_key:
                 delete_document(local_storage_key)
             if not reused_existing:
@@ -397,6 +408,8 @@ class FeishuUploadView(APIView):
                     client.delete_file(access_token, file_token)
                 except Exception:  # noqa: BLE001
                     pass
+            if isinstance(exc, ApprovalBlocked):
+                raise
             return Response(
                 {
                     "detail": (

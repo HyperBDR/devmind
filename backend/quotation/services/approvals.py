@@ -1,0 +1,663 @@
+"""Version-bound Feishu submission, reconciliation and release."""
+
+import json
+from datetime import timedelta
+from decimal import Decimal
+from types import SimpleNamespace
+from urllib.parse import urlencode
+
+from allauth.account.models import EmailAddress
+from django.conf import settings
+from django.db import transaction
+from django.utils import timezone
+from rest_framework.exceptions import PermissionDenied
+
+from quotation.audit import record_audit_event
+from quotation.models import (
+    AuditEvent,
+    Quotation,
+    QuoteApproval,
+    QuoteApprovalConfig,
+)
+from quotation.models import QuoteApprovalStatus as State
+from quotation.services.approval_form import FormError, build_form
+from quotation.services.approval_gate import (
+    LOCKED,
+    NON_FORMAL,
+    RELEASED,
+    ApprovalBlocked,
+    current_version,
+    require_writer,
+)
+from quotation.services.approval_settings import (
+    binding_scope,
+    config_for_desk,
+    same_scope,
+    sync_active,
+)
+from quotation.services.authorization import evaluate_quote_authorization
+from quotation.services.feishu_approval import ApprovalAPI, ApprovalRemoteError
+
+REMOTE_STATES = {
+    "PENDING": State.PENDING,
+    "APPROVED": State.APPROVED,
+    "REJECTED": State.REJECTED,
+    "CANCELED": State.CANCELED,
+    "DELETED": State.DELETED,
+}
+TERMINAL = {State.REJECTED, State.CANCELED, State.DELETED}
+RETRYABLE = {State.CONFIG_ERROR, State.FAILED} | TERMINAL
+POLL_DELAY = timedelta(minutes=2)
+LEASE = timedelta(minutes=2)
+DEFINITE_CREATE_ERRORS = {1390001, 1390002, 1390009, 1390013, 1390015}
+
+
+def queue_check(attempt_id, *, force=False, resend=False):
+    """Nudge a worker after commit; periodic recovery owns lost messages."""
+    from quotation.tasks import process_quote_approval
+
+    transaction.on_commit(
+        lambda: process_quote_approval.apply_async(
+            args=[str(attempt_id)],
+            kwargs={"force": force, "resend": resend},
+            queue="quotation_sync",
+            retry=False,
+        ),
+        robust=True,
+    )
+
+
+def _audit(attempt, action, actor=None):
+    record_audit_event(
+        request=SimpleNamespace(user=actor, META={}),
+        module="quotation",
+        action=action,
+        result=AuditEvent.RESULT_SUCCEEDED,
+        target_type="quote_approval",
+        target_id=str(attempt.pk),
+        quotation_id=attempt.version.quotation_id,
+        actor_type=AuditEvent.ACTOR_USER if actor else AuditEvent.ACTOR_TASK,
+        reason_code=attempt.status,
+    )
+
+
+def _last(version):
+    return version.approvals.order_by("-round").first() if version else None
+
+
+def _new_attempt(version, actor, decision, previous=None, email=None):
+    status = State.QUEUED if decision["requires_approval"] else State.EXEMPT
+    now = timezone.now()
+    attempt = QuoteApproval.objects.create(
+        version=version,
+        actor=actor,
+        submitter_email=email or actor.email,
+        round=previous.round + 1 if previous else 1,
+        authorization=decision,
+        status=status,
+        next_check_at=now if status == State.QUEUED else None,
+        finished_at=now if status == State.EXEMPT else None,
+        archive_pending=status == State.EXEMPT,
+    )
+    version.approval_status = status
+    version.save(update_fields=["approval_status"])
+    _audit(attempt, "approval_submitted", actor)
+    if status == State.QUEUED:
+        queue_check(attempt.pk)
+    else:
+        transaction.on_commit(
+            lambda: archive_released(attempt.pk), robust=True
+        )
+    return attempt
+
+
+def submit_version(quote, version, actor):
+    """Called with the quotation locked in its formal-save transaction."""
+    require_writer(actor)
+    previous = _last(version)
+    if previous:
+        return previous
+    return _new_attempt(
+        version,
+        actor,
+        evaluate_quote_authorization(
+            actor,
+            quote,
+            version.snapshot_json["items"],
+        ),
+    )
+
+
+@transaction.atomic
+def request_retry(quote_id, version_no, actor, *, admin=False):
+    """Retry definitively unsent work or start a new round after a decision."""
+    require_writer(actor)
+    quote = Quotation.objects.select_for_update().get(pk=quote_id)
+    version = current_version(quote)
+    if (
+        not version
+        or version.version_no != version_no
+        or quote.status in NON_FORMAL
+    ):
+        raise ApprovalBlocked("stale_quotation_revision")
+    previous = _last(version)
+    if previous is None and version.approval_status == State.UNSUBMITTED:
+        return submit_version(quote, version, actor)
+    if previous is None:
+        raise ApprovalBlocked()
+    if previous.actor_id != actor.pk and not admin:
+        raise PermissionDenied("Only the submitter may retry this approval.")
+    if previous.status == State.REVIEW:
+        queue_check(previous.pk, force=True, resend=True)
+        return previous
+    if previous.status not in RETRYABLE:
+        return previous
+    if previous.status in TERMINAL:
+        decision = evaluate_quote_authorization(
+            actor,
+            quote,
+            version.snapshot_json["items"],
+        )
+        return _new_attempt(version, actor, decision, previous)
+    if not previous.actor:
+        raise ApprovalBlocked("approval_submitter_unavailable")
+    return _new_attempt(
+        version,
+        previous.actor,
+        previous.authorization,
+        previous,
+        email=previous.submitter_email,
+    )
+
+
+def _locked_attempt(attempt_id):
+    quote_id = (
+        QuoteApproval.objects.filter(pk=attempt_id)
+        .values_list(
+            "version__quotation_id",
+            flat=True,
+        )
+        .first()
+    )
+    if quote_id is None:
+        return None, None
+    quote = Quotation.objects.select_for_update().filter(pk=quote_id).first()
+    if quote is None:
+        return None, None
+    return (
+        quote,
+        QuoteApproval.objects.select_related(
+            "version",
+            "actor",
+            "mapping__connection",
+        )
+        .filter(pk=attempt_id)
+        .first(),
+    )
+
+
+@transaction.atomic
+def _claim(attempt_id, force):
+    quote, attempt = _locked_attempt(attempt_id)
+    now = timezone.now()
+    if not attempt or quote.status in NON_FORMAL or attempt.status in TERMINAL:
+        return None
+    if attempt.lease_until and attempt.lease_until > now:
+        return None
+    if attempt.status not in LOCKED | {State.APPROVED} or (
+        not force
+        and (not attempt.next_check_at or attempt.next_check_at > now)
+    ):
+        return None
+    if attempt.status == State.QUEUED and (
+        quote.version_current != attempt.version.version_no
+    ):
+        return None
+    attempt.lease += 1
+    attempt.lease_until = now + LEASE
+    attempt.save(update_fields=["lease", "lease_until"])
+    return attempt
+
+
+@transaction.atomic
+def _update(attempt, status, *, issue=None, instance=None, progress=None):
+    quote, row = _locked_attempt(attempt.pk)
+    if row is None or row.lease != attempt.lease:
+        return False
+    previous = row.status
+    row.status = status
+    row.issue = issue or {}
+    row.lease_until = None
+    now = timezone.now()
+    if status in LOCKED:
+        row.next_check_at = now + POLL_DELAY
+        row.finished_at = None
+    else:
+        row.next_check_at = None
+        row.finished_at = row.finished_at or now
+    if instance:
+        row.instance_code = instance
+    if progress is not None:
+        row.progress = progress
+    if status == State.APPROVED and previous != status:
+        row.archive_pending = True
+    if status not in RELEASED:
+        row.archive_pending = False
+    row.save(
+        update_fields=[
+            "status",
+            "issue",
+            "lease_until",
+            "next_check_at",
+            "finished_at",
+            "instance_code",
+            "progress",
+            "archive_pending",
+        ]
+    )
+    if _last(row.version).pk == row.pk:
+        row.version.approval_status = status
+        row.version.save(update_fields=["approval_status"])
+    if previous != status:
+        _audit(row, "approval_status_changed")
+    if row.archive_pending:
+        transaction.on_commit(lambda: archive_released(row.pk), robust=True)
+    return True
+
+
+def _identifiable_actor(attempt):
+    actor = attempt.actor
+    if (
+        not actor
+        or not actor.is_active
+        or (actor.email.casefold() != attempt.submitter_email.casefold())
+        or not EmailAddress.objects.filter(
+            user=actor,
+            email__iexact=attempt.submitter_email,
+            verified=True,
+        ).exists()
+    ):
+        raise FormError("identity_missing")
+    try:
+        require_writer(actor)
+    except PermissionDenied:
+        raise FormError("identity_missing") from None
+
+
+def _values(attempt):
+    snapshot = attempt.version.snapshot_json
+    payment = snapshot.get("payment_terms") or snapshot.get(
+        "payment_term_option"
+    )
+    preview_url = (
+        f"{settings.FRONTEND_URL.rstrip('/')}/quotation/details/"
+        f"{attempt.version.quotation_id}?revision={attempt.version.version_no}"
+    )
+    return {
+        **snapshot,
+        "payment_terms": payment,
+        "submitter_email": attempt.submitter_email,
+        "preview_url": preview_url,
+        "max_discount": max(
+            (Decimal(item["discount_percent"]) for item in snapshot["items"]),
+            default=Decimal(0),
+        ),
+        "approval_reasons": ", ".join(attempt.authorization["reasons"]),
+    }
+
+
+@transaction.atomic
+def _freeze(attempt, mapping, payload):
+    quote, row = _locked_attempt(attempt.pk)
+    if (
+        not row
+        or row.lease != attempt.lease
+        or row.status != State.QUEUED
+        or quote.version_current != row.version.version_no
+    ):
+        return False
+    config = QuoteApprovalConfig.objects.select_for_update().get(pk=1)
+    if not config.enabled or config.active_id != mapping.pk:
+        raise FormError("stale_configuration")
+    row.mapping = mapping
+    row.payload = payload
+    row.status = State.SENDING
+    row.submitted_at = timezone.now()
+    row.save(update_fields=["mapping", "payload", "status", "submitted_at"])
+    row.version.approval_status = State.SENDING
+    row.version.save(update_fields=["approval_status"])
+    return True
+
+
+def _send(attempt, api, payload, *, resend=False):
+    try:
+        response = api.create(payload)
+        instance = response.get("instance_code")
+        if not isinstance(instance, str) or not 0 < len(instance) <= 64:
+            raise ApprovalRemoteError()
+    except ApprovalRemoteError as exc:
+        status = (
+            State.FAILED
+            if exc.code in DEFINITE_CREATE_ERRORS and not resend
+            else State.REVIEW
+        )
+        _update(
+            attempt,
+            status,
+            issue={
+                "code": (
+                    "create_rejected"
+                    if status == State.FAILED
+                    else "create_uncertain"
+                ),
+                "provider_code": exc.code,
+            },
+        )
+    else:
+        _update(attempt, State.PENDING, instance=instance)
+
+
+def _prepare(attempt):
+    try:
+        _identifiable_actor(attempt)
+        config = config_for_desk()
+        if not config.enabled or not config.active:
+            raise FormError("integration_disabled")
+        api = ApprovalAPI(config.active.connection)
+        mapping = sync_active(config, api)
+        open_id = api.submitter(attempt.submitter_email)
+        form = build_form(
+            mapping.definition, mapping.mapping, _values(attempt), open_id
+        )
+        payload = {
+            "uuid": str(attempt.pk),
+            "approval_code": mapping.approval_code,
+            "open_id": open_id,
+            "form": json.dumps(
+                form, ensure_ascii=False, separators=(",", ":")
+            ),
+            "allow_resubmit": False,
+            "allow_submit_again": False,
+            "forbid_revoke": True,
+        }
+        if len(payload["form"].encode()) > 256_000:
+            raise FormError("form_too_long")
+        if not _freeze(attempt, mapping, payload):
+            return
+    except FormError as exc:
+        _update(attempt, State.CONFIG_ERROR, issue=exc.issue)
+        return
+    except ApprovalRemoteError as exc:
+        _update(
+            attempt,
+            State.FAILED,
+            issue={
+                "code": "feishu_unavailable",
+                "provider_code": exc.code,
+            },
+        )
+        return
+    _send(attempt, api, payload)
+
+
+def _remote_progress(data):
+    return {
+        "tasks": [
+            {
+                k: task[k]
+                for k in (
+                    "node_id",
+                    "node_name",
+                    "status",
+                    "start_time",
+                    "end_time",
+                )
+                if isinstance(task.get(k), str)
+            }
+            for task in (data.get("task_list") or [])
+            if isinstance(task, dict)
+        ],
+        "comments": [
+            {
+                "text": comment["comment"][:4000],
+                "created_at": str(comment.get("create_time") or ""),
+            }
+            for comment in (data.get("comment_list") or [])
+            if isinstance(comment, dict)
+            and isinstance(comment.get("comment"), str)
+        ],
+    }
+
+
+def _try_resend(attempt, api):
+    """Only a definitive not-found, and never a new UUID or stale form."""
+    if (
+        attempt.instance_code
+        or not attempt.submitted_at
+        or (timezone.now() - attempt.submitted_at < 2 * POLL_DELAY)
+    ):
+        return False
+    try:
+        _identifiable_actor(attempt)
+        mapping = sync_active(config_for_desk())
+    except (FormError, ApprovalRemoteError):
+        return False
+    if (
+        mapping.pk != attempt.mapping_id
+        or not QuoteApprovalConfig.objects.filter(
+            pk=1,
+            enabled=True,
+            active=mapping,
+        ).exists()
+    ):
+        return False
+    _send(attempt, api, attempt.payload, resend=True)
+    return True
+
+
+def _reconcile(attempt, *, resend=False):
+    api = None
+    try:
+        mapping = attempt.mapping
+        if not mapping or not same_scope(
+            mapping,
+            binding_scope(
+                mapping.connection,
+                mapping.approval_code,
+            ),
+        ):
+            raise FormError("tenant_mismatch")
+        api = ApprovalAPI(mapping.connection)
+        data = api.instance(attempt.instance_code or str(attempt.pk))
+    except (ApprovalRemoteError, FormError) as exc:
+        if (
+            api
+            and isinstance(exc, ApprovalRemoteError)
+            and exc.code == 1390003
+            and resend
+            and _try_resend(attempt, api)
+        ):
+            return
+        # An outage cannot undo a verified decision. A successful but
+        # mismatched or unknown response below cannot grant formal access.
+        fallback = (
+            attempt.status
+            if attempt.status in {State.APPROVED, State.PENDING}
+            else State.REVIEW
+        )
+        _update(
+            attempt,
+            fallback,
+            issue=(
+                exc.issue
+                if isinstance(exc, FormError)
+                else {
+                    "code": "reconcile_unavailable",
+                    "provider_code": exc.code,
+                }
+            ),
+        )
+        return
+    instance = data.get("instance_code")
+    if not (
+        isinstance(instance, str)
+        and 0 < len(instance) <= 64
+        and (not attempt.instance_code or instance == attempt.instance_code)
+        and data.get("approval_code") == mapping.approval_code
+        and str(data.get("uuid") or "").lower() == str(attempt.pk)
+        and data.get("open_id") == attempt.payload.get("open_id")
+    ):
+        _update(attempt, State.REVIEW, issue={"code": "instance_mismatch"})
+        return
+    state = REMOTE_STATES.get(data.get("status"), State.REVIEW)
+    _update(
+        attempt,
+        state,
+        instance=instance,
+        progress=_remote_progress(data),
+        issue=(
+            {"code": "unknown_remote_status"}
+            if state == State.REVIEW
+            else None
+        ),
+    )
+
+
+def process(attempt_id, *, force=False, resend=False):
+    """Recover external work without holding database locks across HTTP."""
+    attempt = _claim(attempt_id, force)
+    if attempt is None:
+        return
+    if attempt.status == State.QUEUED:
+        _prepare(attempt)
+    else:
+        _reconcile(attempt, resend=resend)
+
+
+def withdraw(quote_id, version_no, actor):
+    """Withdraw as the submitter and verify by reading the instance."""
+    require_writer(actor)
+    with transaction.atomic():
+        quote = (
+            Quotation.objects.select_for_update().filter(pk=quote_id).first()
+        )
+        if not quote or quote.version_current != version_no:
+            raise ApprovalBlocked("stale_quotation_revision")
+        latest = _last(current_version(quote))
+        if not latest:
+            raise ApprovalBlocked("approval_not_withdrawable")
+        if latest.actor_id != actor.pk:
+            raise PermissionDenied(
+                "Only the submitter may withdraw this approval."
+            )
+        if latest.status == State.QUEUED and not latest.payload:
+            # Invalidate any worker still preparing the unsent form.
+            latest.lease += 1
+            latest.save(update_fields=["lease"])
+            _update(latest, State.CANCELED)
+            _audit(latest, "approval_withdraw_requested", actor)
+            return
+        if latest.status != State.PENDING or not latest.instance_code:
+            raise ApprovalBlocked("approval_not_withdrawable")
+    attempt = _claim(latest.pk, True)
+    if not attempt:
+        raise ApprovalBlocked("approval_check_in_progress")
+    try:
+        mapping = attempt.mapping
+        if attempt.status != State.PENDING:
+            raise FormError("approval_not_withdrawable")
+        if not same_scope(
+            mapping, binding_scope(mapping.connection, mapping.approval_code)
+        ):
+            raise FormError("tenant_mismatch")
+        api = ApprovalAPI(mapping.connection)
+        api.cancel(
+            mapping.approval_code,
+            attempt.instance_code,
+            attempt.payload["open_id"],
+        )
+    except (ApprovalRemoteError, FormError) as exc:
+        _update(
+            attempt, attempt.status, issue={"code": "withdraw_unconfirmed"}
+        )
+        queue_check(attempt.pk, force=True)
+        raise FormError("withdraw_unconfirmed") from exc
+    _audit(attempt, "approval_withdraw_requested", actor)
+    _reconcile(attempt)
+
+
+def archive_released(attempt_id):
+    """Hand off to the existing per-revision idempotent archive job."""
+    from quotation.services.export_jobs import create_export_job
+
+    attempt = (
+        QuoteApproval.objects.select_related("version__quotation", "actor")
+        .filter(
+            pk=attempt_id,
+            archive_pending=True,
+            status__in=RELEASED,
+        )
+        .first()
+    )
+    if not attempt:
+        return
+    version = attempt.version
+    try:
+        if attempt.actor and version.quotation.status not in NON_FORMAL:
+            require_writer(attempt.actor)
+            create_export_job(
+                quotation=version.quotation,
+                formats=["pdf"],
+                actor=attempt.actor,
+                quotation_version_no=version.version_no,
+                archive_to_feishu=True,
+                automatic_archive=True,
+            )
+    except (ApprovalBlocked, PermissionDenied):
+        pass
+    QuoteApproval.objects.filter(pk=attempt.pk).update(archive_pending=False)
+
+
+def approval_details(quote, *, actor, admin=False):
+    version = current_version(quote)
+    attempt = _last(version)
+    if not attempt:
+        return None
+    return {
+        "status": attempt.status,
+        "round": attempt.round,
+        "submitter": attempt.submitter_email,
+        "submitted_at": attempt.submitted_at,
+        "finished_at": attempt.finished_at,
+        "version": version.version_no,
+        "authorization": attempt.authorization,
+        "issue": (
+            attempt.issue if admin else {"code": attempt.issue.get("code")}
+        ),
+        "progress": attempt.progress,
+        "instance_url": (
+            "https://applink.feishu.cn/client/mini_program/open?"
+            + urlencode(
+                {
+                    "mode": "appCenter",
+                    "appId": "cli_9cb844403dbb9108",
+                    "path": (
+                        "pc/pages/in-process/index?"
+                        + urlencode({"instanceId": attempt.instance_code})
+                    ),
+                }
+            )
+            if attempt.instance_code
+            else None
+        ),
+        "can_withdraw": attempt.actor_id == actor.pk
+        and (
+            attempt.status == State.QUEUED
+            or attempt.status == State.PENDING
+            and bool(attempt.instance_code)
+        ),
+        "can_retry": (admin or attempt.actor_id == actor.pk)
+        and attempt.status in RETRYABLE | {State.REVIEW},
+        "can_refresh": attempt.status
+        in {State.PENDING, State.REVIEW, State.APPROVED},
+    }

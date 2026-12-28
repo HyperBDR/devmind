@@ -83,6 +83,13 @@ from quotation.services.quotation_service import (
     quotation_seller_details,
     update_quotation,
 )
+from quotation.services.approval_gate import (
+    RELEASED,
+    annotate_release,
+    require_editable,
+    require_release,
+    require_writer,
+)
 from quotation.services.storage_control import (
     quotation_delete_has_remote_effect,
 )
@@ -279,7 +286,7 @@ class QuotationListCreateView(APIView):
         total = queryset.count()
         page_start = (page - 1) * page_size
         items = list(
-            annotate_quotation_list(queryset).order_by(
+            annotate_release(annotate_quotation_list(queryset)).order_by(
                 "-created_at",
                 "-id",
             )[page_start : page_start + page_size]
@@ -314,6 +321,8 @@ class QuotationListCreateView(APIView):
         data = ser.validated_data
         copy_from_id = str(data.pop("copy_from_id", "") or "")
         will_generate = data.pop("will_generate", False)
+        if will_generate:
+            require_writer(request.user)
         copy_source = None
         if copy_from_id:
             copy_source = (
@@ -359,6 +368,12 @@ class QuotationListCreateView(APIView):
                     remember_description_prices(
                         request.user, items, quotation.currency,
                     )
+                    if will_generate:
+                        formalize_quotation(
+                            quotation, saver=request.user,
+                            operator_email=user_display_email(request.user),
+                            notes="Submitted quotation",
+                        )
                 break
             except IntegrityError:
                 if attempt == 2:
@@ -366,6 +381,8 @@ class QuotationListCreateView(APIView):
                         {"detail": "could not allocate a quotation draft"},
                         status=status.HTTP_409_CONFLICT,
                     )
+            except ValueError as exc:
+                return Response({"detail": str(exc)}, status=400)
         quotation = Quotation.objects.prefetch_related(
             "items", "documents__replicas", "versions"
         ).get(pk=quotation.pk)
@@ -382,7 +399,7 @@ class QuotationListCreateView(APIView):
                     event_name="quotation.copied",
                     metadata={"copy_from_id": copy_source.id},
                 )
-            elif not will_generate:
+            else:
                 record_audit_event(
                     request=request,
                     module="quotation",
@@ -493,6 +510,7 @@ class QuotationDetailView(APIView):
             "quotation_id",
             "version_no",
             "status",
+            "approval_status",
             "notes",
             "operator_email",
             "created_at",
@@ -650,7 +668,6 @@ class QuotationDetailView(APIView):
                     data,
                     operator_email=user_display_email(request.user),
                     notes=data.get("notes") or "Updated quotation",
-                    archive_actor=request.user,
                     saver=request.user,
                 )
                 break
@@ -710,6 +727,7 @@ class QuotationDetailView(APIView):
                 locked = Quotation.objects.select_for_update().filter(pk=quotation_id).first()
                 if not locked:
                     return Response({"detail": "quotation not found"}, status=404)
+                require_editable(locked)
                 if (
                     request.query_params.get("deletes_feishu_files") == "false"
                     and quotation_delete_has_remote_effect(locked.pk)
@@ -751,7 +769,10 @@ class QuotationVersionDetailView(APIView):
             lifecycle_state=DocumentLifecycleState.ACTIVE,
         ).exclude(
             Q(feishu_file_token__isnull=True) | Q(feishu_file_token=""),
-        ).order_by("-created_at", "-id").values_list("id", flat=True).first()
+        ).order_by("-created_at", "-id").values_list("id", flat=True).first() if (
+            version.approval_status in RELEASED
+            and quotation.status not in {QuoteStatus.DRAFT, QuoteStatus.CANCELLED}
+        ) else None
         return Response(QuotationVersionSerializer(version).data)
 
 
@@ -782,8 +803,10 @@ class QuotationArchiveCheckView(APIView):
             if not requested.isascii() or not requested.isdecimal() or len(requested) > 9:
                 return Response({"detail": "Invalid quotation version"}, status=400)
             version_no = int(requested)
-            if not quotation.versions.filter(version_no=version_no).exists():
-                return Response({"detail": "version not found"}, status=404)
+        version = quotation.versions.filter(version_no=version_no).first()
+        if requested is not None and version is None:
+            return Response({"detail": "version not found"}, status=404)
+        require_release(quotation, version)
         job = quotation_archive_jobs([(quotation.pk, version_no)]).first()
         result = {
             "job_id": job.pk if job else None,
@@ -845,7 +868,7 @@ class QuotationGenerateView(APIView):
         try:
             for attempt in range(5):
                 try:
-                    formalize_quotation(
+                    result = formalize_quotation(
                         quotation,
                         operator_email=user_display_email(request.user),
                         saver=request.user,
@@ -857,7 +880,6 @@ class QuotationGenerateView(APIView):
                         draft_quote_no=ser.validated_data.get(
                             "draft_quote_no"
                         ),
-                        archive_actor=request.user,
                     )
                     break
                 except IntegrityError:
@@ -876,4 +898,7 @@ class QuotationGenerateView(APIView):
         )
         set_request_audit_changed_fields(request, changed_fields)
         _attach_current_archive(quotation)
-        return Response(QuotationSerializer(quotation).data)
+        response = Response(QuotationSerializer(quotation).data)
+        if not result.approval_submitted:
+            response._quotation_audit_handled = True
+        return response

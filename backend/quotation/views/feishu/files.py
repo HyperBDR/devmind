@@ -135,13 +135,21 @@ class FeishuImportView(APIView):
     permission_classes = [DeskAccess]
 
     def post(self, request, file_token: str):
+        from quotation.services.approval_gate import (
+            current_version,
+            require_legacy_upload,
+        )
+
         quotation_id = request.query_params.get("quotation_id")
+        version = None
         if quotation_id:
             quotation, denied = get_accessible_quotation(
                 request.user, quotation_id, DocumentAction.IMPORT
             )
             if denied:
                 return denied
+            version = current_version(quotation)
+            require_legacy_upload(quotation, version)
             set_request_audit_target(
                 request,
                 target_label=quotation_audit_label(quotation),
@@ -194,9 +202,18 @@ class FeishuImportView(APIView):
                         {"detail": "Feishu file was already imported"},
                         status=409,
                     )
+                if existing_asset.quotation_id:
+                    _, denied = get_accessible_document(
+                        request.user, existing_asset.pk, DocumentAction.IMPORT,
+                    )
+                    if denied:
+                        return denied
                 if quotation_id and not existing_asset.quotation_id:
                     existing_asset.quotation_id = quotation_id
-                    existing_asset.save(update_fields=["quotation"])
+                    existing_asset.quotation_version = version
+                    existing_asset.save(update_fields=[
+                        "quotation", "quotation_version",
+                    ])
                 return Response(
                     {
                         "file_name": existing_asset.file_name,
@@ -263,6 +280,7 @@ class FeishuImportView(APIView):
                 asset = DocumentAsset.objects.create(
                     id=asset_id,
                     quotation_id=quotation_id or None,
+                    quotation_version=version,
                     doc_type=doc_type,
                     file_name=safe_name,
                     mime_type=mime_type or "application/octet-stream",

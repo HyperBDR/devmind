@@ -35,3 +35,15 @@ def register_periodic_tasks() -> None:
         queue="quotation_sync",
         enabled=settings.QUOTATION_FEISHU_PERIODIC_SYNC_ENABLED,
     )
+    TASK_REGISTRY.add(
+        name="quotation_approval_reconciliation",
+        task="quotation.tasks.dispatch_quote_approvals",
+        schedule=crontab(minute="*"),
+        args=(), kwargs={}, queue="quotation_sync", enabled=True,
+    )
+    TASK_REGISTRY.add(
+        name="quotation_approval_definition_sync",
+        task="quotation.tasks.refresh_quote_approval_definition",
+        schedule=crontab(minute="*/5"),
+        args=(), kwargs={}, queue="quotation_sync", enabled=True,
+    )

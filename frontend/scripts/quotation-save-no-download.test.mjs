@@ -41,7 +41,9 @@ test('saving and generating a quote does not download a file', () => {
 
   assert.ok(saveStart >= 0)
   assert.ok(saveEnd > saveStart)
-  assert.match(saveFlow, /generateQuotationApi/)
+  assert.match(saveFlow, /await createQuotationApi/)
+  assert.match(saveFlow, /willGenerate,/);
+  assert.doesNotMatch(saveFlow, /generateQuotationApi/)
   assert.doesNotMatch(saveFlow, /exportQuotationFile/)
   assert.doesNotMatch(saveFlow, /document\.download/)
   assert.equal(chinese.quotation.actions.saveAndGenerate, '保存报价单')
@@ -67,7 +69,7 @@ test('precise discounts and signatures survive until saving succeeds', () => {
   const saveStart = app.indexOf('async function handleSaveQuotation')
   const saveEnd = app.indexOf('async function handleFeishuUploadDone')
   const saveFlow = app.slice(saveStart, saveEnd)
-  const generateIndex = saveFlow.indexOf('await generateQuotationApi')
+  const generateIndex = saveFlow.indexOf('await createQuotationApi')
   const clearSignatureIndex = saveFlow.indexOf(
     'clearCurrentUserSignature(auth.currentUser.email)',
   )
@@ -141,7 +143,7 @@ test('copied quotation data is treated as create-form prefill', () => {
   assert.match(create, /function loadCopiedQuoteIntoForm\(/)
   assert.match(create, /quoteNoMode\.value = 'auto'/)
   assert.match(create, /quoteDate\.value = todayInput/)
-  assert.match(create, /applyingCreateDraft\.value = false\n    if \(quoteNoMode\.value === 'auto'\) regenerateQuoteNo\(\)/)
+  assert.match(create, /applyingCreateDraft\.value = false\n {4}if \(quoteNoMode\.value === 'auto'\) regenerateQuoteNo\(\)/)
   assert.match(create, /props\.editingQuote \|\| props\.copyQuote \|\| applyingCreateDraft\.value/)
 })
 
@@ -150,6 +152,7 @@ test('editing under another account previews the pending seller', () => {
   assert.match(create, /editingQuote\?\.issuerContactEmail === issuerContactEmail\.value/)
 })
 
-test('only a new quote uses the follow-up generate request after save', () => {
-  assert.match(app, /if \(willGenerate && wasCreate\) \{\s*saved = await generateQuotationApi/)
+test('the new quote and its submission intent are sent in one request', () => {
+  assert.match(app, /await createQuotationApi\(\s*ownedQuote,\s*copySourceQuote\.value\?\.id,\s*willGenerate/)
+  assert.doesNotMatch(app, /generateQuotationApi/)
 })

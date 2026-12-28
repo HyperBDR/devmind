@@ -17,6 +17,7 @@ from openpyxl import load_workbook
 from pypdf import PdfReader, PdfWriter
 from rest_framework.test import APIClient
 
+from quotation.test_release_fixtures import allow_fixture_writers
 from quotation.metrics import export_metrics_snapshot
 from quotation.models import (
     EXPORT_ARCHIVE_SYNC_STAGE,
@@ -93,9 +94,11 @@ class QuotationExportFixture(TestCase):
             email="other-exporter@example.com",
             password="password",
         )
+        allow_fixture_writers(self.user)
         today = date.today()
         self.quotation = Quotation.objects.create(
             quote_no="EXPORT-001",
+            status=QuoteStatus.GENERATED,
             project_name="Async export",
             quote_date=today,
             expire_date=today + timedelta(days=30),
@@ -111,6 +114,7 @@ class QuotationExportFixture(TestCase):
             quotation=self.quotation,
             version_no=1,
             status="generated",
+            approval_status="legacy",
             snapshot_json=build_quotation_snapshot(self.quotation),
             operator_email=self.user.email,
         )
@@ -644,7 +648,7 @@ class QuotationExportApiTests(QuotationExportFixture):
         self.assertEqual(job.error_code, "export_enqueue_failed")
 
     @patch("quotation.tasks.render_quotation_export_task.apply_async")
-    def test_export_without_version_snapshots_current_quote(self, apply_async):
+    def test_export_without_version_pins_last_released_snapshot(self, apply_async):
         apply_async.return_value.id = "celery-task-id"
         self.quotation.project_name = "Current project"
         self.quotation.save(update_fields=["project_name", "updated_at"])
@@ -661,9 +665,9 @@ class QuotationExportApiTests(QuotationExportFixture):
         )
         self.assertEqual(
             job.quotation_version.snapshot_json["project_name"],
-            "Current project",
+            "Async export",
         )
-        self.assertEqual(job.quotation_version_no, 2)
+        self.assertEqual(job.quotation_version_no, 1)
 
     def test_delete_exported_quotation_cascades_jobs_and_assets(self):
         with patch("quotation.tasks.render_quotation_export_task.apply_async"):

@@ -25,6 +25,22 @@ class QuoteStatus(models.TextChoices):
     CANCELLED = "cancelled", "cancelled"
 
 
+class QuoteApprovalStatus(models.TextChoices):
+    UNSUBMITTED = "unsubmitted", "Not submitted"
+    LEGACY = "legacy", "Released before approval rollout"
+    EXEMPT = "exempt", "Approval not required"
+    QUEUED = "queued", "Awaiting submission"
+    CONFIG_ERROR = "config_error", "Configuration needs attention"
+    SENDING = "sending", "Submitting"
+    PENDING = "pending", "In approval"
+    APPROVED = "approved", "Approved"
+    REJECTED = "rejected", "Rejected"
+    CANCELED = "canceled", "Withdrawn"
+    DELETED = "deleted", "Deleted remotely"
+    FAILED = "failed", "Submission failed"
+    REVIEW = "review", "Awaiting reconciliation"
+
+
 class QuotationNumberingMode(models.TextChoices):
     """Numbering strategy selected before formal generation."""
 
@@ -558,6 +574,7 @@ class Quotation(TimeStampedModel):
         db_index=True,
     )
     version_current = models.IntegerField(default=0)
+    legacy_release = models.BooleanField(default=False, db_default=False)
     source_type = models.CharField(
         max_length=30,
         choices=QuotationSourceType.choices,
@@ -804,6 +821,11 @@ class QuotationVersion(models.Model):
     )
     version_no = models.IntegerField()
     status = models.CharField(max_length=20, choices=QuoteStatus.choices)
+    approval_status = models.CharField(
+        max_length=20, choices=QuoteApprovalStatus.choices,
+        default=QuoteApprovalStatus.UNSUBMITTED,
+        db_default=QuoteApprovalStatus.UNSUBMITTED,
+    )
     notes = models.TextField(blank=True, default="")
     snapshot_json = models.JSONField()
     operator_email = models.CharField(max_length=255, blank=True, null=True)
@@ -1906,3 +1928,74 @@ class QuoteAuthorizationConfig(models.Model):
         null=True, blank=True,
     )
     revision = models.PositiveIntegerField(default=1)
+
+
+class ApprovalMappingVersion(models.Model):
+    """Immutable definition and mapping used for one binding revision."""
+
+    connection = models.ForeignKey(StorageConnection, on_delete=models.PROTECT)
+    app_id = models.CharField(max_length=255)
+    tenant_key = models.CharField(max_length=255)
+    approval_code = models.CharField(max_length=64)
+    fingerprint = models.CharField(max_length=64)
+    definition = models.JSONField()
+    mapping = models.JSONField()
+    confirmed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class QuoteApprovalConfig(models.Model):
+    """One approval integration per DevMind Quote Desk deployment."""
+
+    enabled = models.BooleanField(default=False)
+    revision = models.PositiveIntegerField(default=0)
+    active = models.ForeignKey(
+        ApprovalMappingVersion, null=True, on_delete=models.PROTECT,
+    )
+    draft = models.JSONField(default=dict, blank=True)
+    last_sync_at = models.DateTimeField(null=True)
+    sync_issues = models.JSONField(default=list, blank=True)
+
+
+class QuoteApproval(models.Model):
+    """Durable submission intent and history for one exact quote revision."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    version = models.ForeignKey(
+        QuotationVersion, on_delete=models.CASCADE, related_name="approvals",
+    )
+    round = models.PositiveIntegerField()
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL,
+    )
+    submitter_email = models.EmailField()
+    authorization = models.JSONField()
+    mapping = models.ForeignKey(
+        ApprovalMappingVersion, null=True, on_delete=models.PROTECT,
+    )
+    payload = models.JSONField(default=dict)
+    instance_code = models.CharField(max_length=64, null=True, unique=True)
+    status = models.CharField(max_length=20, choices=QuoteApprovalStatus.choices)
+    issue = models.JSONField(default=dict, blank=True)
+    progress = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    submitted_at = models.DateTimeField(null=True)
+    finished_at = models.DateTimeField(null=True)
+    next_check_at = models.DateTimeField(null=True, db_index=True)
+    lease = models.PositiveIntegerField(default=0)
+    lease_until = models.DateTimeField(null=True)
+    archive_pending = models.BooleanField(default=False, db_index=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(
+            fields=["version", "round"], name="quote_approval_version_round",
+        )]
+
+
+class QuoteApprovalEvent(models.Model):
+    """Deduplication receipt; never stores the raw callback body."""
+
+    id = models.CharField(primary_key=True, max_length=64)
+    received_at = models.DateTimeField(auto_now_add=True, db_index=True)

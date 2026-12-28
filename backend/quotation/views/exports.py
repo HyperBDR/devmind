@@ -35,6 +35,7 @@ from quotation.models import (
     SyncJobStatus,
     SyncJobType,
 )
+from quotation.services.approval_gate import require_release
 from quotation.services.export_archive import (
     ARCHIVE_UPLOAD_UNCONFIRMED,
     automatic_quote_route,
@@ -305,6 +306,7 @@ class ExportJobDetailView(APIView):
             return Response({"detail": "export job not found"}, status=404)
         if not can_access_quotation(request.user, job.quotation):
             return forbidden_response()
+        require_release(job.quotation, job.quotation_version)
         set_request_audit_target(
             request,
             target_id=job.quotation_id,
@@ -363,12 +365,14 @@ class ExportJobRetryUploadView(APIView):
                 job = jobs.filter(pk=job_id).first()
                 if job is None:
                     return Response({"detail": "export job not found"}, 404)
+                require_release(quotation, job.quotation_version)
             else:
                 version = QuotationVersion.objects.filter(
                     quotation=quotation, version_no=version_no,
                 ).first()
                 if version is None:
                     return Response({"detail": "version not found"}, 404)
+                require_release(quotation, version)
                 if (
                     quotation.source_type != QuotationSourceType.MANUAL
                     or version.status in {

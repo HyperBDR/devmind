@@ -48,10 +48,10 @@ class QuotationRevisionArchiveTests(QuotationExportFixture):
         )
 
     def save_legacy_revision(self, project_name="Previously saved R1"):
-        """Persist a formal revision without the new automatic trigger."""
+        """Persist a formal revision under the fixture exemption."""
         _, version, _ = update_quotation(
             self.quotation.pk, {"project_name": project_name},
-            operator_email=self.user.email, notes="Legacy revision",
+            operator_email=self.user.email, notes="Exempt revision", saver=self.user,
         )
         return version
 
@@ -290,6 +290,8 @@ class QuotationRevisionArchiveTests(QuotationExportFixture):
     def test_manual_pdf_is_linked_to_one_revision_without_renumbering(self):
         self.grant_archive_upload()
         r1 = self.save_legacy_revision()
+        r1.approval_status = "legacy"
+        r1.save(update_fields=["approval_status"])
         client = Mock()
         client.upload_file.return_value = {
             "file_token": "manual-r1",
@@ -336,6 +338,8 @@ class QuotationRevisionArchiveTests(QuotationExportFixture):
             self.assertEqual(self.quotation.versions.count(), 2)
 
             r2 = self.save_legacy_revision("R2 project")
+            r2.approval_status = "legacy"
+            r2.save(update_fields=["approval_status"])
             historical = self.client.get(f"{self.url}/versions/{r1.pk}").data
             self.assertEqual(historical["feishu_pdf_document_id"], asset.pk)
             self.assertIsNone(self.client.get(self.url).data["feishu_pdf_document_id"])

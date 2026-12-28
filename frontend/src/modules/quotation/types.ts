@@ -35,6 +35,8 @@ export interface QuotationLineItem {
 }
 
 export interface QuoteVersion {
+  approvalStatus?: string;
+  quoteNo?: string;
   id: string;
   versionNo: string;
   versionNumber?: number;
@@ -89,6 +91,7 @@ export interface QuoteVersion {
 }
 
 export interface Quotation {
+  approvalStatus?: string;
   id: string;
   quoteNo: string;
   quoteNoMode?: 'auto' | 'custom';

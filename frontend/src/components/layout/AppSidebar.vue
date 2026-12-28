@@ -889,6 +889,23 @@
           </router-link>
           <router-link
             v-if="userStore.userHasQuotationAdminAccess()"
+            to="/quotation/feishu-approval"
+            class="nav-item quotation-shared-link"
+            :class="[
+              isActive('/quotation/feishu-approval') ? 'nav-item-active' : '',
+              collapsed && !isMobile ? 'nav-item-collapsed' : ''
+            ]"
+            :title="t('quotation.approval.settings')"
+            @click="isMobile && $emit('close')"
+            @mouseenter="preloadRoute('/quotation/feishu-approval')"
+          >
+            <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.6-4.02A12 12 0 0112 3a12 12 0 01-8.6 3c-.26.95-.4 1.96-.4 3 0 5.6 3.8 10.3 9 11.6 5.2-1.3 9-6 9-11.6 0-1.04-.14-2.05-.4-3.02z" />
+            </svg>
+            <span v-if="isMobile || !collapsed">{{ t('quotation.approval.settings') }}</span>
+          </router-link>
+          <router-link
+            v-if="userStore.userHasQuotationAdminAccess()"
             to="/quotation/permissions"
             class="nav-item quotation-shared-link"
             :class="[
@@ -1078,6 +1095,7 @@ const isSharedQuotationRoute = (path) =>
   [
     '/quotation/customers',
     '/quotation/catalog',
+    '/quotation/feishu-approval',
     '/quotation/audit',
     '/quotation/permissions'
   ].some((prefix) => path.startsWith(prefix))

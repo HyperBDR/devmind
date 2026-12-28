@@ -5,6 +5,7 @@ from django.test import TestCase
 from openpyxl import load_workbook
 from rest_framework.test import APIClient
 
+from quotation.test_release_fixtures import allow_fixture_writers
 from quotation.models import (
     DocumentAsset,
     Quotation,
@@ -32,6 +33,7 @@ class SavedQuotationContactTests(TestCase):
             "editor", email="editor@example.com", first_name="Second",
             last_name="Seller",
         )
+        allow_fixture_writers(self.author, self.editor)
         self.api = APIClient()
 
     def create_draft(self):
@@ -245,6 +247,7 @@ class SavedQuotationContactTests(TestCase):
         admin = User.objects.create_superuser(
             "admin", email="admin@example.com", first_name="Quote Admin",
         )
+        allow_fixture_writers(third, admin)
         for user in (self.editor, third):
             self.grant(quotation, user)
 

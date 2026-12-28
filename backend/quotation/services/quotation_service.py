@@ -24,7 +24,15 @@ from quotation.models import (
     QuotationNumberingMode,
     QuotationSourceType,
     QuotationVersion,
+    QuoteApprovalStatus,
     QuoteStatus,
+)
+from quotation.services.approval_gate import (
+    ApprovalBlocked,
+    current_version,
+    require_editable,
+    require_release,
+    require_writer,
 )
 from quotation.services.description_prices import (
     candidate_key,
@@ -530,10 +538,12 @@ def formalize_quotation(
     status: str = QuoteStatus.GENERATED,
     numbering_mode: str | None = None,
     draft_quote_no: str | None = None,
-    archive_actor=None,
     saver=None,
 ) -> Quotation:
     """Assign a formal number and create the first formal version."""
+    from quotation.services.approvals import submit_version
+
+    require_writer(saver)
     with transaction.atomic():
         locked = (
             Quotation.objects.select_for_update()
@@ -542,10 +552,13 @@ def formalize_quotation(
         )
         if locked is None:
             raise QuotationNotFoundError("quotation not found")
-        if (
-            saver is not None and locked.status != QuoteStatus.DRAFT
-            and locked.quote_no and locked.version_current
-        ):
+        if locked.status != QuoteStatus.DRAFT and locked.quote_no and locked.version_current:
+            version = current_version(locked)
+            if version and version.approval_status == QuoteApprovalStatus.UNSUBMITTED:
+                submit_version(locked, version, saver)
+                locked.approval_submitted = True
+            else:
+                locked.approval_submitted = False
             return locked
         contact = {}
         if saver is not None:
@@ -597,15 +610,14 @@ def formalize_quotation(
                 "updated_at",
             ]
         )
-        previous_version_no = locked.version_current
         version = create_version_snapshot(
             locked,
             operator_email=operator_email,
             notes=notes,
         )
-        if was_draft and version.version_no != previous_version_no:
-            _queue_version_pdf_archive(locked, version, archive_actor)
+        submit_version(locked, version, saver)
         quotation.refresh_from_db()
+        quotation.approval_submitted = True
         return quotation
 
 
@@ -720,10 +732,11 @@ def update_quotation(
     *,
     operator_email: str | None,
     notes: str,
-    archive_actor=None,
     saver=None,
 ) -> tuple[Quotation, QuotationVersion | None, bool]:
     """Apply a quotation update and atomically record formal changes."""
+    from quotation.services.approvals import submit_version
+
     with transaction.atomic():
         locked = (
             Quotation.objects.select_for_update()
@@ -732,6 +745,7 @@ def update_quotation(
         )
         if locked is None:
             raise QuotationNotFoundError("quotation not found")
+        require_editable(locked)
 
         requested_quote_no = data.get("quote_no")
         if (
@@ -750,6 +764,14 @@ def update_quotation(
         previous_content = quotation_business_signature(locked)
         previous_formal = is_formal_quotation(previous_status)
         target_status = data.get("status", previous_status)
+        if target_status != previous_status:
+            if previous_formal and target_status != QuoteStatus.CANCELLED:
+                require_release(locked)
+            if (previous_formal and target_status == QuoteStatus.DRAFT
+                or not previous_formal and target_status not in {
+                    QuoteStatus.DRAFT, QuoteStatus.GENERATED,
+                }):
+                raise ApprovalBlocked()
         numbering_mode = data.get(
             "numbering_mode",
             locked.numbering_mode,
@@ -877,6 +899,7 @@ def update_quotation(
         locked.save()
         version = None
         if current_formal and (became_formal or content_changed):
+            require_writer(saver)
             if locked.source_type == QuotationSourceType.MANUAL:
                 validate_manual_items(current_items)
             previous_version_no = locked.version_current
@@ -885,8 +908,9 @@ def update_quotation(
                 operator_email=operator_email,
                 notes=notes,
             )
-            if version.version_no != previous_version_no:
-                _queue_version_pdf_archive(locked, version, archive_actor)
+            if (version.version_no != previous_version_no
+                and target_status != QuoteStatus.CANCELLED):
+                submit_version(locked, version, saver)
         if (
             incoming_items is not None
             and locked.source_type == QuotationSourceType.MANUAL
@@ -895,46 +919,6 @@ def update_quotation(
                 saver, incoming_items, locked.currency, previous_items,
             )
         return locked, version, content_changed
-
-
-def _queue_version_pdf_archive(quotation, version, actor) -> None:
-    """Archive a newly issued system quotation version after commit."""
-    if (
-        actor is None
-        or quotation.source_type != QuotationSourceType.MANUAL
-        or version.status in {QuoteStatus.DRAFT, QuoteStatus.CANCELLED}
-    ):
-        return
-    from quotation.services.export_jobs import create_export_job
-
-    transaction.on_commit(
-        lambda: create_export_job(
-            quotation=quotation,
-            formats=["pdf"],
-            actor=actor,
-            quotation_version_no=version.version_no,
-            archive_to_feishu=True,
-            automatic_archive=True,
-        ),
-        robust=True,
-    )
-
-
-def formally_generate_quotation(
-    quotation_id: str,
-    *,
-    operator_email: str | None,
-    notes: str,
-) -> Quotation:
-    """Cross the formal boundary and create its first version atomically."""
-    quotation = Quotation.objects.filter(pk=quotation_id).first()
-    if quotation is None:
-        raise QuotationNotFoundError("quotation not found")
-    return formalize_quotation(
-        quotation,
-        operator_email=operator_email,
-        notes=notes,
-    )
 
 
 def _snapshots_match(left: Any, right: Any) -> bool:
@@ -968,6 +952,7 @@ def create_version_snapshot(
     operator_email: str | None,
     notes: str,
     source_totals: dict[str, Any] | None = None,
+    preserve_legacy=False,
 ) -> QuotationVersion:
     """Persist a full quote snapshot as the next version row."""
     with transaction.atomic():
@@ -1011,6 +996,13 @@ def create_version_snapshot(
                 quotation=locked,
                 version_no=next_version_no,
                 status=locked.status,
+                approval_status=(
+                    QuoteApprovalStatus.LEGACY
+                    if locked.source_type == QuotationSourceType.DOCUMENT_IMPORT
+                    or (preserve_legacy and locked.legacy_release
+                        and not locked.version_current)
+                    else QuoteApprovalStatus.UNSUBMITTED
+                ),
                 notes=(notes or "")[:2000],
                 snapshot_json=snapshot,
                 operator_email=operator_email,

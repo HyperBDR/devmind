@@ -170,6 +170,16 @@ const routes = [
     }
   },
   {
+    path: '/quotation/feishu-approval',
+    name: 'QuotationFeishuApproval',
+    component: () => import('@/pages/Quotation.vue'),
+    meta: {
+      requiresAuth: true,
+      requiredFeature: 'quotation_management',
+      requiredQuotationAdmin: true
+    }
+  },
+  {
     path: '/quotation/details/:id',
     name: 'QuotationDetails',
     component: () => import('@/pages/Quotation.vue'),

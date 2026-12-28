@@ -456,6 +456,10 @@ def update_imported_quotation_from_parse(
         quotation = Quotation.objects.select_for_update().get(
             pk=locked.asset.quotation_id
         )
+        if quotation.source_type != QuotationSourceType.DOCUMENT_IMPORT:
+            raise QuotationDocumentParseError(
+                "Only imported quotations can be updated by parsing."
+            )
         previous_content = quotation_business_signature(quotation)
         data = dict(validated_data)
         source_totals = data.pop("_source_totals", {}) or {}

@@ -35,6 +35,7 @@ class DocumentLifecycleApiTests(TestCase):
         self.api = APIClient()
         self.api.force_authenticate(user=self.user)
         self.quotation = Quotation.objects.create(
+            status="generated", legacy_release=True,
             quote_no="Q-LIFECYCLE-001",
             source_type="document_import",
             project_name="Lifecycle policy",

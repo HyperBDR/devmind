@@ -241,6 +241,7 @@ onBeforeUnmount(() => {
                     :current-user="currentUser"
                     @back="close"
                     @edit-quote="handleEditQuote"
+                    @approval-changed="loadQuote"
                     @archive-checked="(id, result) => emit('archiveChecked', id, result)"
                     @archive-settled="(id) => emit('archiveSettled', id)"
                     @update-quote-status="handleUpdateQuoteStatus"

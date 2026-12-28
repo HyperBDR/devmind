@@ -11,6 +11,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from quotation.test_release_fixtures import allow_fixture_writers
 from quotation.models import (
     DocumentAsset,
     DocumentType,
@@ -115,6 +116,7 @@ class QuotationVersionHistoryTests(TestCase):
             email=quotation.created_by_email,
             password="password",
         )
+        allow_fixture_writers(user)
         api = APIClient()
         api.force_authenticate(user=user)
         response = api.post(
@@ -162,6 +164,7 @@ class QuotationVersionHistoryTests(TestCase):
             username="vat-policy", email="alice.chen@oneprocloud.com",
             password="password",
         )
+        allow_fixture_writers(user)
         api = APIClient()
         api.force_authenticate(user=user)
         for index, rate in enumerate((None, "0", "10")):
@@ -189,7 +192,7 @@ class QuotationVersionHistoryTests(TestCase):
                 rate or "0"
             )
 
-    def test_status_update_appends_version_and_exposes_via_api(self):
+    def test_submission_appends_version_and_exposes_via_api(self):
         user = User.objects.create_user(
             username="alice-version",
             email="alice.chen@oneprocloud.com",
@@ -199,13 +202,14 @@ class QuotationVersionHistoryTests(TestCase):
             data=self._base_quote_data("Q-VER-002"),
             items_data=[],
         )
+        allow_fixture_writers(user)
         api = APIClient()
         api.force_authenticate(user=user)
         response = api.put(
             f"/api/v1/quotation/quotations/{quotation.id}",
             {
-                "status": "sent",
-                "notes": "Marked as sent",
+                "status": "generated",
+                "notes": "Submitted quotation",
                 "project_name": quotation.project_name,
                 "payment_terms": quotation.payment_terms,
                 "quote_date": str(quotation.quote_date),
@@ -223,10 +227,10 @@ class QuotationVersionHistoryTests(TestCase):
         versions = response.data["versions"]
         assert len(versions) == 1
         assert versions[0]["version_no"] == 1
-        assert versions[0]["notes"] == "Marked as sent"
-        assert versions[0]["status"] == "sent"
+        assert versions[0]["notes"] == "Submitted quotation"
+        assert versions[0]["status"] == "generated"
         assert "snapshot" in versions[0]
-        assert versions[0]["snapshot"]["status"] == "sent"
+        assert versions[0]["snapshot"]["status"] == "generated"
 
     def test_draft_update_does_not_append_formal_snapshot(self):
         user = User.objects.create_user(
@@ -238,6 +242,7 @@ class QuotationVersionHistoryTests(TestCase):
             data=self._base_quote_data("Q-VER-004"),
             items_data=[],
         )
+        allow_fixture_writers(user)
         api = APIClient()
         api.force_authenticate(user=user)
         response = api.put(
@@ -277,6 +282,7 @@ class QuotationVersionHistoryTests(TestCase):
             },
             items_data=[],
         )
+        allow_fixture_writers(user)
         api = APIClient()
         api.force_authenticate(user=user)
         response = api.put(
@@ -325,6 +331,7 @@ class QuotationVersionHistoryTests(TestCase):
             notes="Generated quotation",
         )
 
+        allow_fixture_writers(user)
         api = APIClient()
         api.force_authenticate(user=user)
         response = api.put(
@@ -660,6 +667,7 @@ class QuotationVersionHistoryTests(TestCase):
             items_data=[],
         )
         quote_id = quotation.id
+        allow_fixture_writers(user)
         api = APIClient()
         api.force_authenticate(user=user)
         response = api.delete(f"/api/v1/quotation/quotations/{quote_id}")
@@ -672,6 +680,7 @@ class QuotationFeishuMetadataTests(TestCase):
         quotation = Quotation.objects.create(
             quote_no="Q-FEISHU-001",
             status=QuoteStatus.GENERATED,
+            legacy_release=True,
             project_name="Feishu Upload Project",
             payment_terms="CIA",
             quote_date="2026-07-09",
@@ -709,6 +718,7 @@ class QuotationFeishuMetadataTests(TestCase):
         quotation = Quotation.objects.create(
             quote_no="Q-FEISHU-004",
             status=QuoteStatus.UPLOADED,
+            legacy_release=True,
             project_name="Separate Excel PDF",
             payment_terms="CIA",
             quote_date="2026-07-09",
@@ -866,6 +876,7 @@ class FeishuUploadReuseTests(TestCase):
         quotation = Quotation.objects.create(
             quote_no="Q-FEISHU-002",
             status=QuoteStatus.GENERATED,
+            legacy_release=True,
             project_name="Reuse Existing File",
             payment_terms="CIA",
             quote_date="2026-07-09",
@@ -1034,6 +1045,7 @@ class FeishuUploadReuseTests(TestCase):
         quotation = Quotation.objects.create(
             quote_no="Q-FEISHU-005",
             status=QuoteStatus.GENERATED,
+            legacy_release=True,
             project_name="Rename Existing File",
             payment_terms="CIA",
             quote_date="2026-07-09",
@@ -1137,6 +1149,7 @@ class FeishuUploadReuseTests(TestCase):
         quotation = Quotation.objects.create(
             quote_no="Q-FEISHU-003",
             status=QuoteStatus.GENERATED,
+            legacy_release=True,
             project_name="Resolve Uploaded URL",
             payment_terms="CIA",
             quote_date="2026-07-09",
@@ -1541,6 +1554,7 @@ class FeishuFileAccessTests(TestCase):
         quotation = Quotation.objects.create(
             quote_no="Q-FEISHU-MISSING",
             status=QuoteStatus.UPLOADED,
+            legacy_release=True,
             project_name="Missing Feishu File",
             payment_terms="CIA",
             quote_date="2026-07-09",
@@ -1724,6 +1738,7 @@ class FeishuFileAccessTests(TestCase):
         quotation = Quotation.objects.create(
             quote_no="Q-FEISHU-DOWNLOAD-GONE",
             status=QuoteStatus.UPLOADED,
+            legacy_release=True,
             project_name="Deleted Uploaded PDF",
             payment_terms="CIA",
             quote_date="2026-07-09",
@@ -1799,6 +1814,7 @@ class FeishuFileAccessTests(TestCase):
         quotation = Quotation.objects.create(
             quote_no="Q-FEISHU-BATCH",
             status=QuoteStatus.UPLOADED,
+            legacy_release=True,
             project_name="Batch Missing PDF",
             payment_terms="CIA",
             quote_date="2026-07-09",
@@ -1912,6 +1928,7 @@ class FeishuFileAccessTests(TestCase):
         quotation = Quotation.objects.create(
             quote_no="Q-FEISHU-BATCH-DOWNLOAD-GONE",
             status=QuoteStatus.UPLOADED,
+            legacy_release=True,
             project_name="Batch Download Gone",
             payment_terms="CIA",
             quote_date="2026-07-09",

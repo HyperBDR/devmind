@@ -12,6 +12,7 @@ from invoice.views import (
     InvoicePdfView,
     InvoiceSalesDashboardView,
 )
+from invoice.views_quotation import InvoiceFromQuotationView
 from invoice.views_permissions import (
     InvoiceAccessGrantDetailView,
     InvoiceAccessGrantView,
@@ -35,6 +36,7 @@ urlpatterns = [
         InvoiceAccessGrantDetailView.as_view(),
     ),
     path("invoices", InvoiceListCreateView.as_view()),
+    path("invoices/from-quotation", InvoiceFromQuotationView.as_view()),
     path("invoices/form-context", InvoiceFormContextView.as_view()),
     path(
         "invoices/archive-destination", InvoiceArchiveDestinationView.as_view()

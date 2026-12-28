@@ -42,6 +42,10 @@ from quotation.services.document_parsing.service import (
     confirm_document_parse_result,
     parse_and_create_quotation,
 )
+from quotation.services.approval_gate import (
+    current_version,
+    require_legacy_upload,
+)
 from quotation.services.document_lifecycle import (
     DocumentLifecycleConflict,
     archive_document,
@@ -226,7 +230,7 @@ class QuotationDocumentListCreateView(APIView):
         )
         return Response(
             DocumentAssetSerializer(
-                qs,
+                filter_accessible_documents(request.user, qs),
                 many=True,
                 context={"request": request},
             ).data
@@ -238,6 +242,8 @@ class QuotationDocumentListCreateView(APIView):
         )
         if denied:
             return denied
+        version = current_version(quotation)
+        require_legacy_upload(quotation, version)
         set_request_audit_target(
             request,
             target_label=quotation_audit_label(quotation),
@@ -263,6 +269,7 @@ class QuotationDocumentListCreateView(APIView):
             asset = DocumentAsset.objects.create(
                 id=asset_id,
                 quotation=quotation,
+                quotation_version=version,
                 doc_type=doc_type,
                 file_name=upload.name,
                 mime_type=upload.content_type or "application/octet-stream",

@@ -340,6 +340,16 @@ class InvoiceDetailView(APIView):
             )
         Invoice.objects.select_for_update().filter(pk=invoice_id).first()
         invoice = self.get_object(request, invoice_id)
+        if (invoice.approved_quote_revision_id
+            and invoice.status == InvoiceStatus.DRAFT
+            and request.data.get("status") == InvoiceStatus.ISSUED):
+            from quotation.models import Quotation
+            from quotation.services.approval_gate import require_release
+
+            version = invoice.approved_quote_revision
+            quote = Quotation.objects.select_for_update().get(pk=version.quotation_id)
+            version.refresh_from_db()
+            require_release(quote, version)
         active_credit = invoice.credits.filter(
             draft=False, voided_at__isnull=True,
         ).exists()

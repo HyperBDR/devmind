@@ -58,6 +58,7 @@ interface ApiQuotationItem {
 }
 
 interface ApiQuotationVersion {
+  approval_status?: string;
   id: string;
   version_no: number;
   status: string;
@@ -72,6 +73,7 @@ interface ApiQuotationVersion {
 }
 
 interface ApiQuotation {
+  approval_status?: string;
   id: string;
   quote_no: string | null;
   display_quote_no?: string;
@@ -141,6 +143,7 @@ interface ApiQuotation {
 }
 
 interface ApiQuotationListItem {
+  approval_status?: string;
   id: string;
   quote_no: string | null;
   display_quote_no: string;
@@ -406,12 +409,14 @@ function mapApiVersion(version: ApiQuotationVersion): QuoteVersion {
 
   return {
     id: version.id,
+    quoteNo: snapText(snap, 'quote_no', 'quoteNo'),
     versionNo: `V${version.version_no}`,
     versionNumber: version.version_no,
     feishuArchive: mapArchive(version.feishu_archive, version.version_no),
     feishuPdfDocumentId: version.feishu_pdf_document_id || undefined,
     updateTime: formatVersionTime(version.created_at),
     operator: version.operator_email || '',
+    approvalStatus: version.approval_status,
     status: mapStatus(
       String(version.status || snap.status || 'draft'),
     ),
@@ -520,6 +525,7 @@ export function mapApiQuotation(api: ApiQuotation): Quotation {
     issuerContactTitle: api.issuer_contact_title,
     issuerSignature: api.issuer_signature ?? '',
     status: mapStatus(api.status),
+    approvalStatus: api.approval_status,
     items: (api.items || []).map((item) => {
       const mapped = mapApiItem(item)
       return {
@@ -602,6 +608,7 @@ function mapApiQuotationListItem(api: ApiQuotationListItem): Quotation {
     currency: (api.currency as Quotation['currency']) || 'USD',
     paymentTerms: '',
     status: mapStatus(api.status),
+    approvalStatus: api.approval_status,
     items: [],
     itemCount: Number(api.item_count || 0),
     softwareSubtotal: 0,
