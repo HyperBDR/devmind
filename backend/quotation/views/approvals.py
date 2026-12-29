@@ -38,6 +38,7 @@ from quotation.services.approvals import (
     approval_details,
     queue_check,
     request_retry,
+    save_submission_note,
     withdraw,
 )
 from quotation.services.feishu_approval import ApprovalRemoteError
@@ -265,7 +266,8 @@ class QuoteApprovalSettingsView(APIView):
 
 
 class ApprovalActionSerializer(serializers.Serializer):
-    action = serializers.ChoiceField(choices=["refresh", "withdraw", "retry"])
+    action = serializers.ChoiceField(choices=["refresh", "withdraw", "retry", "save_note", "submit"])
+    approval_note = serializers.CharField(max_length=1000, allow_blank=True, required=False, default="")
     revision = serializers.IntegerField(min_value=1)
 
 
@@ -302,7 +304,13 @@ class QuoteApprovalView(APIView):
         if not version or revision != version.version_no:
             raise ApprovalBlocked("stale_quotation_revision")
         try:
-            if action == "withdraw":
+            if action in {"save_note", "submit"}:
+                save_submission_note(
+                    quotation.pk, revision, request.user,
+                    serializer.validated_data["approval_note"],
+                    submit=action == "submit",
+                )
+            elif action == "withdraw":
                 withdraw(quotation.pk, revision, request.user)
             elif action == "retry":
                 request_retry(

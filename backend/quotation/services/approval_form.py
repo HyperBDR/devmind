@@ -11,6 +11,7 @@ from hashlib import sha256
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
+from django.utils.translation import get_language
 
 
 class FormError(ValueError):
@@ -35,7 +36,8 @@ class Field:
 
 FIELDS = {
     "quote_revision": Field(
-        "报价单编号及版本", "Quotation number and revision", "quote_no"
+        "报价单编号及版本", "Quotation number and revision", "quote_no",
+        aliases=("Quote No. / Revision", "Quote No / Revision"),
     ),
     "validity_period": Field(
         "报价日期及有效期", "Quotation validity period", "quote_date",
@@ -68,13 +70,13 @@ FIELDS = {
         ("版本号", "Quote version"),
         True,
     ),
-    "quote_date": Field("报价日期", "Quotation date", "quote_date", "date"),
+    "quote_date": Field("报价日期", "Quotation date", "quote_date", "date", ("Date",)),
     "validity": Field(
         "有效期截止日",
         "Valid until",
         "expire_date",
         "date",
-        ("有效期", "Expiry date"),
+        ("有效期", "Expiry date", "Quote Valid Till"),
     ),
     "creator": Field(
         "创建人", "Created by", "created_by_email", nullable=True
@@ -90,7 +92,7 @@ FIELDS = {
         "客户名称",
         "Customer name",
         "client_company",
-        aliases=("客户公司", "Client company"),
+        aliases=("客户公司", "Client company", "Customer"),
         required=True,
     ),
     "customer_contact": Field(
@@ -99,6 +101,7 @@ FIELDS = {
     "customer_email": Field(
         "客户邮箱", "Customer email", "email", nullable=True
     ),
+    "project_name": Field("项目名称", "Project", "project_name", aliases=("Project name",)),
     "product_line": Field("产品线", "Product line", "product_line", "enum"),
     "currency": Field(
         "报价币种",
@@ -112,24 +115,26 @@ FIELDS = {
         "原始标价总额", "Original list total", "", "money", send=False
     ),
     "software_subtotal": Field(
-        "软件小计", "Software subtotal", "software_subtotal", "money"
+        "软件小计", "Software subtotal", "software_subtotal", "money",
+        ("Software subscription subtotal",),
     ),
     "other_subtotal": Field(
-        "其他费用小计", "Other charges subtotal", "others_subtotal", "money"
+        "其他费用小计", "Other charges subtotal", "others_subtotal", "money",
+        ("Others Subtotal",),
     ),
     "subtotal": Field(
         "税前金额",
         "Subtotal before tax",
         "subtotal_before_vat",
         "money",
-        ("不含税小计", "Subtotal (excl. VAT)"),
+        ("不含税小计", "Subtotal (excl. VAT)", "Subtotal (excl. tax)", "Subtotal before tax"),
     ),
     "max_discount": Field(
-        "最大录入折扣",
-        "Maximum entered discount",
+        "最高核定折扣",
+        "Maximum effective discount",
         "max_discount",
         "percent",
-        ("最大单项折扣",),
+        ("最大单项折扣", "最大录入折扣", "Maximum entered discount"),
     ),
     "tax_label": Field("税款名称", "Tax label", "tax_label"),
     "tax_rate": Field(
@@ -142,6 +147,14 @@ FIELDS = {
         "enum",
         ("税款计算方式",),
     ),
+    "tax_type_rate": Field(
+        "税种及税率", "Tax Type / Rate", "tax_label",
+        aliases=("Tax type and rate",),
+    ),
+    "price_basis": Field(
+        "价格计税口径", "Price basis", "tax_calculation_mode",
+        aliases=("Tax basis",),
+    ),
     "tax_amount": Field(
         "税额", "Tax amount", "vat_amount", "money", ("VAT amount",)
     ),
@@ -153,9 +166,17 @@ FIELDS = {
         "Grand total including tax",
         "grand_total",
         "money",
-        ("报价总金额", "含税总额", "Grand total"),
+        ("报价总金额", "含税总额", "Grand total", "Grand Total (incl. tax)"),
         True,
     ),
+    "summary_grand_total": Field(
+        "审批摘要总金额", "Summary grand total", "grand_total", "money",
+        ("Grand Total",),
+    ),
+    "ship_to": Field("收货方", "Ship to", "client_company", "group"),
+    "bill_to": Field("账单方", "Bill to", "billing_company", "group"),
+    "software_items": Field("软件明细", "Software", "items", "group", ("Software items",)),
+    "other_items": Field("其他费用明细", "Others", "items", "group", ("Other items",)),
     "items": Field(
         "产品明细",
         "Quotation items",
@@ -172,17 +193,25 @@ FIELDS = {
         "补充说明",
         "Additional notes",
         "remarks_disclaimer",
-        "multiline",
+        "text",
+        aliases=("Quotation Notes", "Note"),
         nullable=True,
     ),
     "preview_url": Field(
-        "内部报价预览", "Internal quote preview", "preview_url"
+        "内部报价预览", "Internal quote preview", "preview_url",
+        aliases=("View Quotation",),
+    ),
+    "approval_note": Field(
+        "审批备注", "Approval note", "approval_note",
+        "text", nullable=True,
     ),
     "approval_reasons": Field(
-        "触发审批原因", "Approval reasons", "approval_reasons", "multiline"
+        "触发审批原因", "Approval reasons", "approval_reasons", "multiline",
+        ("Reason for Approval",),
     ),
 }
 ITEMS = {
+    "line_no": Field("行号", "Item", "line_no", "number", ("Line number",)),
     "product_name": Field(
         "产品名称",
         "Product name",
@@ -218,12 +247,25 @@ ITEMS = {
         "Line total",
         "extended_price",
         "money",
-        ("小计", "Line subtotal"),
+        ("小计", "Line subtotal", "Extended Price"),
         True,
     ),
     "item_currency": Field("明细币种", "Line currency", "currency", "enum"),
     "item_type": Field("费用类别", "Line category", "type", "enum"),
 }
+CONTACTS = {
+    "company_name": Field("公司名称", "Company", "company_name", required=True),
+    "contact_name": Field("联系人", "Name", "contact_name", required=True),
+    "contact_email": Field("邮箱", "Email", "contact_email", required=True),
+}
+CONTACT_GROUPS = {"ship_to", "bill_to"}
+PRODUCT_GROUPS = {"software_items", "other_items"}
+TABLE_KEYS = {"items"} | CONTACT_GROUPS | PRODUCT_GROUPS
+GROUP_ITEM_REQUIRED = {
+    "line_no", "description", "quantity", "list_price",
+    "discount_percent", "net_price", "line_total",
+}
+
 TYPES = {
     "text": {"input", "textarea"},
     "person": {"input", "textarea", "contact"},
@@ -235,6 +277,7 @@ TYPES = {
     "percent": {"number", "input", "textarea"},
     "money": {"amount", "number", "input", "textarea"},
     "table": {"fieldList", "textarea"},
+    "group": {"fieldList"},
 }
 NON_INPUTS = {"text", "serialNumber", "formula"}
 ID = re.compile(r"[\w-]{1,128}", re.ASCII)
@@ -343,21 +386,34 @@ def normalize_definition(data):
         raise FormError("definition_invalid") from None
 
 
-def _catalog(row):
-    return FIELDS if row["depth"] == 0 else ITEMS if row["depth"] == 1 else {}
+def _catalog(row, parent_key=None):
+    if row["depth"] == 0:
+        return FIELDS
+    if row["depth"] == 1 and parent_key in CONTACT_GROUPS:
+        return CONTACTS
+    if row["depth"] == 1 and parent_key in PRODUCT_GROUPS:
+        return {
+            **ITEMS,
+            "description": Field(
+                "产品描述", "Description", "description", "text", required=True,
+            ),
+        }
+    if row["depth"] == 1 and parent_key == "items":
+        return ITEMS
+    return {}
 
 
-def _compatible(row, key):
-    field = _catalog(row).get(key)
+def _compatible(row, key, parent_key=None):
+    field = _catalog(row, parent_key).get(key)
     return bool(field and field.send and row["type"] in TYPES[field.kind])
 
 
-def _suggest(row, compatible_only=True):
+def _suggest(row, compatible_only=True, parent_key=None):
     """Rank names, aliases and similarities without authorizing any of them."""
     name = _normal(row["name"])
     hits = []
-    for key, field in _catalog(row).items():
-        if not field.send or (compatible_only and not _compatible(row, key)):
+    for key, field in _catalog(row, parent_key).items():
+        if not field.send or (compatible_only and not _compatible(row, key, parent_key)):
             continue
         names = {_normal(field.zh), _normal(field.en)}
         aliases = {_normal(v) for v in field.aliases}
@@ -413,12 +469,20 @@ def map_form(definition, previous=None, selections=None):
         path = row["path"]
         kind = row["type"]
         name = row["name"]
-        choices = [key for key in _catalog(row) if _compatible(row, key)]
-        stable = row["custom"] if row["custom"] in _catalog(row) else None
-        suggestions = _suggest(row)
+        parent_key = resolved.get(row["parent"])
+        catalog = _catalog(row, parent_key)
+        choices = [key for key in catalog if _compatible(row, key, parent_key)]
+        custom = row["custom"]
+        namespace = ""
+        if row["parent"] and "." in custom:
+            namespace, custom = custom.split(".", 1)
+        stable = custom if custom in catalog else None
+        suggestions = _suggest(row, parent_key=parent_key)
         highest = suggestions[0][0] if suggestions else 0
         candidates = [key for score, key in suggestions if score == highest]
-        semantic = {key for score, key in _suggest(row, False) if score >= 2}
+        semantic = {
+            key for score, key in _suggest(row, False, parent_key) if score >= 2
+        }
         # A child of a different table is never the same approved field.
         old = next((r for r in old_rows if _same_id(r, row)), None)
         prior = old_map.get(old["path"], {}) if old else {}
@@ -454,7 +518,7 @@ def map_form(definition, previous=None, selections=None):
         elif stable:
             key, source = stable, "automatic"
 
-        if key and stable and stable != key:
+        if (key and stable and stable != key) or (namespace and namespace != parent_key):
             issue = "identity_conflict"
         if key and key not in choices:
             issue = issue or "incompatible_type"
@@ -474,8 +538,8 @@ def map_form(definition, previous=None, selections=None):
             )
         ):
             issue = "semantic_conflict"
-        parent_key = resolved.get(row["parent"])
-        usable_parent = not row["parent"] or parent_key == "items"
+        usable_parent = not row["parent"] or parent_key in TABLE_KEYS
+        seen_key = (row["parent"] or 0, key)
         # Conditional visibility and linked/default values cannot be treated
         # as unconditional business data, even for otherwise optional fields.
         constraints = row["constraints"]
@@ -499,7 +563,7 @@ def map_form(definition, previous=None, selections=None):
             )
         ):
             issue = "unsupported_condition"
-        if key and usable_parent and (row["depth"], key) in seen:
+        if key and usable_parent and seen_key in seen:
             issue = "duplicate_business_field"
         if (
             not key
@@ -512,7 +576,7 @@ def map_form(definition, previous=None, selections=None):
             issues.append(FormError(issue, name, path=path).issue)
             source, key = "conflict", None
         if key and usable_parent:
-            seen.add((row["depth"], key))
+            seen.add(seen_key)
         resolved[path] = key if usable_parent else None
         mapping.append(
             {
@@ -544,25 +608,32 @@ def map_form(definition, previous=None, selections=None):
                             path=current["path"],
                         ).issue
                     )
-    for depth, catalog in enumerate((FIELDS, ITEMS)):
-        for key, field in catalog.items():
-            if not field.required or (depth, key) in seen:
-                continue
-            if (
-                depth == 0
-                and key in {"quote_no", "revision"}
-                and (0, "quote_revision") in seen
-            ):
-                continue
-            if depth == 1 and any(
-                r["business_key"] == "items"
-                and fields[r["path"]]["type"] == "textarea"
-                for r in mapping
-            ):
-                continue
-            issues.append(
-                FormError("missing_business_field", business=key).issue
-            )
+    top_keys = {key for parent, key in seen if parent == 0}
+    for key, field in FIELDS.items():
+        if not field.required or key in top_keys:
+            continue
+        if key in {"quote_no", "revision"} and "quote_revision" in top_keys:
+            continue
+        if key == "items" and PRODUCT_GROUPS <= top_keys:
+            continue
+        issues.append(FormError("missing_business_field", business=key).issue)
+    if "items" in top_keys and PRODUCT_GROUPS.intersection(top_keys):
+        issues.append(FormError("duplicate_business_field", business="items").issue)
+    for record in mapping:
+        parent = record["path"]
+        key = record["business_key"]
+        if key not in TABLE_KEYS or fields[parent]["type"] != "fieldList":
+            continue
+        required = (
+            set(CONTACTS) if key in CONTACT_GROUPS else GROUP_ITEM_REQUIRED
+            if key in PRODUCT_GROUPS else
+            {name for name, field in ITEMS.items() if field.required}
+        )
+        for name in required:
+            if (parent, name) not in seen:
+                issues.append(FormError(
+                    "missing_business_field", business=name, path=parent,
+                ).issue)
     return mapping, issues
 
 
@@ -600,6 +671,7 @@ def _price_summary(values):
 
 def _price_lines(values):
     """Keep line numbers in sync with the adjacent item summary."""
+    english = values.get("approval_language") == "en"
     lines = []
     totals = {}
     for index, item in enumerate(values["items"], 1):
@@ -609,21 +681,33 @@ def _price_lines(values):
         if not amount.is_finite():
             raise ValueError
         totals[unit] = totals.get(unit, Decimal(0)) + amount
+        if english:
+            lines.append(
+                f"{index}. List price {unit} {price:,f} × {item['qty']} | "
+                f"Discount {item['discount_percent']}% | "
+                f"Net unit price {unit} {item['net_unit_price']}"
+            )
+            continue
         lines.append(
             f"{index}. 原单价 {unit} {price} × {item['qty']} | "
             f"折扣 {item['discount_percent']}% | "
             f"折后单价 {unit} {item['net_unit_price']}"
         )
     for unit, total in totals.items():
-        lines.append(f"原价合计（单价×数量）：{unit} {total:f}")
+        lines.append(
+            f"List price total: {unit} {total:,f}" if english
+            else f"原价合计（单价×数量）：{unit} {total:f}"
+        )
+    label = "Subtotal before tax: " if english else "折后税前小计："
     lines.append(
-        f"折后税前小计：{values['currency']} {values['subtotal_before_vat']}"
+        f"{label}{values['currency']} {values['subtotal_before_vat']}"
     )
     return "\n".join(lines)
 
 
-def _convert(row, key, values, currency, open_id):
-    field = _catalog(row)[key]
+def _convert(row, key, values, currency, open_id, parent_key=None):
+    english = values.get("approval_language") == "en"
+    field = _catalog(row, parent_key)[key]
     value = values.get(field.source)
     kind = row["type"]
     if value in (None, ""):
@@ -639,20 +723,32 @@ def _convert(row, key, values, currency, open_id):
             value = f"{value} V{version}"
         elif key == "price_summary":
             value = _price_summary(values)
+        elif key == "tax_type_rate":
+            mode = values["tax_calculation_mode"]
+            direction = (
+                " (deducted)" if english else "（扣减）"
+            ) if mode == "subtract" else ""
+            value = f"{values['tax_label']} · {values['vat_rate']}%{direction}"
+        elif key == "price_basis":
+            value = (
+                "Line prices before tax adjustment" if english else "明细金额为税前金额"
+            ) + f" · {currency}"
         elif key == "tax_summary":
             sign = {"add": "+", "subtract": "-"}[
                 values["tax_calculation_mode"]
             ]
+            separator = ": " if english else "："
+            label = "Deduction: " if english else "扣减："
             value = (
-                f"{values['tax_label']} {values['vat_rate']}%："
+                f"{values['tax_label']} {values['vat_rate']}%{separator}"
                 f"{sign}{currency} {value}\n"
-                f"扣减：-{currency} {values['deduction_amount']}"
+                f"{label}-{currency} {values['deduction_amount']}"
             )
         elif key == "terms_notes":
             notes = values.get("remarks_disclaimer") or ""
-            value = f"付款条件：{value}"
+            value = ("Payment terms: " if english else "付款条件：") + value
             if notes:
-                value += f"\n补充说明：{notes}"
+                value += ("\nNotes: " if english else "\n补充说明：") + notes
         if kind == "dateInterval":
             value = _date_range(row, values)
         elif kind in {"radio", "radioV2"}:
@@ -709,7 +805,7 @@ def _convert(row, key, values, currency, open_id):
             result["open_ids"] = [open_id]
             value = []
         elif field.kind == "table":
-            value = _text_items(value)
+            value = _text_items(value, english)
         else:
             value = str(value)
             if field.kind == "money":
@@ -725,7 +821,7 @@ def _convert(row, key, values, currency, open_id):
     return {**result, "value": value}
 
 
-def _text_items(items):
+def _text_items(items, english):
     """Explicit, lossless text alternative, never a fallback from a table."""
 
     def text_value(value):
@@ -733,7 +829,7 @@ def _text_items(items):
 
     return "\n\n".join(
         "\n".join(
-            f"{field.zh} / {field.en}: "
+            f"{field.en if english else field.zh}: "
             f"{text_value(item.get(field.source))}"
             f"{'%' if field.kind == 'percent' else ''}"
             for field in ITEMS.values()
@@ -756,19 +852,45 @@ def build_form(definition, mapping, snapshot, open_id):
         and "tax_amount" in keys.values()
         and "tax_mode" not in keys.values()
         and "tax_summary" not in keys.values()
+        and "tax_type_rate" not in keys.values()
     ):
         raise FormError("tax_mode_required")
     fields = definition["fields"]
+    note = str(snapshot.get("approval_note") or "").strip()
+    note_target = None
+    if note and "approval_note" not in keys.values():
+        note_target = next((
+            row["path"] for key in ("terms_notes", "approval_reasons", "price_summary")
+            for row in fields
+            if keys.get(row["path"]) == key and row["type"] == "textarea"
+        ), None)
+        if not note_target:
+            raise FormError("missing_business_field", business="approval_note")
     result = []
     for row in fields:
         key = keys.get(row["path"])
         if row["depth"] or not key:
             continue
-        if key != "items" or row["type"] != "fieldList":
+        if key not in TABLE_KEYS or row["type"] != "fieldList":
             converted = _convert(
                 row, key, snapshot, snapshot["currency"], open_id
             )
+            if (
+                key == "price_summary"
+                and "approval_reasons" not in keys.values()
+                and snapshot.get("approval_reasons")
+            ):
+                reason = snapshot["approval_reasons"]
+                english = snapshot.get("approval_language") == "en"
+                label = "Reason for approval: " if english else "审批原因："
+                converted["value"] = f"{label}{reason}\n" + converted["value"]
             if converted is not None:
+                if row["path"] == note_target:
+                    label = (
+                        "Approval note: " if snapshot.get("approval_language") == "en"
+                        else "审批备注："
+                    )
+                    converted["value"] += f"\n\n{label}{note}"
                 result.append(converted)
             continue
         children = [
@@ -777,24 +899,53 @@ def build_form(definition, mapping, snapshot, open_id):
             if field["parent"] == row["path"] and keys.get(field["path"])
         ]
         rows = []
-        for item in map(_item_values, snapshot["items"]):
-            if item["currency"] != snapshot["currency"] and not any(
-                keys[c["path"]] == "item_currency" for c in children
-            ):
-                raise FormError("line_currency_required", row["name"])
+        if key in CONTACT_GROUPS:
+            columns = (
+                ("client_company", "contact_person", "email") if key == "ship_to"
+                else ("billing_company", "billing_contact", "billing_email")
+            )
+            values = dict(zip(
+                ("company_name", "contact_name", "contact_email"),
+                (snapshot.get(column) for column in columns),
+            ))
             converted = [
-                _convert(
-                    child,
-                    keys[child["path"]],
-                    item,
-                    item["currency"],
-                    open_id,
-                )
+                _convert(child, keys[child["path"]], values,
+                         snapshot["currency"], open_id, key)
                 for child in children
             ]
             rows.append([value for value in converted if value is not None])
+        else:
+            source_items = snapshot["items"]
+            if key == "software_items":
+                source_items = [item for item in source_items if item["type"] == "Software"]
+            elif key == "other_items":
+                source_items = [item for item in source_items if item["type"] != "Software"]
+            for index, raw in enumerate(source_items, 1):
+                item = _item_values(raw)
+                if key in PRODUCT_GROUPS:
+                    item["line_no"] = item.get("line_no") or index
+                    item["description"] = item.get("description") or item.get("name")
+                if item["currency"] != snapshot["currency"] and not any(
+                    keys[c["path"]] == "item_currency" for c in children
+                ):
+                    raise FormError("line_currency_required", row["name"])
+                converted = [
+                    _convert(child, keys[child["path"]], item,
+                             item["currency"], open_id, key)
+                    for child in children
+                ]
+                rows.append([value for value in converted if value is not None])
         if not rows:
-            raise FormError("missing_value", row["name"])
+            if key in PRODUCT_GROUPS and not row["required"]:
+                continue
+            # Feishu marks native detail-table containers as required even
+            # when every individual column is optional. Preserve an empty
+            # product category without inventing a line or any prices.
+            if key not in PRODUCT_GROUPS or any(
+                field["required"] for field in fields
+                if field["parent"] == row["path"]
+            ):
+                raise FormError("missing_value", row["name"])
         result.append({"id": row["id"], "type": "fieldList", "value": rows})
     return result
 
@@ -804,10 +955,20 @@ def preview_values():
     values = {
         field.source: field.en for field in FIELDS.values() if field.send
     }
+    english = not (get_language() or "").startswith("zh")
     values.update(
+        approval_language="en" if english else "zh",
         quote_no="QT-DEMO-R2",
         version_no=2,
         client_company="ABC Technology",
+        contact_person="Demo contact",
+        email="ship@example.invalid",
+        billing_company="ABC Technology Billing",
+        billing_contact="Billing contact",
+        billing_email="bill@example.invalid",
+        project_name="Regional DR",
+        remarks_disclaimer="Sample quotation notes",
+        approval_note="",
         quote_date="2026-12-01",
         expire_date="2026-12-31",
         currency="USD",
@@ -820,6 +981,10 @@ def preview_values():
         software_subtotal="100.00",
         others_subtotal="1.25",
         max_discount="20.00",
+        approval_reasons=(
+            "The highest effective discount (20%) exceeds the 15% limit."
+            if english else "最高核定折扣 20% 超过授权上限 15%"
+        ),
         tax_calculation_mode="add",
         deduction_amount="0",
         preview_url="https://example.invalid/quote/demo?revision=2",

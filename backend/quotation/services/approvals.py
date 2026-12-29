@@ -3,7 +3,6 @@
 import json
 import re
 from datetime import timedelta
-from decimal import Decimal
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
@@ -22,6 +21,7 @@ from quotation.models import (
     QuoteApprovalConfig,
 )
 from quotation.models import QuoteApprovalStatus as State
+from quotation.services.approval_basis import describe_basis
 from quotation.services.approval_form import FormError, build_form, fingerprint
 from quotation.services.approval_gate import (
     LOCKED,
@@ -87,13 +87,16 @@ def _last(version):
     return version.approvals.order_by("-round").first() if version else None
 
 
-def _new_attempt(version, actor, decision, previous=None, email=None):
-    status = State.QUEUED if decision["requires_approval"] else State.EXEMPT
+def _new_attempt(version, actor, decision, previous=None, email=None, *, defer=False):
+    status = (
+        State.UNSUBMITTED if defer else State.QUEUED
+    ) if decision["requires_approval"] else State.EXEMPT
     now = timezone.now()
     attempt = QuoteApproval.objects.create(
         version=version,
         actor=actor,
         submitter_email=email or actor.email,
+        approval_note=(previous.approval_note if previous and previous.actor_id == actor.pk else ""),
         round=previous.round + 1 if previous else 1,
         authorization=decision,
         status=status,
@@ -103,17 +106,17 @@ def _new_attempt(version, actor, decision, previous=None, email=None):
     )
     version.approval_status = status
     version.save(update_fields=["approval_status"])
-    _audit(attempt, "approval_submitted", actor)
+    _audit(attempt, "approval_prepared" if status == State.UNSUBMITTED else "approval_submitted", actor)
     if status == State.QUEUED:
         queue_check(attempt.pk)
-    else:
+    elif status == State.EXEMPT:
         transaction.on_commit(
             lambda: archive_released(attempt.pk), robust=True
         )
     return attempt
 
 
-def submit_version(quote, version, actor):
+def submit_version(quote, version, actor, *, defer=False):
     """Called with the quotation locked in its formal-save transaction."""
     require_writer(actor)
     previous = _last(version)
@@ -127,7 +130,39 @@ def submit_version(quote, version, actor):
             quote,
             version.snapshot_json["items"],
         ),
+        defer=defer,
     )
+
+
+@transaction.atomic
+def save_submission_note(quote_id, version_no, actor, note, *, submit=False):
+    """Save the note against the exact current, unsent version."""
+    require_writer(actor)
+    quote = Quotation.objects.select_for_update().get(pk=quote_id)
+    version = current_version(quote)
+    if not version or version.version_no != version_no or quote.status in NON_FORMAL:
+        raise ApprovalBlocked("stale_quotation_revision")
+    attempt = _last(version)
+    if not attempt or attempt.actor_id != actor.pk:
+        raise PermissionDenied("Only the submitter may edit the approval note.")
+    if attempt.status != State.UNSUBMITTED:
+        if submit and attempt.approval_note == note and attempt.status in LOCKED | {State.APPROVED}:
+            return attempt
+        raise ApprovalBlocked("approval_not_editable")
+    attempt.approval_note = note
+    fields = ["approval_note"]
+    if submit:
+        attempt.status = State.QUEUED
+        attempt.submitter_email = actor.email
+        attempt.next_check_at = timezone.now()
+        fields += ["status", "submitter_email", "next_check_at"]
+        version.approval_status = State.QUEUED
+        version.save(update_fields=["approval_status"])
+    attempt.save(update_fields=fields)
+    if submit:
+        _audit(attempt, "approval_submitted", actor)
+        queue_check(attempt.pk)
+    return attempt
 
 
 @transaction.atomic
@@ -299,12 +334,13 @@ def _values(attempt):
         **snapshot,
         "payment_terms": payment,
         "submitter_email": attempt.submitter_email,
+        "approval_note": attempt.approval_note,
         "preview_url": preview_url,
-        "max_discount": max(
-            (Decimal(item["discount_percent"]) for item in snapshot["items"]),
-            default=Decimal(0),
+        "approval_language": attempt.authorization.get("language", "zh"),
+        "max_discount": attempt.authorization.get("max_discount"),
+        "approval_reasons": describe_basis(
+            attempt.authorization, snapshot["currency"], snapshot["grand_total"]
         ),
-        "approval_reasons": ", ".join(attempt.authorization["reasons"]),
     }
 
 
@@ -408,11 +444,18 @@ def _task_people(data, api, mapping):
     people = {}
     budget = 3
     scope = binding_scope(mapping.connection, mapping.approval_code)
+    # The requester need not appear among the approval tasks. Use the same
+    # scoped cache and bounded request budget, prioritizing pending approvers.
+    tasks.append({"open_id": data.get("open_id")})
     for task in sorted(tasks, key=lambda t: t.get("status") != "PENDING"):
         oid = task.get("open_id")
         if not isinstance(oid, str) or not re.fullmatch(r"ou_[\w-]{1,128}", oid):
             continue
-        if oid in people or task.get("approver_name"):
+        if oid in people:
+            continue
+        provided_name = task.get("approver_name")
+        if isinstance(provided_name, str) and provided_name.strip():
+            people[oid] = {"approver_name": provided_name.strip()[:255]}
             continue
         key = "approval-name:" + fingerprint([scope, oid])
         name = cache.get(key)
@@ -444,6 +487,9 @@ def _remote_progress(data, api, mapping):
     }
     return {
         "synced_at": timezone.now().isoformat(),
+        "submitter_name": people.get(str(data.get("open_id")), {}).get(
+            "approver_name", ""
+        ),
         "tasks": [
             {
                 "comment": comments.get(str(task.get("id")), ""),
@@ -670,7 +716,11 @@ def approval_details(quote, *, actor, admin=False):
     return {
         "status": attempt.status,
         "round": attempt.round,
-        "submitter": attempt.submitter_email,
+        "submitter": (
+            attempt.progress.get("submitter_name") or attempt.submitter_email
+        ),
+        "approval_note": attempt.approval_note,
+        "can_submit": attempt.actor_id == actor.pk and attempt.status == State.UNSUBMITTED,
         "submitted_at": attempt.submitted_at,
         "finished_at": attempt.finished_at,
         "version": version.version_no,

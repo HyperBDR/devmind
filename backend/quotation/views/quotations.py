@@ -323,6 +323,7 @@ class QuotationListCreateView(APIView):
         data = ser.validated_data
         copy_from_id = str(data.pop("copy_from_id", "") or "")
         will_generate = data.pop("will_generate", False)
+        defer_approval = data.pop("defer_approval", False)
         if will_generate:
             require_writer(request.user)
         copy_source = None
@@ -381,6 +382,7 @@ class QuotationListCreateView(APIView):
                             quotation, saver=request.user,
                             operator_email=user_display_email(request.user),
                             notes="Submitted quotation",
+                            defer_approval=defer_approval,
                         )
                 break
             except IntegrityError:
@@ -671,6 +673,7 @@ class QuotationDetailView(APIView):
         )
         ser.is_valid(raise_exception=True)
         data = ser.validated_data
+        defer_approval = data.pop("defer_approval", False)
         previous = quotation
         for attempt in range(3):
             try:
@@ -680,6 +683,7 @@ class QuotationDetailView(APIView):
                     operator_email=user_display_email(request.user),
                     notes=data.get("notes") or "Updated quotation",
                     saver=request.user,
+                    defer_approval=defer_approval,
                 )
                 break
             except IntegrityError:
@@ -891,6 +895,7 @@ class QuotationGenerateView(APIView):
                         draft_quote_no=ser.validated_data.get(
                             "draft_quote_no"
                         ),
+                        defer_approval=ser.validated_data.get("defer_approval", False),
                     )
                     break
                 except IntegrityError:

@@ -16,9 +16,9 @@ DevMind 保存报价修订、执行现有报价授权规则、填写当前飞书
 | --- | --- | --- |
 | 报价标识 | `quote_no`, `revision`, `quote_date`, `validity` | 编号、修订、报价日和到期日；文本、数字、日期控件按类型映射。日期按 `QUOTATION_APPROVAL_TIME_ZONE` 的本地零点传 RFC3339。 |
 | 客户、人员和产品 | `customer_name`, `customer_contact`, `customer_email`, `creator`, `submitter`, `product_line`, `currency` | 快照中的客户与创建人，实际提交人的邮箱或应用内联系人 Open ID；币种/产品线可匹配文本或唯一静态选项。 |
-| 金额及折扣 | `software_subtotal`, `other_subtotal`, `subtotal`, `max_discount`, `tax_label`, `tax_rate`, `tax_mode`, `tax_amount`, `deduction_amount`, `grand_total` | 复用修订快照，不重算金额。`max_discount` 是快照里最大的录入折扣；授权规则可能另按目录标价判定实际折扣，判定原因与规则快照单独保留。数值百分比用百分点（`20` 表示 `20%`），文本加单位。减税报价若传税额，必须同时传计税方向。金额控件必须支持该币种，不做换汇。 |
+| 金额及折扣 | `software_subtotal`, `other_subtotal`, `subtotal`, `max_discount`, `tax_label`, `tax_rate`, `tax_mode`, `tax_amount`, `deduction_amount`, `grand_total` | 复用修订快照，不重算金额。`max_discount` 为最高核定折扣。对每个同币种明细，取录入折扣和按目录价计算的优惠幅度中较高的一项，再取整单最大值。没有有效目录价时使用录入折扣。按原始精度判断是否超限，显示时向上保留最多六位小数。建议将旧模板中的「最大录入折扣」改名为「最高核定折扣」。数值百分比用百分点（`20` 表示 `20%`），文本加单位。减税报价若传税额，必须同时传计税方向。金额控件必须支持该币种，不做换汇。 |
 | 明细 | `items` → `product_name`, `description`, `quantity`, `list_price`, `discount_percent`, `net_price`, `line_total`, `item_currency`, `item_type` | `fieldList` 逐行、逐列映射，可保存完整软件及其他费用行。手填行若没有目录名称，产品标识使用该行原始描述；多行值使用多行文本控件。明细模板使用 `textarea` 时须明确选择 `items`，按完整行输出。飞书不支持在报价明细里再套一层明细。 |
-| 其他 | `payment_terms`, `additional_notes`, `preview_url`, `approval_reasons` | 付款条件、报价备注、鉴权后的指定修订预览 URL、授权触发原因。签名图片、客户内部账号、令牌不发送。系统未持久化独立的「原始标价总额」和「特殊条款」，`original_total`、`special_terms` 不参与映射。 |
+| 其他 | `payment_terms`, `additional_notes`, `preview_url`, `approval_reasons` | 付款条件、报价备注、鉴权后的指定修订预览 URL、中文审批原因。金额或折扣超限时列出实际值和触发该次审批的授权上限。签名图片、客户内部账号、令牌不发送。系统未持久化独立的「原始标价总额」和「特殊条款」，`original_total`、`special_terms` 不参与映射。 |
 
 业务必传：报价号、修订号、客户名、报价币种、含税总额、明细（产品、数量、标价、折扣、净价、行小计）。静态表单支持 `dateInterval`、`input`、`textarea`、`number`、`amount`、`date`、`radio/radioV2`、`contact`、`fieldList`（按上表类型）。静态单选发送审批定义返回的选项标识，展示精确匹配的业务值；不存在或不唯一时不提交。跨币种明细须有明细币种，不换算、不截断。以 Feishu 实际 API 数据格式为准；公式、说明、流水号由飞书负责，不伪造计算。
 
@@ -30,7 +30,7 @@ DevMind 保存报价修订、执行现有报价授权规则、填写当前飞书
 | --- | --- | --- |
 | `quote_revision` | 单行或多行文本 | 报价编号和 V 加修订号，可同时满足编号与修订必传要求 |
 | `validity_period` | 日期区间 `dateInterval` | 仅支持年月日格式，报价日至截止日，含首尾两天，使用配置的本地时区 |
-| `price_summary` | 多行文本 | 逐行显示单价、数量、折扣和净价，标价乘数量按币种分别合计，折后税前小计直接读取报价快照 |
+| `price_summary` | 多行文本 | 未映射 `approval_reasons` 时先显示审批原因。逐行显示单价、数量、录入折扣和净价，标价乘数量按币种分别合计，折后税前小计直接读取报价快照 |
 | `tax_summary` | 多行文本 | 税种、税率、加减方向、税额和扣减额 |
 | `terms_notes` | 多行文本 | 付款条件及报价补充说明。仅在允许将补充说明发送给审批人时选择 |
 

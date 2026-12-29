@@ -799,6 +799,7 @@ async function handleSaveQuotation(newQuote: Quotation) {
     const saved = exists
       ? await updateQuotationApi(ownedQuote, {
           notes: t('quotation.app.versionNotesEditQuote'),
+          deferApproval: willGenerate,
         })
       : await createQuotationApi(
           ownedQuote,

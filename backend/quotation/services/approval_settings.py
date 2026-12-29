@@ -6,6 +6,7 @@ from django.utils import timezone
 
 from quotation.models import ApprovalMappingVersion, QuoteApprovalConfig
 from quotation.services.approval_form import (
+    CONTACTS,
     FIELDS,
     ITEMS,
     FormError,
@@ -117,7 +118,7 @@ def inspect_mapping(config, connection, code, *, selections=None, api=None):
         **(selections or {}),
     }
     mapping, issues = map_form(definition, previous, selections)
-    catalogs = (FIELDS, ITEMS)
+    catalogs = (FIELDS, ITEMS, CONTACTS)
     return {
         "scope": scope,
         "fingerprint": stamp,

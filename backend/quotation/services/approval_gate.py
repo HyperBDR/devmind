@@ -103,6 +103,11 @@ def annotate_release(queryset, actor):
     )
     return queryset.annotate(
         approval_tasks=Subquery(latest.values("progress__tasks")[:1]),
+        approval_note=Subquery(latest.values("approval_note")[:1]),
+        can_submit=Subquery(
+            latest.annotate(allowed=Q(actor_id=actor.pk, status=Approval.UNSUBMITTED))
+            .values("allowed")[:1]
+        ),
         can_withdraw=Subquery(
             latest.annotate(eligible=eligible).values("eligible")[:1]
         ),

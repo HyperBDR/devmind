@@ -92,6 +92,8 @@ export interface QuoteVersion {
 
 export interface Quotation {
   approvalStep?: string;
+  approvalNote?: string | null;
+  canSubmit?: boolean;
   canWithdraw?: boolean;
   approvalStatus?: string;
   id: string;

@@ -6,7 +6,7 @@ import type { QuoteApprovalDetail } from '../api/approval'
 import { useQuotationI18n } from '../composables/useQuotationI18n'
 
 const props = defineProps<{ detail: QuoteApprovalDetail }>()
-const { t } = useQuotationI18n()
+const { t, locale } = useQuotationI18n()
 
 const now = ref(Date.now())
 let timer: number | undefined
@@ -44,6 +44,14 @@ function stamp(raw?: string | null) {
   if (!raw || raw === '0') return ''
   const d = new Date(timestamp(raw))
   if (Number.isNaN(d.getTime())) return ''
+  if (locale.value.startsWith('en')) {
+    return new Intl.DateTimeFormat('en', {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit'
+    }).format(d)
+  }
   const pad = (part: number) => String(part).padStart(2, '0')
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
@@ -51,9 +59,11 @@ function stamp(raw?: string | null) {
 const steps = computed(() => {
   const a = props.detail
   const rows = approvalTimelineTasks(a).map((task, i) => ({
-    name: task.node_name || (task.status === 'CANCELED'
-      ? t('quotation.approval.withdraw')
-      : t('quotation.approval.step', { step: i + 1 })),
+    name: /^(审批|approval)$/i.test(task.node_name?.trim() || '')
+      ? t('quotation.approval.genericNode')
+      : task.node_name || (task.status === 'CANCELED'
+        ? t('quotation.approval.states.canceled')
+        : t('quotation.approval.step', { step: i + 1 })),
     person: task.approver_name || (task.is_submitter
       ? t('quotation.approval.sameSubmitter')
       : task.status === 'CANCELED' ? '' : t('quotation.approval.noName')),

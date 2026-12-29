@@ -1,7 +1,7 @@
 """Resolve quote authorization without expanding document access."""
 
 from copy import deepcopy
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
 from django.contrib.auth.models import User
 from django.core import signing
@@ -9,12 +9,12 @@ from django.db import transaction
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 
-from quotation.models import ApprovalTrigger, DeskPolicy
+from quotation.models import DeskPolicy
 from quotation.models import QuoteAuthorizationAssignment as Assignment
 from quotation.models import QuoteAuthorizationConfig as Config
 from quotation.models import QuoteAuthorizationGroup as Group
 from quotation.models import QuoteAuthorizationPlan as Plan
-from quotation.models import UserQuotationCatalog
+from quotation.services.approval_basis import evaluate_basis
 
 CURRENCIES = {"USD", "MYR", "HKD", "CNY", "EUR"}
 
@@ -577,17 +577,16 @@ def evaluate_quote_authorization(actor, quote, items):
     authorization = effective(
         actor.pk, state, actor.is_staff or actor.is_superuser
     )
-    reasons = set()
-    if desk_role(actor) not in ("quotation_admin", "quotation_user"):
-        reasons.add("permission")
-    elif not authorization["plans"]:
-        reasons.add("default")
-    else:
-        for plan in authorization["plans"]:
-            reasons.update(_evaluate_plan(actor, quote, items, plan))
+    basis = evaluate_basis(
+        actor,
+        quote,
+        items,
+        authorization["plans"],
+        permitted=desk_role(actor) in ("quotation_admin", "quotation_user"),
+    )
     return {
-        "requires_approval": bool(reasons),
-        "reasons": sorted(reasons),
+        **basis,
+        "requires_approval": bool(basis["reasons"]),
         "authorization": authorization,
         "revision": state["revision"],
     }
@@ -596,70 +595,3 @@ def evaluate_quote_authorization(actor, quote, items):
 def decision(actor, quote, items):
     """Return reasons for callers that only need the approval decision."""
     return evaluate_quote_authorization(actor, quote, items)["reasons"]
-
-
-def _number(value):
-    """Reject missing or non-finite financial values."""
-    number = Decimal(str(value))
-    if not number.is_finite() or number < 0:
-        raise ValueError("Invalid financial value.")
-    return number
-
-
-def _evaluate_plan(actor, quote, items, policy):
-    if policy["unrestricted"]:
-        return []
-    limits = policy["limits"]
-    discount_limit = policy["discount"]
-    if not limits and discount_limit is None:
-        return ["always"]
-    reasons = set()
-    limit = limits.get(quote.currency)
-    if limits and limit is None:
-        reasons.add("currency")
-    try:
-        if limit is not None and _number(quote.grand_total) > _number(limit):
-            reasons.add("amount")
-        catalog = UserQuotationCatalog.objects.filter(user=actor).first()
-        products = (
-            {
-                str(p.get("id")): p
-                for p in (
-                    catalog.products + catalog.services if catalog else []
-                )
-            }
-            if discount_limit is not None
-            else {}
-        )
-        for item in items:
-            if item.get("currency", quote.currency) != quote.currency:
-                reasons.add("currency")
-                continue
-            if discount_limit is None:
-                continue
-            product = products.get(str(item.get("item_id")), {})
-            price = (product.get("prices") or {}).get(quote.currency)
-            if not price and product.get("currency", "USD") == quote.currency:
-                price = product.get("listPrice")
-            discount = _number(item["discount_percent"])
-            if price and _number(price) > 0:
-                base = _number(price)
-                discount = max(
-                    discount,
-                    100
-                    - _number(item["list_price"]) * (100 - discount) / base,
-                )
-            if discount > _number(discount_limit):
-                reasons.add("discount")
-    except (InvalidOperation, ValueError, TypeError, KeyError):
-        # Invalid financial data must not turn an AND rule into direct release.
-        reasons.add("invalid_data")
-    if (
-        policy["trigger_mode"] == ApprovalTrigger.ALL
-        and limits
-        and discount_limit is not None
-        and not reasons.intersection({"currency", "invalid_data"})
-        and not {"amount", "discount"}.issubset(reasons)
-    ):
-        return []
-    return sorted(reasons)

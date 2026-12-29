@@ -31,6 +31,7 @@ import {
 } from '../api/exports'
 import { actOnQuoteApproval, approvalError } from '../api/approval'
 import ApprovalCell from './ApprovalCell.vue'
+import ApprovalNoteDialog from './ApprovalNoteDialog.vue'
 import { canUseFormalQuote, isApprovalInFlight } from '../utils/approval'
 import { downloadImportedDocument } from '../api/documents'
 import DocumentDeleteDialog from './DocumentDeleteDialog.vue'
@@ -213,6 +214,7 @@ type ResizableColumnKey = keyof typeof columnConfig
 const listTable = ref<HTMLTableElement | null>(null)
 const { amountWidth, actionsWidth, availableWidth } = useDocumentListLayout(listTable)
 const COLUMN_RESIZE_STEP = 16
+const ARCHIVE_WIDTH = 144
 
 const columnWidths = ref<Record<ResizableColumnKey, number>>({
   quoteNo: columnConfig.quoteNo.defaultWidth,
@@ -264,7 +266,7 @@ const visibleTableWidth = computed(
   () =>
     visibleColumns.value.reduce(
       (total, column) => total + columnWidth(column.key),
-      actionsWidth.value,
+      actionsWidth.value + ARCHIVE_WIDTH,
     ),
 )
 const hasCustomColumnWidth = computed(() =>
@@ -289,10 +291,10 @@ const stickyActions = computed(() =>
   tableUsesHorizontalScroll.value && availableWidth.value >= actionsWidth.value + amountWidth.value + 48,
 )
 
-function tableColumnWidth(key: ResizableColumnKey | 'actions'): string {
+function tableColumnWidth(key: ResizableColumnKey | 'actions' | 'archive'): string {
   const width = key === 'actions'
     ? actionsWidth.value
-    : columnWidth(key)
+    : key === 'archive' ? ARCHIVE_WIDTH : columnWidth(key)
   return tableUsesHorizontalScroll.value
     ? `${width}px`
     : `${(width / visibleTableWidth.value) * 100}%`
@@ -565,6 +567,29 @@ function isNestedRowAction(target: EventTarget | null): boolean {
       'button, a, input, select, textarea, [role="button"], [data-row-action]',
     ),
   )
+}
+
+const noteTarget = ref<Quotation | null>(null)
+const noteBusy = ref(false)
+const noteFailed = ref(false)
+function openSubmissionNote(quote: Quotation) {
+  noteFailed.value = false
+  noteTarget.value = quote
+}
+async function saveSubmissionNote(note: string, submit: boolean) {
+  const quote = noteTarget.value
+  if (!quote?.versionCurrent || noteBusy.value) return
+  noteBusy.value = true
+  noteFailed.value = false
+  try {
+    await actOnQuoteApproval(quote.id, quote.versionCurrent, submit ? 'submit' : 'save_note', note)
+    noteTarget.value = null
+    emit('approvalChanged')
+  } catch {
+    noteFailed.value = true
+  } finally {
+    noteBusy.value = false
+  }
 }
 
 const withdrawal = ref<Quotation | null>(null)
@@ -1178,6 +1203,7 @@ function displayQuoteDate(quote: Quotation): string {
               :data-column-key="column.key"
               :style="{ width: tableColumnWidth(column.key) }"
             />
+            <col :style="{ width: tableColumnWidth('archive') }" />
             <col :style="{ width: tableColumnWidth('actions') }" />
           </colgroup>
           <thead>
@@ -1230,6 +1256,9 @@ function displayQuoteDate(quote: Quotation): string {
                   />
                 </span>
               </th>
+              <th class="px-3 py-1.5">
+                {{ t('quotation.pages.list.tableArchive') }}
+              </th>
               <th
                 class="dm-document-actions-cell bg-[#fafafa] px-3 py-1.5 text-right"
                 :class="stickyActions
@@ -1243,7 +1272,7 @@ function displayQuoteDate(quote: Quotation): string {
           <tbody class="divide-y divide-slate-100 text-sm">
             <tr v-if="loading">
               <td
-                :colspan="visibleColumns.length + 1"
+                :colspan="visibleColumns.length + 2"
                 class="py-12 text-center text-dm-text-tertiary"
               >
                 {{ t('quotation.pages.list.syncing') }}
@@ -1251,7 +1280,7 @@ function displayQuoteDate(quote: Quotation): string {
             </tr>
             <tr v-else-if="quotations.length === 0">
               <td
-                :colspan="visibleColumns.length + 1"
+                :colspan="visibleColumns.length + 2"
                 class="py-12 text-center text-dm-text-tertiary"
               >
                 {{ t('quotation.pages.list.emptyResults') }}
@@ -1289,24 +1318,6 @@ function displayQuoteDate(quote: Quotation): string {
                     {{ t('quotation.pages.list.draftSuffix') }}
                   </span>
                 </p>
-                <p
-                  v-if="exportProgressByQuote[quote.id]"
-                  class="mt-1 text-xs font-medium text-indigo-600"
-                >
-                  {{ exportProgressLabel(quote.id) }}
-                </p>
-                <QuotationArchiveStatus
-                  v-if="quote.sourceType !== 'document_import'
-                    && canUseFormalQuote(quote) && quote.versionCurrent"
-                  v-show="!exportProgressByQuote[quote.id]"
-                  :key="`${quote.id}:${quote.versionCurrent}`"
-                  :quote-id="quote.id"
-                  :version-no="quote.versionCurrent"
-                  :archive="quote.feishuArchive"
-                  :allow-recovery="quote.status !== 'Cancelled'"
-                  class="mt-1"
-                  @settled="(id) => emit('feishuUploadDone', id)"
-                />
               </td>
               <td v-if="visibleColumnKeys.includes('project')" class="px-3 py-1">
                 <div class="min-w-0">
@@ -1385,6 +1396,28 @@ function displayQuoteDate(quote: Quotation): string {
               >
                 {{ displayQuoteDate(quote) }}
               </td>
+              <td data-quotation-archive-cell class="px-3 py-1">
+                <p
+                  v-if="exportProgressByQuote[quote.id]"
+                  class="inline-flex rounded-md bg-indigo-50 px-2 py-1 text-xs font-medium text-indigo-700"
+                  :title="exportProgressLabel(quote.id)"
+                  role="status"
+                >
+                  {{ exportProgressLabel(quote.id) }}
+                </p>
+                <QuotationArchiveStatus
+                  v-if="quote.sourceType !== 'document_import'
+                    && canUseFormalQuote(quote) && quote.versionCurrent"
+                  v-show="!exportProgressByQuote[quote.id]"
+                  :key="`${quote.id}:${quote.versionCurrent}`"
+                  :quote-id="quote.id"
+                  :version-no="quote.versionCurrent"
+                  :archive="quote.feishuArchive"
+                  :allow-recovery="userStore.userHasQuotationWriteAccess() && quote.status !== 'Cancelled'"
+                  compact
+                  @settled="(id) => emit('feishuUploadDone', id)"
+                />
+              </td>
               <td
                 class="dm-document-actions-cell px-3 py-1"
                 :class="stickyActions
@@ -1395,6 +1428,13 @@ function displayQuoteDate(quote: Quotation): string {
                   v-if="userStore.userHasQuotationWriteAccess()"
                   class="dm-document-actions"
                 >
+                  <button
+                    v-if="quote.canSubmit && quote.approvalStatus === 'unsubmitted'"
+                    type="button"
+                    data-testid="approval-submit-button"
+                    class="withdraw-button mr-1 cursor-pointer whitespace-nowrap rounded-md border border-blue-200 bg-blue-50 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                    @click.stop="openSubmissionNote(quote)"
+                  >{{ t('quotation.approval.submit') }}</button>
                   <button
                     v-if="quote.canWithdraw && isApprovalInFlight(quote.approvalStatus)"
                     type="button"
@@ -1591,6 +1631,15 @@ function displayQuoteDate(quote: Quotation): string {
       :busy="withdrawing"
       @cancel="withdrawal = null"
       @confirm="withdrawQuote(withdrawal)"
+    />
+    <ApprovalNoteDialog
+      v-if="noteTarget"
+      :quote="noteTarget"
+      :initial="noteTarget.approvalNote || ''"
+      :busy="noteBusy"
+      :failed="noteFailed"
+      @close="noteTarget = null"
+      @save="saveSubmissionNote"
     />
     <DocumentDeleteDialog
       v-if="quoteToDelete"

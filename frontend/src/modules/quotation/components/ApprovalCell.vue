@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { ChevronRight, ExternalLink, X } from 'lucide-vue-next'
+import { ChevronRight, ExternalLink, LoaderCircle, X } from 'lucide-vue-next'
 import { getQuoteApproval, type QuoteApprovalDetail } from '../api/approval'
 import { useQuotationI18n } from '../composables/useQuotationI18n'
 import { isApprovalInFlight } from '../utils/approval'
 import type { Quotation } from '../types'
 import ApprovalTimeline from './ApprovalTimeline.vue'
 import ApprovalBadge from './ApprovalBadge.vue'
+import ApprovalNoteButton from './ApprovalNoteButton.vue'
 
 const props = defineProps<{ quote: Quotation }>()
 const emit = defineEmits<{ view: []; changed: [] }>()
@@ -23,7 +24,7 @@ function position() {
   if (!panel.value || !trigger.value || !opened.value) return
   const rect = trigger.value.getBoundingClientRect()
   const box = panel.value
-  const center = rect.left + 38
+  const center = rect.left + rect.width / 2
   const left = Math.max(
     12,
     Math.min(center - box.offsetWidth / 2, innerWidth - box.offsetWidth - 12)
@@ -74,7 +75,13 @@ function escape(e: KeyboardEvent) {
   if (e.key === 'Escape') close()
 }
 function onScroll(e: Event) {
-  if (!panel.value?.contains(e.target as Node)) close()
+  if (panel.value?.contains(e.target as Node)) return
+  // A queued table scroll can arrive after the pointer enters the badge.
+  if (trigger.value?.matches(':hover')) {
+    position()
+    return
+  }
+  close()
 }
 async function open() {
   keepOpen()
@@ -114,6 +121,7 @@ onBeforeUnmount(close)
 </script>
 
 <template>
+  <div class="flex max-w-full flex-nowrap items-center gap-2">
   <button
     ref="trigger"
     type="button"
@@ -127,17 +135,9 @@ onBeforeUnmount(close)
     @keydown.esc="close"
   >
     <ApprovalBadge :status="quote.approvalStatus!" class="shrink-0" />
-    <span
-      v-if="quote.approvalStep && !/^(审批|approval)$/i.test(quote.approvalStep.trim())"
-      class="truncate text-xs text-slate-600"
-      >{{ quote.approvalStep }}</span
-    >
-    <ChevronRight
-      :size="16"
-      class="shrink-0 text-slate-400"
-      :class="opened && '-rotate-90 text-blue-600'"
-    />
   </button>
+    <ApprovalNoteButton v-if="quote.approvalNote" :note="quote.approvalNote" />
+  </div>
   <div
     ref="panel"
     popover="manual"
@@ -174,7 +174,10 @@ onBeforeUnmount(close)
       </header>
       <div class="p-5">
         <p v-if="error" class="text-rose-700">{{ error }}</p>
-        <p v-else-if="!detail">{{ t('quotation.pages.list.drawerLoading') }}</p>
+        <p v-else-if="!detail" class="flex items-center gap-2 text-slate-500" role="status">
+          <LoaderCircle :size="16" class="animate-spin" aria-hidden="true" />
+          {{ t('quotation.approval.loadingProgress') }}
+        </p>
         <ApprovalTimeline v-else-if="detail.status" :detail="detail" />
         <p v-if="detail && !detail.submitted_at && detail.status !== 'exempt'">
           {{ t('quotation.approval.emptyHistory') }}

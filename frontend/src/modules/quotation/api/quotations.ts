@@ -143,6 +143,8 @@ interface ApiQuotation {
 }
 
 interface ApiQuotationListItem {
+  approval_note?: string | null;
+  can_submit?: boolean;
   approval_step?: string;
   can_withdraw?: boolean;
   approval_status?: string;
@@ -611,6 +613,8 @@ function mapApiQuotationListItem(api: ApiQuotationListItem): Quotation {
     paymentTerms: '',
     status: mapStatus(api.status),
     approvalStep: api.approval_step,
+    approvalNote: api.approval_note,
+    canSubmit: api.can_submit,
     canWithdraw: api.can_withdraw,
     approvalStatus: api.approval_status,
     items: [],
@@ -851,7 +855,7 @@ export async function createQuotation(
     body: JSON.stringify({
       ...mapQuotationToCreatePayload(quote),
       ...(copyFromId ? { copy_from_id: copyFromId } : {}),
-      ...(willGenerate ? { will_generate: true } : {}),
+      ...(willGenerate ? { will_generate: true, defer_approval: true } : {}),
     }),
   });
   return mapApiQuotation(created);
@@ -859,11 +863,12 @@ export async function createQuotation(
 
 export async function updateQuotation(
   quote: Quotation,
-  options?: { notes?: string },
+  options?: { notes?: string; deferApproval?: boolean },
 ): Promise<Quotation> {
   const payload = {
     ...mapQuotationToCreatePayload(quote),
     ...(options?.notes ? { notes: options.notes } : {}),
+    ...(options?.deferApproval ? { defer_approval: true } : {}),
   };
   const updated = await apiRequest<ApiQuotation>(`/quotations/${quote.id}`, {
     method: 'PUT',
@@ -883,6 +888,7 @@ export async function generateQuotation(
     method: 'POST',
     body: JSON.stringify({
       notes: 'Generated quotation',
+      defer_approval: true,
       numbering_mode: options?.quoteNoMode,
       draft_quote_no: options?.draftQuoteNo,
     }),

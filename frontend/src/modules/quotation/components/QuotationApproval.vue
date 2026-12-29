@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import ApprovalBadge from './ApprovalBadge.vue'
 import ApprovalTimeline from './ApprovalTimeline.vue'
+import ApprovalNoteButton from './ApprovalNoteButton.vue'
+import ApprovalNoteDialog from './ApprovalNoteDialog.vue'
 import { ExternalLink, RefreshCw } from 'lucide-vue-next'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useUserStore } from '@/store/user'
@@ -21,6 +23,8 @@ const { t } = useQuotationI18n()
 const detail = ref<QuoteApprovalDetail>()
 const busy = ref(false)
 const errorCode = ref('')
+const noteOpened = ref(false)
+const noteFailed = ref(false)
 let timer: number | undefined
 let generation = 0
 
@@ -48,6 +52,18 @@ async function load() {
   } catch (error) {
     if (generation === request) errorCode.value = approvalError(error).code
   }
+}
+async function saveNote(note: string, submit: boolean) {
+  if (!detail.value?.can_submit || busy.value) return
+  const request = ++generation
+  busy.value = true
+  noteFailed.value = false
+  try {
+    const data = await actOnQuoteApproval(props.quote.id, detail.value.version, submit ? 'submit' : 'save_note', note)
+    if (generation === request) { accept(data); noteOpened.value = false }
+  } catch {
+    if (generation === request) noteFailed.value = true
+  } finally { busy.value = false }
 }
 async function act(action: string) {
   if (!detail.value || busy.value) return
@@ -132,7 +148,10 @@ function time(value?: string | null) {
             >V{{ quote.versionCurrent }}</span
           >
         </div>
-        <ApprovalBadge :status="detail?.status || quote.approvalStatus" />
+        <div class="flex flex-nowrap items-center gap-2">
+          <ApprovalBadge :status="detail?.status || quote.approvalStatus" />
+          <ApprovalNoteButton v-if="detail?.approval_note" :note="detail.approval_note" />
+        </div>
       </div>
       <p class="break-words text-slate-600">{{ quote.clientCompany }}</p>
       <p v-if="errorCode" class="text-rose-700" role="alert">
@@ -237,11 +256,15 @@ function time(value?: string | null) {
     <footer
       v-if="
         detail &&
-        (detail.instance_url || detail.can_retry || detail.can_withdraw)
+        (detail.instance_url || detail.can_retry || detail.can_withdraw || detail.can_submit)
       "
       class="flex shrink-0 flex-wrap items-center gap-2 border-t border-slate-200 p-4"
     >
       <template v-if="user.userHasQuotationWriteAccess()">
+        <button v-if="detail.can_submit" type="button" data-testid="approval-submit-button"
+          class="dm-btn-primary rounded px-3 py-1.5" :disabled="busy"
+          @click="noteFailed = false; noteOpened = true"
+        >{{ t('quotation.approval.submit') }}</button>
         <button
           v-if="detail.can_withdraw"
           type="button"
@@ -249,7 +272,7 @@ function time(value?: string | null) {
           :disabled="busy"
           @click="act('withdraw')"
         >
-          {{ t('quotation.approval.withdraw') }}
+          {{ t('quotation.approval.withdrawShort') }}
         </button>
         <button
           v-if="detail.can_retry"
@@ -277,5 +300,9 @@ function time(value?: string | null) {
         {{ t('quotation.approval.openFeishu') }} <ExternalLink :size="15" />
       </a>
     </footer>
+    <ApprovalNoteDialog v-if="noteOpened && detail"
+      :quote="quote" :initial="detail.approval_note"
+      :busy="busy" :failed="noteFailed"
+      @close="noteOpened = false" @save="saveNote" />
   </section>
 </template>

@@ -1840,6 +1840,30 @@ class FeishuConnection(TimeStampedModel):
         super().save(*args, **kwargs)
 
 
+class QuoteRemarksTemplate(TimeStampedModel):
+    """Shared reusable text for quotation notes and disclaimers."""
+
+    name = models.CharField(max_length=120, unique=True)
+    body = models.TextField()
+    enabled = models.BooleanField(default=True)
+    is_default = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["-is_default", "id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["is_default"],
+                condition=models.Q(is_default=True),
+                name="quote_remarks_one_default",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(is_default=False)
+                | models.Q(enabled=True),
+                name="quote_remarks_default_enabled",
+            ),
+        ]
+
+
 class UserQuotationCatalog(TimeStampedModel):
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL,
@@ -1971,6 +1995,7 @@ class QuoteApproval(models.Model):
         settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL,
     )
     submitter_email = models.EmailField()
+    approval_note = models.TextField(blank=True, default="")
     authorization = models.JSONField()
     mapping = models.ForeignKey(
         ApprovalMappingVersion, null=True, on_delete=models.PROTECT,

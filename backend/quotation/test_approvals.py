@@ -15,6 +15,7 @@ from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.db import close_old_connections, connection
 from django.test import TestCase, TransactionTestCase, override_settings
+from django.utils.translation import override
 from rest_framework.test import APIClient
 
 from accounts.models import Role
@@ -29,6 +30,7 @@ from quotation.models import (
     QuoteApprovalConfig,
     QuoteAuthorizationAssignment,
     QuoteAuthorizationPlan,
+    UserQuotationCatalog,
     StorageConnection,
 )
 from quotation.services.approval_gate import require_release
@@ -283,6 +285,86 @@ class ApprovalWorkflowTests(TestCase):
         )
         self.assertEqual(self.feishu.creates, [])
 
+    def test_catalog_discount_and_limits_are_frozen_before_dispatch(self):
+        """Price changes after submission must not change the decision."""
+        fields = json.loads(self.feishu.definition["form"])
+        fields.extend([
+            widget("max_discount", "number"),
+            widget("approval_reasons", "textarea"),
+        ])
+        self.feishu.definition["form"] = json.dumps(fields)
+        self.enable()
+        plan = QuoteAuthorizationPlan.objects.create(
+            name="Limit", limits={"USD": "700"}, discount=15
+        )
+        QuoteAuthorizationAssignment.objects.create(user=self.admin, plan=plan)
+        catalog = UserQuotationCatalog.objects.create(
+            user=self.admin, products=[{"id": "p", "prices": {"USD": 1000}}]
+        )
+        item = quote_payload()["items"][0]
+        item.update(item_id="p", list_price="800", discount_percent="0")
+        self.client.credentials(HTTP_ACCEPT_LANGUAGE="en-US")
+        quote = self.submit(items=[item])
+        attempt = QuoteApproval.objects.get()
+        self.assertEqual(attempt.authorization["reasons"], ["amount", "discount"])
+        catalog.delete()
+        plan.discount = 30
+        plan.save()
+        with self.captureOnCommitCallbacks() as callbacks:
+            repeat = self.client.post(
+                f"{QUOTES}/{quote.pk}/generate", {}, format="json"
+            )
+        self.assertEqual(repeat.status_code, 200)
+        self.assertFalse(callbacks)
+        self.assertEqual(QuoteApproval.objects.get().pk, attempt.pk)
+        self.assertEqual(quote.versions.count(), 1)
+        with override("zh-hans"):
+            process(attempt.pk)
+        attempt.refresh_from_db()
+        form = {
+            row["id"]: row["value"]
+            for row in json.loads(attempt.payload["form"])
+        }
+        self.assertEqual(form["widget_max_discount"], 20)
+        reason = form["widget_approval_reasons"]
+        self.assertIn("effective discount (20%) exceeds the 15% limit", reason)
+        self.assertIn("exceeds the USD 700.00 approval limit", reason)
+        self.assertEqual(len(self.feishu.creates), 1)
+
+    def test_deferred_note_is_version_bound_and_submission_is_idempotent(self):
+        rows = json.loads(self.feishu.definition["form"])
+        rows.append(widget("approval_note", "textarea", required=False))
+        self.feishu.definition["form"] = json.dumps(rows)
+        self.enable()
+        quote = self.submit(defer_approval=True)
+        attempt = QuoteApproval.objects.get()
+        self.assertEqual(attempt.status, "unsubmitted")
+        process(attempt.pk, force=True)
+        self.assertFalse(self.feishu.creates)
+        path = f"{QUOTES}/{quote.pk}/approval"
+        payload = {"revision": quote.version_current, "approval_note": "Special pricing"}
+        saved = self.client.post(path, {**payload, "action": "save_note"}, format="json")
+        self.assertEqual(saved.status_code, 202, saved.data)
+        self.assertTrue(saved.data["can_submit"])
+        listing = self.client.get(QUOTES).data["items"][0]
+        self.assertEqual(listing["approval_note"], "Special pricing")
+        self.assertTrue(listing["can_submit"])
+        self.assertFalse(self.feishu.creates)
+        for _ in range(2):
+            response = self.client.post(path, {**payload, "action": "submit"}, format="json")
+            self.assertEqual(response.status_code, 202, response.data)
+        self.assertEqual(QuoteApproval.objects.count(), 1)
+        process(attempt.pk)
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.status, "pending")
+        self.assertEqual(len(self.feishu.creates), 1)
+        form = {item["id"]: item["value"] for item in json.loads(attempt.payload["form"])}
+        self.assertEqual(form["widget_approval_note"], "Special pricing")
+        change = self.client.post(path, {**payload, "action": "save_note", "approval_note": "Changed"}, format="json")
+        self.assertEqual(change.status_code, 409)
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.approval_note, "Special pricing")
+
     def test_disabled_integration_never_releases_default_approval(
         self,
     ):
@@ -317,6 +399,24 @@ class ApprovalWorkflowTests(TestCase):
         )
         self.assertFalse(ExportJob.objects.exists())
         self.assertFalse(self.feishu.creates)
+
+    def test_submitter_display_name_follows_remote_identity(self):
+        self.enable()
+        quote = self.submit()
+        attempt = QuoteApproval.objects.get()
+        process(attempt.pk)
+        instance = self.feishu.instances[str(attempt.pk)]
+        # The requester does not have to be an approver on the workflow.
+        instance["task_list"] = [instance["task_list"][1]]
+        with patch(
+            "quotation.services.feishu_approval.ApprovalAPI.approver_name",
+            side_effect=lambda oid: {"ou_qa": "Requester QA", "ou_manager": "Alex"}[oid],
+        ):
+            process(attempt.pk, force=True)
+        details = self.client.get(f"{QUOTES}/{quote.pk}/approval")
+        self.assertEqual(details.data["submitter"], "Requester QA")
+        self.assertEqual(details.data["progress"]["tasks"][0]["approver_name"], "Alex")
+        self.assertNotIn("ou_qa", str(details.data["progress"]))
 
     def test_timeout_multilevel_approval_and_revision_isolation(
         self,

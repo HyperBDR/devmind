@@ -14,6 +14,8 @@ export interface QuoteApprovalDetail {
   version: number
   round: number
   submitter: string
+  approval_note?: string
+  can_submit?: boolean
   submitted_at: string | null
   finished_at: string | null
   authorization: {
@@ -152,13 +154,14 @@ export function getQuoteApproval(id: string) {
 export function actOnQuoteApproval(
   id: string,
   revision: number,
-  action: string
+  action: string,
+  approvalNote?: string
 ) {
   return apiRequest<QuoteApprovalDetail>(
     `/quotations/${encodeURIComponent(id)}/approval`,
     {
       method: 'POST',
-      body: JSON.stringify({ revision, action })
+      body: JSON.stringify({ revision, action, ...(approvalNote !== undefined ? { approval_note: approvalNote } : {}) })
     }
   )
 }

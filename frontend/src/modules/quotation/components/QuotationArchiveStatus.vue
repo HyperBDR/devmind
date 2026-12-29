@@ -21,6 +21,7 @@ const props = defineProps<{
   verifyCurrent?: boolean
   allowRecovery?: boolean
   manualPdfId?: string
+  compact?: boolean
 }>()
 const emit = defineEmits<{
   checked: [quoteId: string, result: QuotationArchiveCheck]
@@ -64,6 +65,41 @@ const statusKey = computed(() => {
   }
   return `quotation.common.exportStatuses.${archive.status}`
 })
+
+const recoveryKey = computed(() => currentArchive.value?.status === 'upload_failed'
+  ? 'quotation.pages.list.retryUpload' : 'quotation.common.feishuArchiveRecover')
+
+const compactState = computed(() => {
+  const archive = currentArchive.value
+  if (!archive) return busy.value ? 'working' : 'notArchived'
+  if (archive.status === 'completed') {
+    if (archive.remoteStatus === 'present') return 'archived'
+    if (archive.remoteStatus === 'missing') return 'missing'
+    return 'unverified'
+  }
+  if (archive.status === 'upload_failed'
+    && archive.errorCode === 'archive_upload_unconfirmed') return 'unverified'
+  if (archive.status === 'render_failed' || archive.status === 'upload_failed') {
+    return 'failed'
+  }
+  return archive.status === 'queued' || archive.status === 'upload_queued'
+    ? 'queued' : 'working'
+})
+const compactColor = computed(() => {
+  switch (compactState.value) {
+    case 'archived': return 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+    case 'failed':
+    case 'missing': return 'bg-rose-50 text-rose-700 ring-rose-200'
+    case 'queued':
+    case 'working': return 'bg-blue-50 text-blue-700 ring-blue-200'
+    default: return 'bg-slate-50 text-slate-600 ring-slate-200'
+  }
+})
+const compactTitle = computed(() => [
+  t(statusKey.value),
+  recoveryAllowed.value ? t(recoveryKey.value) : '',
+  currentArchive.value?.errorMessage,
+].filter(Boolean).join(' · '))
 
 watch([
   () => props.verifyCurrent || (
@@ -196,18 +232,33 @@ async function recover() {
 
 <template>
   <div class="flex flex-wrap items-center gap-x-2 text-xs text-dm-text-secondary">
-    <span :title="currentArchive?.errorMessage || undefined" role="status">
+    <component
+      :is="recoveryAllowed ? 'button' : 'span'"
+      v-if="compact"
+      :type="recoveryAllowed ? 'button' : undefined"
+      :disabled="recoveryAllowed ? busy : undefined"
+      :role="recoveryAllowed ? undefined : 'status'"
+      :aria-label="compactTitle"
+      :title="compactTitle"
+      class="inline-flex max-w-full items-center gap-1 rounded-md px-2 py-0.5 font-medium ring-1 ring-inset"
+      :class="[compactColor, recoveryAllowed
+        ? 'cursor-pointer hover:underline disabled:cursor-wait disabled:opacity-50' : '']"
+      @click.stop="recoveryAllowed && void recover()"
+    >
+      <span aria-hidden="true" class="size-1.5 shrink-0 rounded-full bg-current" />
+      {{ t(`quotation.common.archiveCompact.${compactState}`) }}
+    </component>
+    <span v-else :title="currentArchive?.errorMessage || undefined" role="status">
       {{ t(statusKey) }}
     </span>
     <button
-      v-if="recoveryAllowed"
+      v-if="!compact && recoveryAllowed"
       type="button"
       class="cursor-pointer font-medium text-dm-primary hover:underline disabled:cursor-wait disabled:opacity-50"
       :disabled="busy"
       @click.stop="void recover()"
     >
-      {{ t(currentArchive?.status === 'upload_failed'
-        ? 'quotation.pages.list.retryUpload' : 'quotation.common.feishuArchiveRecover') }}
+      {{ t(recoveryKey) }}
     </button>
     <button
       v-if="manualPdfId"
@@ -218,6 +269,6 @@ async function recover() {
     >
       {{ t('quotation.actions.openFeishuPdf') }}
     </button>
-    <p v-if="error" role="alert" class="basis-full text-rose-700">{{ error }}</p>
+    <p v-if="error" role="alert" class="basis-full [overflow-wrap:anywhere] text-rose-700">{{ error }}</p>
   </div>
 </template>

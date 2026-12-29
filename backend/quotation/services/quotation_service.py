@@ -539,6 +539,7 @@ def formalize_quotation(
     numbering_mode: str | None = None,
     draft_quote_no: str | None = None,
     saver=None,
+    defer_approval=False,
 ) -> Quotation:
     """Assign a formal number and create the first formal version."""
     from quotation.services.approvals import submit_version
@@ -555,7 +556,7 @@ def formalize_quotation(
         if locked.status != QuoteStatus.DRAFT and locked.quote_no and locked.version_current:
             version = current_version(locked)
             if version and version.approval_status == QuoteApprovalStatus.UNSUBMITTED:
-                submit_version(locked, version, saver)
+                submit_version(locked, version, saver, defer=defer_approval)
                 locked.approval_submitted = True
             else:
                 locked.approval_submitted = False
@@ -615,7 +616,7 @@ def formalize_quotation(
             operator_email=operator_email,
             notes=notes,
         )
-        submit_version(locked, version, saver)
+        submit_version(locked, version, saver, defer=defer_approval)
         quotation.refresh_from_db()
         quotation.approval_submitted = True
         return quotation
@@ -733,6 +734,7 @@ def update_quotation(
     operator_email: str | None,
     notes: str,
     saver=None,
+    defer_approval=False,
 ) -> tuple[Quotation, QuotationVersion | None, bool]:
     """Apply a quotation update and atomically record formal changes."""
     from quotation.services.approvals import submit_version
@@ -910,7 +912,7 @@ def update_quotation(
             )
             if (version.version_no != previous_version_no
                 and target_status != QuoteStatus.CANCELLED):
-                submit_version(locked, version, saver)
+                submit_version(locked, version, saver, defer=defer_approval)
         if (
             incoming_items is not None
             and locked.source_type == QuotationSourceType.MANUAL

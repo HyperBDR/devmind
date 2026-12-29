@@ -575,6 +575,8 @@ class QuotationListSerializer(serializers.ModelSerializer):
     display_quote_no = serializers.SerializerMethodField()
     approval_status = serializers.SerializerMethodField()
     approval_step = serializers.SerializerMethodField()
+    approval_note = serializers.CharField(read_only=True, default="")
+    can_submit = serializers.BooleanField(read_only=True, default=False)
     can_withdraw = serializers.BooleanField(read_only=True, default=False)
 
     def get_approval_step(self, obj):
@@ -636,6 +638,8 @@ class QuotationListSerializer(serializers.ModelSerializer):
             "grand_total",
             "status",
             "approval_step",
+            "approval_note",
+            "can_submit",
             "can_withdraw",
             "approval_status",
             "version_current",
@@ -980,6 +984,7 @@ class QuotationDetailSerializer(QuotationSerializer):
 
 
 class QuotationCreateSerializer(serializers.Serializer):
+    defer_approval = serializers.BooleanField(required=False, default=False, write_only=True)
     copy_from_id = serializers.CharField(
         allow_blank=True,
         required=False,
@@ -1184,6 +1189,7 @@ class QuotationCreateSerializer(serializers.Serializer):
 
 
 class QuotationUpdateSerializer(serializers.Serializer):
+    defer_approval = serializers.BooleanField(required=False, default=False, write_only=True)
     quote_no = serializers.CharField(
         allow_blank=True,
         allow_null=True,
@@ -1351,6 +1357,7 @@ class QuotationUpdateSerializer(serializers.Serializer):
 
 
 class QuotationGenerateSerializer(serializers.Serializer):
+    defer_approval = serializers.BooleanField(required=False, default=False, write_only=True)
     draft_quote_no = serializers.CharField(
         allow_blank=True,
         allow_null=True,

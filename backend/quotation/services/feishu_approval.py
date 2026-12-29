@@ -109,12 +109,17 @@ class ApprovalAPI:
         return ""
 
     def submitter(self, email):
-        data = self.request(
-            "POST",
-            "/contact/v3/users/batch_get_id",
-            params={"user_id_type": "open_id"},
-            body={"emails": [email]},
-        )
+        try:
+            data = self.request(
+                "POST",
+                "/contact/v3/users/batch_get_id",
+                params={"user_id_type": "open_id"},
+                body={"emails": [email]},
+            )
+        except ApprovalRemoteError as exc:
+            if exc.code == 99991672:
+                raise FormError("identity_permission_missing") from None
+            raise
         users = data.get("user_list") or []
         if len(users) != 1 or not isinstance(users[0], dict):
             raise FormError("identity_missing")
