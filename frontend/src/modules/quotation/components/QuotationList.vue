@@ -29,10 +29,10 @@ import {
   quotationPdfExportError,
   type QuotationExportStatus,
 } from '../api/exports'
-import { actOnQuoteApproval, approvalError } from '../api/approval'
+import { actOnQuoteApproval, approvalError, getQuoteApproval } from '../api/approval'
 import ApprovalCell from './ApprovalCell.vue'
 import ApprovalNoteDialog from './ApprovalNoteDialog.vue'
-import { canUseFormalQuote, isApprovalInFlight } from '../utils/approval'
+import { canUseFormalQuote, isApprovalInFlight, withdrawalFeedback } from '../utils/approval'
 import { downloadImportedDocument } from '../api/documents'
 import DocumentDeleteDialog from './DocumentDeleteDialog.vue'
 import PublicAttachmentPicker from './PublicAttachmentPicker.vue'
@@ -601,13 +601,18 @@ async function withdrawQuote(quote: Quotation) {
     const result = await actOnQuoteApproval(
       quote.id, quote.versionCurrent, 'withdraw'
     )
-    if (result.status === 'canceled') {
-      emit('toast', t('quotation.approval.states.canceled'), 'success')
-    } else {
-      emit('toast', t('quotation.approval.issues.withdraw_unconfirmed'), 'info')
-    }
+    const notice = withdrawalFeedback(result.status)
+    emit('toast', t(`quotation.approval.withdrawFeedback.${notice.key}`), notice.type)
   } catch (error) {
-    emit('toast', t(`quotation.approval.issues.${approvalError(error).code}`), 'error')
+    const code = approvalError(error).code
+    const latest = await getQuoteApproval(quote.id).catch(() => undefined)
+    const current = latest?.version === quote.versionCurrent ? latest.status : undefined
+    const notice = withdrawalFeedback(current)
+    if (notice.key !== 'unconfirmed' || ['withdraw_unconfirmed', 'request_failed'].includes(code)) {
+      emit('toast', t(`quotation.approval.withdrawFeedback.${notice.key}`), notice.type)
+    } else {
+      emit('toast', t(`quotation.approval.issues.${code}`), 'error')
+    }
   } finally {
     emit('approvalChanged')
     withdrawing.value = false

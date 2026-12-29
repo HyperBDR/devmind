@@ -58,6 +58,7 @@ const emit = defineEmits<{
   updateQuoteStatus: [id: string, updatedFields: Partial<Quotation>, notes?: string]
   editQuote: [id: string]
   approvalChanged: []
+  toast: [message: string, type: 'success' | 'info' | 'error']
 }>()
 
 const operationBusy = ref(false)
@@ -554,7 +555,7 @@ function setStatus(status: QuoteStatus) {
       </section>
     </div>
 
-    <QuotationApproval v-if="!embedded" :quote="quote" @state="updateApprovalState" />
+    <QuotationApproval v-if="!embedded" :quote="quote" @state="updateApprovalState" @toast="(message, type) => emit('toast', message, type)" />
     <div class="block">
       <div
         data-embedded-quotation-preview

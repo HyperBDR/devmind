@@ -579,6 +579,35 @@ class ApprovalWorkflowTests(TestCase):
         second.refresh_from_db()
         self.assertEqual(second.status, "pending")
 
+    def test_withdraw_reconciles_decision_before_cancel(self):
+        self.enable()
+        for remote_status, expected in [("REJECTED", "rejected"), ("APPROVED", "approved")]:
+            quote = self.submit(number=f"QA-WITHDRAW-{remote_status}")
+            attempt = QuoteApproval.objects.get(version__quotation=quote)
+            process(attempt.pk)
+            self.feishu.instances[str(attempt.pk)]["status"] = remote_status
+            before = self.feishu.requests.count(("POST", "/approval/v4/instances/cancel"))
+            result = self.act(quote, "withdraw")
+            self.assertEqual(result.status_code, 202, result.data)
+            self.assertEqual(result.data["status"], expected)
+            self.assertFalse(result.data["can_withdraw"])
+            self.assertEqual(self.feishu.requests.count(("POST", "/approval/v4/instances/cancel")), before)
+
+    def test_withdraw_error_reconciles_concurrent_rejection(self):
+        self.enable()
+        quote = self.submit()
+        attempt = QuoteApproval.objects.get()
+        process(attempt.pk)
+        def reject_cancel(*args):
+            from quotation.services.feishu_approval import ApprovalRemoteError
+            self.feishu.instances[str(attempt.pk)]["status"] = "REJECTED"
+            raise ApprovalRemoteError(1390001)
+        with patch("quotation.services.feishu_approval.ApprovalAPI.cancel", side_effect=reject_cancel):
+            result = self.act(quote, "withdraw")
+        self.assertEqual(result.status_code, 202, result.data)
+        self.assertEqual(result.data["status"], "rejected")
+        self.assertFalse(result.data["can_withdraw"])
+
     def test_queued_withdrawal_prevents_a_late_worker_from_sending(self):
         self.enable()
         quote = self.submit()

@@ -24,6 +24,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   approvalChanged: []
+  toast: [message: string, type: 'success' | 'info' | 'error']
   archiveChecked: [id: string, result: QuotationArchiveCheck]
   archiveSettled: [id: string]
   editQuote: [id: string]
@@ -211,6 +212,7 @@ onBeforeUnmount(() => {
                     :quote="quote"
                     panel
                     @state="updateApproval"
+                    @toast="(message, type) => emit('toast', message, type)"
                   />
                 </aside>
                 <header

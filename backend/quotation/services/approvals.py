@@ -545,7 +545,7 @@ def _try_resend(attempt, api):
     return True
 
 
-def _reconcile(attempt, *, resend=False):
+def _reconcile(attempt, *, resend=False, withdrawal=False):
     api = None
     try:
         mapping = attempt.mapping
@@ -588,28 +588,35 @@ def _reconcile(attempt, *, resend=False):
             ),
         )
         return
+    _apply_remote_instance(attempt, data, api, mapping, withdrawal=withdrawal)
+
+
+def _instance_matches(attempt, data, mapping):
     instance = data.get("instance_code")
-    if not (
+    return (
         isinstance(instance, str)
         and 0 < len(instance) <= 64
         and (not attempt.instance_code or instance == attempt.instance_code)
         and data.get("approval_code") == mapping.approval_code
         and str(data.get("uuid") or "").lower() == str(attempt.pk)
         and data.get("open_id") == attempt.payload.get("open_id")
-    ):
+    )
+
+
+def _apply_remote_instance(attempt, data, api, mapping, *, withdrawal=False):
+    if not _instance_matches(attempt, data, mapping):
         _update(attempt, State.REVIEW, issue={"code": "instance_mismatch"})
         return
     state = REMOTE_STATES.get(data.get("status"), State.REVIEW)
+    issue = {"code": "unknown_remote_status"} if state == State.REVIEW else None
+    if withdrawal and state == State.PENDING:
+        issue = {"code": "withdraw_unconfirmed"}
     _update(
         attempt,
         state,
-        instance=instance,
+        instance=data["instance_code"],
         progress=_remote_progress(data, api, mapping),
-        issue=(
-            {"code": "unknown_remote_status"}
-            if state == State.REVIEW
-            else None
-        ),
+        issue=issue,
     )
 
 
@@ -661,19 +668,29 @@ def withdraw(quote_id, version_no, actor):
         ):
             raise FormError("tenant_mismatch")
         api = ApprovalAPI(mapping.connection)
+        data = api.instance(attempt.instance_code)
+        # A decision may have arrived since the list was displayed. Never
+        # send a cancel request for a terminal or mismatched instance.
+        if not _instance_matches(attempt, data, mapping) or data.get("status") != "PENDING":
+            _apply_remote_instance(attempt, data, api, mapping, withdrawal=True)
+            return
+    except (ApprovalRemoteError, FormError) as exc:
+        _update(attempt, attempt.status, issue={"code": "withdraw_unconfirmed"})
+        queue_check(attempt.pk, force=True)
+        raise FormError("withdraw_unconfirmed") from exc
+    try:
         api.cancel(
             mapping.approval_code,
             attempt.instance_code,
             attempt.payload["open_id"],
         )
-    except (ApprovalRemoteError, FormError) as exc:
-        _update(
-            attempt, attempt.status, issue={"code": "withdraw_unconfirmed"}
-        )
-        queue_check(attempt.pk, force=True)
-        raise FormError("withdraw_unconfirmed") from exc
+    except ApprovalRemoteError:
+        # A rejection or approval can race the cancel request. Reconcile
+        # immediately rather than reporting a generic failure from its HTTP code.
+        _reconcile(attempt, withdrawal=True)
+        return
     _audit(attempt, "approval_withdraw_requested", actor)
-    _reconcile(attempt)
+    _reconcile(attempt, withdrawal=True)
 
 
 def archive_released(attempt_id):

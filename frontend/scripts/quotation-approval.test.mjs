@@ -6,7 +6,8 @@ import {
   approvalTimelineTasks,
   configuredBinding,
   canUseFormalQuote,
-  isApprovalInFlight
+  isApprovalInFlight,
+  withdrawalFeedback
 } from '../src/modules/quotation/utils/approval.ts'
 
 test('a formal number never releases a pending quotation revision', () => {
@@ -118,4 +119,21 @@ test('quotation approval does not expose invoice conversion', async () => {
   ])
   assert.doesNotMatch(details, /convertQuoteToInvoice|approval\.convert/)
   assert.doesNotMatch(api, /invoices\/from-quotation/)
+})
+
+
+test('withdraw feedback distinguishes confirmed terminal states from uncertainty', async () => {
+  assert.deepEqual(withdrawalFeedback('canceled'), { key: 'withdrawn', type: 'success' })
+  for (const status of ['approved', 'rejected', 'deleted']) {
+    assert.deepEqual(withdrawalFeedback(status), { key: status, type: 'info' })
+  }
+  for (const status of ['pending', 'review', undefined]) {
+    assert.deepEqual(withdrawalFeedback(status), { key: 'unconfirmed', type: 'info' })
+  }
+  for (const lang of ['en', 'zh-CN']) {
+    const data = JSON.parse(await readFile(new URL(`../src/modules/quotation/locales/${lang}.json`, import.meta.url), 'utf8'))
+    for (const key of ['withdrawn', 'approved', 'rejected', 'deleted', 'unconfirmed']) {
+      assert.ok(data.quotation.approval.withdrawFeedback[key].length)
+    }
+  }
 })

@@ -1146,7 +1146,8 @@ function reloadPage() {
     <div
       v-if="toastMessage"
       id="toast-notification"
-      :class="`fixed right-4 top-14 z-50 flex items-center gap-2 rounded-dm border px-4 py-3 text-sm shadow-dm transition-all ${
+      :role="toastType === 'error' ? 'alert' : 'status'"
+      :class="`fixed right-4 top-14 z-[110] flex max-w-[min(24rem,calc(100vw-2rem))] items-center gap-2 rounded-dm border px-4 py-3 text-sm shadow-dm transition-all ${
         toastType === 'success'
           ? 'border-[#b7eb8f] bg-dm-success-bg text-[#389e0d]'
           : toastType === 'info'
@@ -1298,6 +1299,7 @@ function reloadPage() {
           :quote="activeQuote"
           :view-revision="Number(route.query.revision) || undefined"
           @approval-changed="loadActiveQuote(activeQuote.id)"
+          @toast="triggerToast"
           :current-user="auth.currentUser"
           @back="handleBackToList"
           @update-quote-status="handleUpdateQuote"
@@ -1346,6 +1348,7 @@ function reloadPage() {
         :current-user="auth.currentUser"
         @close="handleCloseDetailDrawer"
         @approval-changed="refreshQuotations(quotationListQuery)"
+        @toast="triggerToast"
         @archive-checked="handleCheckedArchive"
         @archive-settled="handleFeishuUploadDone"
         @edit-quote="handleEditQuote"

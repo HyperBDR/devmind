@@ -13,11 +13,11 @@ import {
   getQuoteApproval,
   type QuoteApprovalDetail
 } from '../api/approval'
-import { isApprovalInFlight } from '../utils/approval'
+import { isApprovalInFlight, withdrawalFeedback } from '../utils/approval'
 import type { Quotation } from '../types'
 
 const props = defineProps<{ quote: Quotation; panel?: boolean }>()
-const emit = defineEmits<{ state: [status: string] }>()
+const emit = defineEmits<{ state: [status: string]; toast: [message: string, type: 'success' | 'info' | 'error'] }>()
 const user = useUserStore()
 const { t } = useQuotationI18n()
 const detail = ref<QuoteApprovalDetail>()
@@ -81,9 +81,27 @@ async function act(action: string) {
       detail.value.version,
       action
     )
-    if (generation === request) accept(data)
+    if (generation === request) {
+      accept(data)
+      if (action === 'withdraw') {
+        const notice = withdrawalFeedback(data.status)
+        emit('toast', t(`quotation.approval.withdrawFeedback.${notice.key}`), notice.type)
+      }
+    }
   } catch (error) {
-    if (generation === request) errorCode.value = approvalError(error).code
+    if (generation !== request) return
+    const code = approvalError(error).code
+    if (action !== 'withdraw') { errorCode.value = code; return }
+    const latest = await getQuoteApproval(props.quote.id).catch(() => undefined)
+    if (generation !== request) return
+    const current = latest?.version === detail.value?.version ? latest : undefined
+    if (current) accept(current)
+    const notice = withdrawalFeedback(current?.status)
+    if (notice.key !== 'unconfirmed' || ['withdraw_unconfirmed', 'request_failed'].includes(code)) {
+      emit('toast', t(`quotation.approval.withdrawFeedback.${notice.key}`), notice.type)
+    } else {
+      emit('toast', t(`quotation.approval.issues.${code}`), 'error')
+    }
   } finally {
     busy.value = false
   }

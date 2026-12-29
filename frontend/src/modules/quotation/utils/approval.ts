@@ -38,3 +38,11 @@ export function approvalTimelineTasks(
   }
   return rows
 }
+
+export function withdrawalFeedback(status?: string) {
+  if (status === 'canceled') return { key: 'withdrawn', type: 'success' } as const
+  if (status === 'approved' || status === 'rejected' || status === 'deleted') {
+    return { key: status, type: 'info' } as const
+  }
+  return { key: 'unconfirmed', type: 'info' } as const
+}

@@ -62,3 +62,43 @@ for (const language of ['en', 'zh-CN']) {
     expect(progressRequests).toBe(1)
   })
 }
+
+
+for (const [language, outcome, message, badge] of [
+  ['en', 'approved', 'This quote has already been approved and cannot be withdrawn.', 'Approved'],
+  ['zh-CN', 'rejected', '该报价已被拒绝，无需撤回。', '已拒绝'],
+  ['en', 'pending', 'Withdrawal not confirmed. Refresh before trying again.', 'Pending approval'],
+  ['zh-CN', 'canceled', '审批已撤回。', '已撤回']
+]) {
+  test(`withdrawal ${outcome} shows toast and refreshes row ${language}`, async ({ page }) => {
+    const en = language === 'en'
+    const quote = {id:'withdraw-feedback',quote_no:'QA-WITHDRAW-FEEDBACK',project_name:'QA Project',source_type:'manual',version_current:1,status:'generated',approval_status:'pending',can_withdraw:true,currency:'USD',grand_total:'100.00',client_company:'QA',items:[],versions:[]}
+    await page.setViewportSize({width:1440,height:900})
+    await page.addInitScript(lang => { localStorage.setItem('access_token','qa-test-token');localStorage.setItem('userLanguage',lang) },language)
+    await page.route('**/api/**', async route => {
+      const path = new URL(route.request().url()).pathname.replace(/\/$/,'')
+      if (path === '/api/v1/auth/user') return route.fulfill({json:{id:1,username:'qa-admin',is_staff:true,access_profile:{quotation_role:'quotation_admin',visible_features:['quotation_management'],available_platforms:[{key:'quotation_management',default_path:'/quotation/list'}]}}})
+      if (path.endsWith('/quotations/' + quote.id + '/approval')) {
+        if (route.request().method() === 'POST') {
+          quote.approval_status = outcome
+          quote.can_withdraw = outcome === 'pending'
+        }
+        return route.fulfill({json:{status:quote.approval_status,version:1,round:1,submitter:'QA',can_withdraw:quote.can_withdraw,authorization:{reasons:[],authorization:{plans:[]}},progress:{tasks:[]}}})
+      }
+      if (path.endsWith('/quotations')) return route.fulfill({json:{items:[quote],total:1,page:1,page_size:10,total_pages:1}})
+      if (path.endsWith('/catalog')) return route.fulfill({json:{initialized:true,products:[],services:[],discounts:[],product_lines:[],payment_terms:[]}})
+      return route.fulfill({json:[]})
+    })
+    await page.goto('/quotation/list')
+    const row=page.locator('[data-quotation-row]').first()
+    const initialHeight = await row.evaluate(el => el.getBoundingClientRect().height)
+    const button = row.getByRole('button',{name:en?'Withdraw':'撤回',exact:true})
+    await button.click()
+    await page.getByRole('alertdialog').getByRole('button',{name:en?'Withdraw':'撤回',exact:true}).click()
+    await expect(page.locator('#toast-notification')).toHaveText(message)
+    await expect(row.locator('[data-approval-trigger]')).toHaveText(badge)
+    await expect(button).toHaveCount(outcome === 'pending' ? 1 : 0)
+    await expect(row.getByText(message,{exact:true})).toHaveCount(0)
+    expect(await row.evaluate(el => el.getBoundingClientRect().height)).toBe(initialHeight)
+  })
+}
