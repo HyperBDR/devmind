@@ -49,6 +49,7 @@ const props = defineProps<{
   currentUser?: PreviewUser
   embedded?: boolean
   viewRevision?: number
+  autoOpenApprovalNote?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -58,10 +59,18 @@ const emit = defineEmits<{
   updateQuoteStatus: [id: string, updatedFields: Partial<Quotation>, notes?: string]
   editQuote: [id: string]
   approvalChanged: []
+  autoNoteConsumed: []
   toast: [message: string, type: 'success' | 'info' | 'error']
 }>()
 
 const operationBusy = ref(false)
+const generatedApprovalNote = ref<number | null>(null)
+watch(() => props.quote.id, () => { generatedApprovalNote.value = null })
+
+function consumeApprovalNote() {
+  generatedApprovalNote.value = null
+  emit('autoNoteConsumed')
+}
 const approvalStatus = ref(props.quote.approvalStatus)
 watch(() => [props.quote.id, props.quote.approvalStatus] as const, ([, status]) => {
   approvalStatus.value = status
@@ -330,7 +339,11 @@ watch(() => [props.quote.id, props.viewRevision], () => {
 async function submitDraft() {
   operationBusy.value = true
   try {
-    await generateQuotation(props.quote.id)
+    const saved = await generateQuotation(props.quote.id)
+    if (saved.id !== props.quote.id) return
+    if (saved.approvalStatus === 'unsubmitted' && saved.versionCurrent) {
+      generatedApprovalNote.value = saved.versionCurrent
+    }
     emit('approvalChanged')
   } catch {
     window.alert(t('quotation.approval.issues.request_failed'))
@@ -555,7 +568,16 @@ function setStatus(status: QuoteStatus) {
       </section>
     </div>
 
-    <QuotationApproval v-if="!embedded" :quote="quote" @state="updateApprovalState" @toast="(message, type) => emit('toast', message, type)" />
+    <QuotationApproval
+      v-if="!embedded"
+      :quote="quote"
+      :auto-open-note="
+        autoOpenApprovalNote || generatedApprovalNote === quote.versionCurrent
+      "
+      @auto-note-consumed="consumeApprovalNote"
+      @state="updateApprovalState"
+      @toast="(message, type) => emit('toast', message, type)"
+    />
     <div class="block">
       <div
         data-embedded-quotation-preview

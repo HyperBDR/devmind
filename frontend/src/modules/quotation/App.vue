@@ -382,6 +382,12 @@ const selectedQuotationId = ref<string | null>(
     ? route.params.id
     : null,
 )
+const pendingApprovalNote = ref<{ id: string; revision: number } | null>(null)
+watch([currentTab, selectedQuotationId], ([tab, id]) => {
+  if (tab !== 'details' || id !== pendingApprovalNote.value?.id) {
+    pendingApprovalNote.value = null
+  }
+})
 const editingQuoteId = ref<string | null>(
   initialTab === 'create' && typeof route.query.edit === 'string'
     ? route.query.edit
@@ -822,6 +828,14 @@ async function handleSaveQuotation(newQuote: Quotation) {
         await router.push(`/quotation/details/${saved.id}`)
       } else {
         currentTab.value = 'details'
+      }
+      if (
+        saved.approvalStatus === 'unsubmitted' &&
+        saved.versionCurrent &&
+        currentTab.value === 'details' &&
+        selectedQuotationId.value === saved.id
+      ) {
+        pendingApprovalNote.value = { id: saved.id, revision: saved.versionCurrent }
       }
     } else {
       triggerToast(t('quotation.app.draftSaved', { quoteNo: saved.quoteNo }), 'info')
@@ -1298,6 +1312,11 @@ function reloadPage() {
           @archive-settled="handleFeishuUploadDone"
           :quote="activeQuote"
           :view-revision="Number(route.query.revision) || undefined"
+          :auto-open-approval-note="
+            pendingApprovalNote?.id === activeQuote.id &&
+            pendingApprovalNote?.revision === activeQuote.versionCurrent
+          "
+          @auto-note-consumed="pendingApprovalNote = null"
           @approval-changed="loadActiveQuote(activeQuote.id)"
           @toast="triggerToast"
           :current-user="auth.currentUser"

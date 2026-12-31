@@ -16,8 +16,16 @@ import {
 import { isApprovalInFlight, withdrawalFeedback } from '../utils/approval'
 import type { Quotation } from '../types'
 
-const props = defineProps<{ quote: Quotation; panel?: boolean }>()
-const emit = defineEmits<{ state: [status: string]; toast: [message: string, type: 'success' | 'info' | 'error'] }>()
+const props = defineProps<{
+  quote: Quotation
+  panel?: boolean
+  autoOpenNote?: boolean
+}>()
+const emit = defineEmits<{
+  state: [status: string]
+  autoNoteConsumed: []
+  toast: [message: string, type: 'success' | 'info' | 'error']
+}>()
 const user = useUserStore()
 const { t } = useQuotationI18n()
 const detail = ref<QuoteApprovalDetail>()
@@ -111,7 +119,21 @@ watch(
   () => {
     detail.value = undefined
     errorCode.value = ''
+    noteOpened.value = false
+    noteFailed.value = false
     void load()
+  },
+  { immediate: true }
+)
+watch(
+  () => [props.autoOpenNote, detail.value] as const,
+  ([autoOpen, current]) => {
+    if (!autoOpen || !current || current.version !== props.quote.versionCurrent) return
+    if (current.status === 'unsubmitted' && current.can_submit) {
+      noteFailed.value = false
+      noteOpened.value = true
+    }
+    emit('autoNoteConsumed')
   },
   { immediate: true }
 )
