@@ -37,6 +37,7 @@ class QuotationAccessRequestTests(TestCase):
             role=QuotationMembershipRole.USER,
         )
         self.quotation = Quotation.objects.create(
+            status="generated", legacy_release=True,
             quote_no="Q-ACCESS-REQUEST",
             project_name="Access request",
             currency="USD",

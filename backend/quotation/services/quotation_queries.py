@@ -31,6 +31,7 @@ from quotation.models import (
     QuoteStatus,
     ReplicaSyncStatus,
 )
+from quotation.services.approval_gate import RELEASED, released_assets
 from quotation.services.archive_verification import (
     archive_check_key,
     quote_archive_receipt_id,
@@ -174,7 +175,9 @@ def quotation_archive_jobs(versions):
             quotation_version__quotation_id=quotation_id,
             quotation_version__version_no=version_no,
         )
-    jobs = ExportJob.objects.filter(automatic_archive=True)
+    jobs = ExportJob.objects.filter(
+        automatic_archive=True, quotation_version__approval_status__in=RELEASED,
+    )
     if not selected:
         return jobs.none()
     return jobs.filter(selected).annotate(
@@ -302,10 +305,10 @@ def attach_quotation_document_summaries(
         ),
     )
     documents = (
-        DocumentAsset.objects.filter(
+        released_assets(DocumentAsset.objects.filter(
             quotation_id__in=quotation_ids,
             doc_type__in=("excel", "pdf"),
-        )
+        ))
         .annotate(
             has_active_replica=Exists(active_replica),
             has_confirmed_parse=Exists(linked_parse),
@@ -344,8 +347,7 @@ def attach_quotation_document_summaries(
                 "file_name": document.file_name,
             }
         if (
-            document.doc_type == DocumentType.PDF
-            and quotation.source_type == QuotationSourceType.MANUAL
+            quotation.source_type == QuotationSourceType.MANUAL
             and document.document_version_no != quotation.version_current
             and (
                 document.document_version_no is not None

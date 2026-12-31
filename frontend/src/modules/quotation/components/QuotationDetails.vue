@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { useUserStore } from '@/store/user'
+import { canUseFormalQuote, isApprovalInFlight } from '../utils/approval'
+import QuotationApproval from './QuotationApproval.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowLeft,
@@ -17,7 +19,7 @@ import {
 } from 'lucide-vue-next'
 import type { Quotation, QuoteStatus, QuoteVersion } from '../types'
 import { listAuditEvents, type AuditEvent } from '../api/audit'
-import { getQuotationVersion, type QuotationArchiveCheck } from '../api/quotations'
+import { generateQuotation, getQuotationVersion, type QuotationArchiveCheck } from '../api/quotations'
 import {
   exportQuotationFile,
   quotationPdfExportError,
@@ -46,6 +48,7 @@ const props = defineProps<{
   quote: Quotation
   currentUser?: PreviewUser
   embedded?: boolean
+  viewRevision?: number
 }>()
 
 const emit = defineEmits<{
@@ -54,7 +57,24 @@ const emit = defineEmits<{
   archiveSettled: [id: string]
   updateQuoteStatus: [id: string, updatedFields: Partial<Quotation>, notes?: string]
   editQuote: [id: string]
+  approvalChanged: []
+  toast: [message: string, type: 'success' | 'info' | 'error']
 }>()
+
+const operationBusy = ref(false)
+const approvalStatus = ref(props.quote.approvalStatus)
+watch(() => [props.quote.id, props.quote.approvalStatus] as const, ([, status]) => {
+  approvalStatus.value = status
+})
+const canRelease = computed(() => canUseFormalQuote({ ...props.quote, approvalStatus: approvalStatus.value }))
+const inApproval = computed(() => isApprovalInFlight(approvalStatus.value))
+const isHistoricalLink = computed(() => !!props.viewRevision && props.viewRevision !== props.quote.versionCurrent)
+
+function updateApprovalState(status: string) {
+  if (status === approvalStatus.value) return
+  approvalStatus.value = status
+  emit('approvalChanged')
+}
 
 const selectedVersionForModal = ref<QuoteVersion | null>(null)
 const activityEvents = ref<AuditEvent[]>([])
@@ -151,6 +171,7 @@ const snapshotQuote = computed((): Quotation | null => {
   if (!ver) return null
   return {
     ...props.quote,
+    quoteNo: ver.quoteNo || props.quote.quoteNo,
     projectName: ver.projectName,
     clientCompany: ver.clientCompany,
     contactPerson: ver.contactPerson,
@@ -177,6 +198,7 @@ const snapshotQuote = computed((): Quotation | null => {
       ver.issuerContactTitle || props.quote.issuerContactTitle,
     issuerSignature: ver.issuerSignature ?? '',
     status: ver.status,
+    approvalStatus: ver.approvalStatus,
     items: ver.items,
     softwareSubtotal: ver.softwareSubtotal,
     othersSubtotal: ver.othersSubtotal,
@@ -299,30 +321,26 @@ function formatNow() {
   return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')} ${String(today.getHours()).padStart(2, '0')}:${String(today.getMinutes()).padStart(2, '0')}:${String(today.getSeconds()).padStart(2, '0')}`
 }
 
-async function handleGenerateExcel() {
-  exportingFormat.value = 'xlsx'
+watch(() => [props.quote.id, props.viewRevision], () => {
+  if (!isHistoricalLink.value) return
+  const version = props.quote.versions?.find(v => v.versionNumber === props.viewRevision)
+  if (version) void openVersion(version)
+}, { immediate: true })
+
+async function submitDraft() {
+  operationBusy.value = true
   try {
-    await exportQuotationFile(props.quote.id, 'xlsx', {
-      onProgress: (job) => trackExportProgress(job.status),
-    })
-    emit('updateQuoteStatus', props.quote.id, {
-      status: 'Generated',
-      excelGeneratedAt: formatNow(),
-      excelFileName: buildQuotationExportFileName(props.quote, 'xlsx'),
-    })
-  } catch (error) {
-    alert(error instanceof Error ? error.message : t('quotation.pages.details.exportFailed'))
+    await generateQuotation(props.quote.id)
+    emit('approvalChanged')
+  } catch {
+    window.alert(t('quotation.approval.issues.request_failed'))
   } finally {
-    exportingFormat.value = null
-    activeExportStatus.value = null
+    operationBusy.value = false
   }
 }
 
 async function handleDownloadExcel() {
-  if (props.quote.status === 'Cancelled') {
-    alert(t('quotation.pages.details.alertCancelledDownload'))
-    return
-  }
+  if (!canRelease.value) return
   exportingFormat.value = 'xlsx'
   try {
     await exportQuotationFile(props.quote.id, 'xlsx', {
@@ -352,14 +370,14 @@ async function handleDownloadExcel() {
 }
 
 function openPdfAttachmentPicker() {
-  if (props.quote.status === 'Cancelled' || exportingFormat.value) return
+  if (!canRelease.value || exportingFormat.value) return
   attachmentQuoteId.value = props.quote.id
 }
 
 async function handleExportPdf(ids: string[]) {
   const quoteId = attachmentQuoteId.value
   attachmentQuoteId.value = null
-  if (quoteId !== props.quote.id || props.quote.status === 'Cancelled' || exportingFormat.value) return
+  if (quoteId !== props.quote.id || !canRelease.value || exportingFormat.value) return
   exportingFormat.value = 'pdf'
   try {
     await exportQuotationFile(props.quote.id, 'pdf', {
@@ -434,7 +452,7 @@ function setStatus(status: QuoteStatus) {
         <button
           v-if="
             quote.status !== 'Cancelled' &&
-            quote.sourceType !== 'document_import'
+            quote.sourceType !== 'document_import' && !inApproval && !isHistoricalLink
           "
           type="button"
           class="flex cursor-pointer items-center gap-1.5 rounded-lg border border-dm-border bg-white px-3.5 py-2 text-sm font-semibold text-dm-text shadow-xs transition duration-150 hover:bg-[#fafafa]"
@@ -447,20 +465,20 @@ function setStatus(status: QuoteStatus) {
         <button
           v-if="quote.status === 'Draft'"
           type="button"
-          :disabled="exportingFormat !== null"
+          :disabled="operationBusy"
           class="dm-btn-primary cursor-pointer px-3.5 py-2 text-sm font-semibold"
-          @click="handleGenerateExcel"
+          @click="submitDraft"
         >
           <FileSpreadsheet class="h-4 w-4" />
-          {{ t('quotation.pages.details.generateExcel') }}
+          {{ t('quotation.approval.submit') }}
         </button>
 
         <button
           type="button"
-          :disabled="quote.status === 'Cancelled' || exportingFormat !== null"
+          :disabled="!canRelease || isHistoricalLink || exportingFormat !== null"
           class="flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-semibold shadow-xs transition duration-150"
           :class="
-            quote.status === 'Cancelled'
+            !canRelease || isHistoricalLink
               ? 'cursor-not-allowed border border-dm-border bg-slate-100 text-dm-text-tertiary'
               : 'cursor-pointer bg-emerald-500 text-white hover:bg-emerald-600 active:bg-emerald-700'
           "
@@ -472,10 +490,10 @@ function setStatus(status: QuoteStatus) {
 
         <button
           type="button"
-          :disabled="quote.status === 'Cancelled' || exportingFormat !== null"
+          :disabled="!canRelease || isHistoricalLink || exportingFormat !== null"
           class="flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-semibold shadow-xs transition duration-150"
           :class="
-            quote.status === 'Cancelled'
+            !canRelease || isHistoricalLink
               ? 'cursor-not-allowed border border-dm-border bg-slate-100 text-dm-text-tertiary'
               : 'cursor-pointer bg-violet-500 text-white hover:bg-violet-600 active:bg-violet-700'
           "
@@ -537,6 +555,7 @@ function setStatus(status: QuoteStatus) {
       </section>
     </div>
 
+    <QuotationApproval v-if="!embedded" :quote="quote" @state="updateApprovalState" @toast="(message, type) => emit('toast', message, type)" />
     <div class="block">
       <div
         data-embedded-quotation-preview
@@ -548,9 +567,12 @@ function setStatus(status: QuoteStatus) {
           <h2 class="text-sm font-semibold text-dm-text">
             {{ t('quotation.pages.details.documentTitle') }}
           </h2>
+          <span v-if="embedded && inApproval" class="text-xs text-slate-500">
+            {{ t('quotation.approval.previewHint') }}
+          </span>
           <QuotationArchiveStatus
             v-if="quote.sourceType !== 'document_import'
-              && quote.status !== 'Draft' && quote.versionCurrent"
+              && canRelease && quote.versionCurrent"
             :key="`${quote.id}:${quote.versionCurrent}`"
             :quote-id="quote.id"
             :version-no="quote.versionCurrent"
@@ -563,15 +585,20 @@ function setStatus(status: QuoteStatus) {
             @settled="(id) => emit('archiveSettled', id)"
           />
         </div>
-        <div class="overflow-auto rounded-xl border border-dm-border bg-slate-200 p-3">
+        <p v-if="!canRelease && !(embedded && inApproval)" class="mb-2 rounded bg-amber-50 p-2 font-semibold text-amber-900">
+          {{ t('quotation.approval.internalOnly') }}
+        </p>
+        <p v-if="isHistoricalLink && !displayVersion" class="mb-2 text-sm text-dm-text-secondary">
+          {{ t('quotation.approval.historicalPreview', { revision: viewRevision }) }}
+        </p>
+        <div v-if="!isHistoricalLink" class="overflow-auto rounded-xl border border-dm-border bg-slate-200 p-3">
           <QuotationPreview
             :quote="quote"
             :current-user="currentUser"
             adaptive-spacing
-            :official-version="quote.status === 'Draft' || quote.status === 'Cancelled'
-              ? undefined
-              : quote.versionCurrent"
-            :wait-for-official-pdf="embedded"
+            :official-version="canRelease ? quote.versionCurrent : undefined"
+            :wait-for-official-pdf="canRelease && embedded"
+            :internal-only="!canRelease"
           />
         </div>
       </div>
@@ -864,8 +891,7 @@ function setStatus(status: QuoteStatus) {
             </div>
             <QuotationArchiveStatus
               v-if="quote.sourceType !== 'document_import'
-                && displayVersion.status !== 'Draft'
-                && displayVersion.status !== 'Cancelled'"
+                && canUseFormalQuote(displayVersion)"
               :key="displayVersion.id"
               :quote-id="quote.id"
               :version-no="displayVersion.versionNumber"
@@ -1032,6 +1058,7 @@ function setStatus(status: QuoteStatus) {
         <div class="overflow-x-auto rounded-xl border border-dm-border bg-slate-100 p-3">
           <QuotationPreview
             :quote="snapshotQuote"
+            :internal-only="!canUseFormalQuote(displayVersion)"
             :current-user="currentUser"
             scale="compact"
             :changed-line-ids="[...(activeVersionDiff?.changedLineIds || [])]"

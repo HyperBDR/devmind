@@ -29,6 +29,10 @@ import {
   quotationPdfExportError,
   type QuotationExportStatus,
 } from '../api/exports'
+import { actOnQuoteApproval, approvalError, getQuoteApproval } from '../api/approval'
+import ApprovalCell from './ApprovalCell.vue'
+import ApprovalNoteDialog from './ApprovalNoteDialog.vue'
+import { canUseFormalQuote, isApprovalInFlight, withdrawalFeedback } from '../utils/approval'
 import { downloadImportedDocument } from '../api/documents'
 import DocumentDeleteDialog from './DocumentDeleteDialog.vue'
 import PublicAttachmentPicker from './PublicAttachmentPicker.vue'
@@ -82,6 +86,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   viewQuote: [id: string]
   openDetailDrawer: [id: string]
+  approvalChanged: []
   deleteQuote: [id: string, deletesFeishuFiles: boolean]
   updateQuoteStatus: [id: string, updatedFields: Partial<Quotation>, notes?: string]
   feishuUploadDone: [id: string]
@@ -133,21 +138,21 @@ const pageSizeOptions = [10, 20, 50].map((value) => ({
 
 const columnConfig = {
   quoteNo: {
-    defaultWidth: 280,
+    defaultWidth: 204,
     minWidth: 130,
     maxWidth: 360,
     labelKey: 'quotation.pages.list.tableQuoteNo',
     align: 'left',
   },
   project: {
-    defaultWidth: 310,
+    defaultWidth: 214,
     minWidth: 180,
     maxWidth: 960,
     labelKey: 'quotation.pages.list.tableProjectName',
     align: 'left',
   },
   customer: {
-    defaultWidth: 300,
+    defaultWidth: 240,
     minWidth: 160,
     maxWidth: 600,
     labelKey: 'quotation.pages.list.tableCustomer',
@@ -173,6 +178,13 @@ const columnConfig = {
     maxWidth: 320,
     labelKey: 'quotation.pages.list.tableTotal',
     align: 'right',
+  },
+  approval: {
+    defaultWidth: 188,
+    minWidth: 156,
+    maxWidth: 520,
+    labelKey: 'quotation.pages.list.tableApproval',
+    align: 'left',
   },
   currency: {
     defaultWidth: 92,
@@ -202,9 +214,11 @@ type ResizableColumnKey = keyof typeof columnConfig
 const listTable = ref<HTMLTableElement | null>(null)
 const { amountWidth, actionsWidth, availableWidth } = useDocumentListLayout(listTable)
 const COLUMN_RESIZE_STEP = 16
+const ARCHIVE_WIDTH = 144
 
 const columnWidths = ref<Record<ResizableColumnKey, number>>({
   quoteNo: columnConfig.quoteNo.defaultWidth,
+  approval: columnConfig.approval.defaultWidth,
   project: columnConfig.project.defaultWidth,
   customer: columnConfig.customer.defaultWidth,
   contact: columnConfig.contact.defaultWidth,
@@ -228,6 +242,7 @@ const defaultColumnKeys: ResizableColumnKey[] = [
   'project',
   'customer',
   'total',
+  'approval',
 ]
 const visibleColumnKeys = ref<ResizableColumnKey[]>(
   loadVisibleColumns(
@@ -251,7 +266,7 @@ const visibleTableWidth = computed(
   () =>
     visibleColumns.value.reduce(
       (total, column) => total + columnWidth(column.key),
-      actionsWidth.value,
+      actionsWidth.value + ARCHIVE_WIDTH,
     ),
 )
 const hasCustomColumnWidth = computed(() =>
@@ -276,10 +291,10 @@ const stickyActions = computed(() =>
   tableUsesHorizontalScroll.value && availableWidth.value >= actionsWidth.value + amountWidth.value + 48,
 )
 
-function tableColumnWidth(key: ResizableColumnKey | 'actions'): string {
+function tableColumnWidth(key: ResizableColumnKey | 'actions' | 'archive'): string {
   const width = key === 'actions'
     ? actionsWidth.value
-    : columnWidth(key)
+    : key === 'archive' ? ARCHIVE_WIDTH : columnWidth(key)
   return tableUsesHorizontalScroll.value
     ? `${width}px`
     : `${(width / visibleTableWidth.value) * 100}%`
@@ -419,6 +434,9 @@ function handlePageVisible() {
   if (document.visibilityState !== 'visible') return
   scheduleFeishuLinkReconcile()
   void verifyPendingFeishuOpen()
+  if (props.quotations.some(q => isApprovalInFlight(q.approvalStatus))) {
+    emit('approvalChanged')
+  }
 }
 
 const ACTION_MENU_WIDTH = 240
@@ -455,7 +473,7 @@ function toggleActionMenu(quote: Quotation, event: MouseEvent) {
 }
 
 function canDownloadQuote(quote: Quotation): boolean {
-  if (quote.status === 'Cancelled') return false
+  if (!canUseFormalQuote(quote)) return false
   if (quote.sourceType !== 'document_import') return true
   return Boolean(quote.sourceDocument)
 }
@@ -551,7 +569,59 @@ function isNestedRowAction(target: EventTarget | null): boolean {
   )
 }
 
+const noteTarget = ref<Quotation | null>(null)
+const noteBusy = ref(false)
+const noteFailed = ref(false)
+function openSubmissionNote(quote: Quotation) {
+  noteFailed.value = false
+  noteTarget.value = quote
+}
+async function saveSubmissionNote(note: string, submit: boolean) {
+  const quote = noteTarget.value
+  if (!quote?.versionCurrent || noteBusy.value) return
+  noteBusy.value = true
+  noteFailed.value = false
+  try {
+    await actOnQuoteApproval(quote.id, quote.versionCurrent, submit ? 'submit' : 'save_note', note)
+    noteTarget.value = null
+    emit('approvalChanged')
+  } catch {
+    noteFailed.value = true
+  } finally {
+    noteBusy.value = false
+  }
+}
+
+const withdrawal = ref<Quotation | null>(null)
+const withdrawing = ref(false)
+async function withdrawQuote(quote: Quotation) {
+  if (!quote.canWithdraw || !quote.versionCurrent || withdrawing.value) return
+  withdrawing.value = true
+  try {
+    const result = await actOnQuoteApproval(
+      quote.id, quote.versionCurrent, 'withdraw'
+    )
+    const notice = withdrawalFeedback(result.status)
+    emit('toast', t(`quotation.approval.withdrawFeedback.${notice.key}`), notice.type)
+  } catch (error) {
+    const code = approvalError(error).code
+    const latest = await getQuoteApproval(quote.id).catch(() => undefined)
+    const current = latest?.version === quote.versionCurrent ? latest.status : undefined
+    const notice = withdrawalFeedback(current)
+    if (notice.key !== 'unconfirmed' || ['withdraw_unconfirmed', 'request_failed'].includes(code)) {
+      emit('toast', t(`quotation.approval.withdrawFeedback.${notice.key}`), notice.type)
+    } else {
+      emit('toast', t(`quotation.approval.issues.${code}`), 'error')
+    }
+  } finally {
+    emit('approvalChanged')
+    withdrawing.value = false
+    withdrawal.value = null
+  }
+}
+
 function openQuoteDetails(quote: Quotation) {
+  if (isApprovalInFlight(quote.approvalStatus)) return
   emit('openDetailDrawer', quote.id)
 }
 
@@ -1138,6 +1208,7 @@ function displayQuoteDate(quote: Quotation): string {
               :data-column-key="column.key"
               :style="{ width: tableColumnWidth(column.key) }"
             />
+            <col :style="{ width: tableColumnWidth('archive') }" />
             <col :style="{ width: tableColumnWidth('actions') }" />
           </colgroup>
           <thead>
@@ -1190,6 +1261,9 @@ function displayQuoteDate(quote: Quotation): string {
                   />
                 </span>
               </th>
+              <th class="px-3 py-1.5">
+                {{ t('quotation.pages.list.tableArchive') }}
+              </th>
               <th
                 class="dm-document-actions-cell bg-[#fafafa] px-3 py-1.5 text-right"
                 :class="stickyActions
@@ -1203,7 +1277,7 @@ function displayQuoteDate(quote: Quotation): string {
           <tbody class="divide-y divide-slate-100 text-sm">
             <tr v-if="loading">
               <td
-                :colspan="visibleColumns.length + 1"
+                :colspan="visibleColumns.length + 2"
                 class="py-12 text-center text-dm-text-tertiary"
               >
                 {{ t('quotation.pages.list.syncing') }}
@@ -1211,7 +1285,7 @@ function displayQuoteDate(quote: Quotation): string {
             </tr>
             <tr v-else-if="quotations.length === 0">
               <td
-                :colspan="visibleColumns.length + 1"
+                :colspan="visibleColumns.length + 2"
                 class="py-12 text-center text-dm-text-tertiary"
               >
                 {{ t('quotation.pages.list.emptyResults') }}
@@ -1223,14 +1297,15 @@ function displayQuoteDate(quote: Quotation): string {
               :key="quote.id"
               data-quotation-row
               :data-source-type="quote.sourceType"
-              tabindex="0"
+              :tabindex="isApprovalInFlight(quote.approvalStatus) ? -1 : 0"
               :aria-label="
+                isApprovalInFlight(quote.approvalStatus) ? quote.quoteNo :
                 t('quotation.pages.list.openRowDetails', {
                   quoteNo: quote.quoteNo,
                 })
               "
-              class="group transition duration-150 hover:bg-[#fafafa] focus:outline-hidden focus:ring-2 focus:ring-inset focus:ring-blue-300"
-              :class="{ 'cursor-pointer': true }"
+              class="group h-[58px] transition duration-150 hover:bg-blue-50 has-[[data-approval-trigger=true]]:bg-blue-50 focus:outline-hidden focus:ring-2 focus:ring-inset focus:ring-blue-300"
+              :class="{ 'cursor-pointer': !isApprovalInFlight(quote.approvalStatus) }"
               @click="handleRowClick(quote, $event)"
               @keydown.enter="handleRowKeydown(quote, $event)"
               @keydown.space="handleRowKeydown(quote, $event)"
@@ -1248,24 +1323,6 @@ function displayQuoteDate(quote: Quotation): string {
                     {{ t('quotation.pages.list.draftSuffix') }}
                   </span>
                 </p>
-                <p
-                  v-if="exportProgressByQuote[quote.id]"
-                  class="mt-1 text-xs font-medium text-indigo-600"
-                >
-                  {{ exportProgressLabel(quote.id) }}
-                </p>
-                <QuotationArchiveStatus
-                  v-if="quote.sourceType !== 'document_import'
-                    && quote.status !== 'Draft' && quote.versionCurrent"
-                  v-show="!exportProgressByQuote[quote.id]"
-                  :key="`${quote.id}:${quote.versionCurrent}`"
-                  :quote-id="quote.id"
-                  :version-no="quote.versionCurrent"
-                  :archive="quote.feishuArchive"
-                  :allow-recovery="quote.status !== 'Cancelled'"
-                  class="mt-1"
-                  @settled="(id) => emit('feishuUploadDone', id)"
-                />
               </td>
               <td v-if="visibleColumnKeys.includes('project')" class="px-3 py-1">
                 <div class="min-w-0">
@@ -1306,6 +1363,15 @@ function displayQuoteDate(quote: Quotation): string {
               >
                 <span class="dm-document-amount">{{ displayTotal(quote) }}</span>
               </td>
+              <td v-if="visibleColumnKeys.includes('approval')" class="px-3 py-2">
+                <ApprovalCell
+                  v-if="quote.approvalStatus && !['draft', 'legacy'].includes(quote.approvalStatus)"
+                  :quote="quote"
+                  @view="openQuoteDetails(quote)"
+                  @changed="emit('approvalChanged')"
+                />
+                <span v-else class="text-dm-text-tertiary">—</span>
+              </td>
               <td
                 v-if="visibleColumnKeys.includes('currency')"
                 class="px-3 py-1 text-center text-sm text-dm-text-secondary"
@@ -1335,13 +1401,54 @@ function displayQuoteDate(quote: Quotation): string {
               >
                 {{ displayQuoteDate(quote) }}
               </td>
+              <td data-quotation-archive-cell class="px-3 py-1">
+                <p
+                  v-if="exportProgressByQuote[quote.id]"
+                  class="inline-flex rounded-md bg-indigo-50 px-2 py-1 text-xs font-medium text-indigo-700"
+                  :title="exportProgressLabel(quote.id)"
+                  role="status"
+                >
+                  {{ exportProgressLabel(quote.id) }}
+                </p>
+                <QuotationArchiveStatus
+                  v-if="quote.sourceType !== 'document_import'
+                    && canUseFormalQuote(quote) && quote.versionCurrent"
+                  v-show="!exportProgressByQuote[quote.id]"
+                  :key="`${quote.id}:${quote.versionCurrent}`"
+                  :quote-id="quote.id"
+                  :version-no="quote.versionCurrent"
+                  :archive="quote.feishuArchive"
+                  :allow-recovery="userStore.userHasQuotationWriteAccess() && quote.status !== 'Cancelled'"
+                  compact
+                  @settled="(id) => emit('feishuUploadDone', id)"
+                />
+              </td>
               <td
                 class="dm-document-actions-cell px-3 py-1"
                 :class="stickyActions
                   ? 'sticky right-0 z-10 bg-white shadow-[-6px_0_8px_-8px_rgba(15,23,42,0.25)] group-hover:bg-[#fafafa]'
                   : ''"
               >
-                <div v-if="userStore.userHasQuotationWriteAccess()" class="dm-document-actions">
+                <div
+                  v-if="userStore.userHasQuotationWriteAccess()"
+                  class="dm-document-actions"
+                >
+                  <button
+                    v-if="quote.canSubmit && quote.approvalStatus === 'unsubmitted'"
+                    type="button"
+                    data-testid="approval-submit-button"
+                    class="withdraw-button mr-1 cursor-pointer whitespace-nowrap rounded-md border border-blue-200 bg-blue-50 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                    @click.stop="openSubmissionNote(quote)"
+                  >{{ t('quotation.approval.submit') }}</button>
+                  <button
+                    v-if="quote.canWithdraw && isApprovalInFlight(quote.approvalStatus)"
+                    type="button"
+                    class="withdraw-button mr-1 cursor-pointer whitespace-nowrap rounded-md border border-blue-200 bg-blue-50 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                    :disabled="withdrawing"
+                    @click.stop="withdrawal = quote"
+                  >
+                    {{ t('quotation.approval.withdrawShort') }}
+                  </button>
                   <button
                     v-if="quote.sourceType !== 'document_import'"
                     :title="
@@ -1349,7 +1456,7 @@ function displayQuoteDate(quote: Quotation): string {
                         ? t('quotation.pages.list.editDisabled')
                         : t('quotation.pages.list.editQuote')
                     "
-                    :disabled="quote.status === 'Cancelled'"
+                    :disabled="quote.status === 'Cancelled' || isApprovalInFlight(quote.approvalStatus)"
                     :class="`p-1 rounded-sm transition duration-100 ${
                       quote.status === 'Cancelled'
                         ? 'text-slate-300 cursor-not-allowed'
@@ -1363,6 +1470,7 @@ function displayQuoteDate(quote: Quotation): string {
                   <button
                     v-if="quote.sourceType !== 'document_import'"
                     type="button"
+                    :disabled="isApprovalInFlight(quote.approvalStatus)"
                     :title="t('quotation.pages.list.copyQuote')"
                     class="cursor-pointer rounded-sm p-1 text-dm-text-tertiary transition duration-100 hover:bg-blue-50 hover:text-blue-600"
                     @click.stop="emit('copyQuote', quote.id)"
@@ -1379,7 +1487,7 @@ function displayQuoteDate(quote: Quotation): string {
                             ? t('quotation.pages.list.downloadUnavailable')
                           : t('quotation.pages.list.downloadLocal')
                       "
-                      :disabled="!canDownloadQuote(quote)"
+                      :disabled="isApprovalInFlight(quote.approvalStatus) || !canDownloadQuote(quote)"
                       :class="`p-1 rounded-sm transition duration-100 ${
                         !canDownloadQuote(quote)
                           ? 'text-slate-300 cursor-not-allowed'
@@ -1392,7 +1500,7 @@ function displayQuoteDate(quote: Quotation): string {
                   </div>
 
                   <button
-                    v-if="feishuDocumentId(quote, 'excel')"
+                    v-if="canUseFormalQuote(quote) && feishuDocumentId(quote, 'excel')"
                     :title="t('quotation.actions.openFeishuExcel')"
                     :class="[
                       'p-1 rounded-sm transition duration-100 cursor-pointer',
@@ -1410,7 +1518,7 @@ function displayQuoteDate(quote: Quotation): string {
                   </button>
 
                   <button
-                    v-if="feishuDocumentId(quote, 'pdf')"
+                    v-if="canUseFormalQuote(quote) && feishuDocumentId(quote, 'pdf')"
                     :title="t('quotation.actions.openFeishuPdf')"
                     :class="[
                       'p-1 rounded-sm transition duration-100 cursor-pointer',
@@ -1429,6 +1537,7 @@ function displayQuoteDate(quote: Quotation): string {
 
                   <button
                     v-if="quote.sourceType !== 'document_import'"
+                    :disabled="isApprovalInFlight(quote.approvalStatus)"
                     :title="t('quotation.pages.list.deleteQuote')"
                     class="p-1 text-dm-text-tertiary hover:text-red-500 hover:bg-red-50 rounded-sm transition duration-100 cursor-pointer"
                     @click="openDeleteConfirmation(quote.id)"
@@ -1514,6 +1623,29 @@ function displayQuoteDate(quote: Quotation): string {
       </div>
     </div>
 
+    <DocumentDeleteDialog
+      v-if="withdrawal"
+      intent="void"
+      :title="t('quotation.approval.withdraw')"
+      :description="t('quotation.approval.confirmWithdraw')"
+      :details="[
+        { label: t('quotation.pages.list.deleteModalQuoteNo'), value: withdrawal.quoteNo, mono: true },
+        { label: t('quotation.pages.list.deleteModalCompany'), value: withdrawal.clientCompany || '—' },
+      ]"
+      :confirm-label="t('quotation.approval.withdrawShort')"
+      :busy="withdrawing"
+      @cancel="withdrawal = null"
+      @confirm="withdrawQuote(withdrawal)"
+    />
+    <ApprovalNoteDialog
+      v-if="noteTarget"
+      :quote="noteTarget"
+      :initial="noteTarget.approvalNote || ''"
+      :busy="noteBusy"
+      :failed="noteFailed"
+      @close="noteTarget = null"
+      @save="saveSubmissionNote"
+    />
     <DocumentDeleteDialog
       v-if="quoteToDelete"
       :title="t('quotation.pages.list.deleteModalTitle')"
@@ -1618,3 +1750,16 @@ function displayQuoteDate(quote: Quotation): string {
 
   </div>
 </template>
+
+<style scoped>
+.dm-document-actions .withdraw-button {
+  width: auto;
+  flex: none;
+  padding: 0 12px;
+}
+.dm-document-actions button:disabled {
+  color: var(--color-slate-300, #cbd5e1);
+  background: transparent;
+  cursor: not-allowed;
+}
+</style>

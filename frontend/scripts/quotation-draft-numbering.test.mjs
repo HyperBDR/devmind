@@ -37,8 +37,7 @@ test('draft payloads keep predicted numbers outside formal quote_no', () => {
   assert.match(normalizedApi, /quote\.status === 'Draft' \? quote\.quoteNo \|\| '' : undefined/)
   assert.match(normalizedApi, /draft_quote_no: options\?\.draftQuoteNo/)
   assert.match(normalizedApi, /numbering_mode: options\?\.quoteNoMode/)
-  assert.match(app, /quoteNoMode: ownedQuote\.quoteNoMode/)
-  assert.match(app, /draftQuoteNo: ownedQuote\.quoteNo/)
+  assert.match(app, /createQuotationApi\(\s*ownedQuote,\s*copySourceQuote\.value\?\.id,\s*willGenerate/)
 })
 
 test('draft previews participate in frontend draft-number allocation', () => {

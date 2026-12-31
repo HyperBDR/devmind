@@ -58,6 +58,7 @@ interface ApiQuotationItem {
 }
 
 interface ApiQuotationVersion {
+  approval_status?: string;
   id: string;
   version_no: number;
   status: string;
@@ -72,6 +73,7 @@ interface ApiQuotationVersion {
 }
 
 interface ApiQuotation {
+  approval_status?: string;
   id: string;
   quote_no: string | null;
   display_quote_no?: string;
@@ -141,6 +143,11 @@ interface ApiQuotation {
 }
 
 interface ApiQuotationListItem {
+  approval_note?: string | null;
+  can_submit?: boolean;
+  approval_step?: string;
+  can_withdraw?: boolean;
+  approval_status?: string;
   id: string;
   quote_no: string | null;
   display_quote_no: string;
@@ -406,12 +413,14 @@ function mapApiVersion(version: ApiQuotationVersion): QuoteVersion {
 
   return {
     id: version.id,
+    quoteNo: snapText(snap, 'quote_no', 'quoteNo'),
     versionNo: `V${version.version_no}`,
     versionNumber: version.version_no,
     feishuArchive: mapArchive(version.feishu_archive, version.version_no),
     feishuPdfDocumentId: version.feishu_pdf_document_id || undefined,
     updateTime: formatVersionTime(version.created_at),
     operator: version.operator_email || '',
+    approvalStatus: version.approval_status,
     status: mapStatus(
       String(version.status || snap.status || 'draft'),
     ),
@@ -520,6 +529,7 @@ export function mapApiQuotation(api: ApiQuotation): Quotation {
     issuerContactTitle: api.issuer_contact_title,
     issuerSignature: api.issuer_signature ?? '',
     status: mapStatus(api.status),
+    approvalStatus: api.approval_status,
     items: (api.items || []).map((item) => {
       const mapped = mapApiItem(item)
       return {
@@ -602,6 +612,11 @@ function mapApiQuotationListItem(api: ApiQuotationListItem): Quotation {
     currency: (api.currency as Quotation['currency']) || 'USD',
     paymentTerms: '',
     status: mapStatus(api.status),
+    approvalStep: api.approval_step,
+    approvalNote: api.approval_note,
+    canSubmit: api.can_submit,
+    canWithdraw: api.can_withdraw,
+    approvalStatus: api.approval_status,
     items: [],
     itemCount: Number(api.item_count || 0),
     softwareSubtotal: 0,
@@ -840,7 +855,7 @@ export async function createQuotation(
     body: JSON.stringify({
       ...mapQuotationToCreatePayload(quote),
       ...(copyFromId ? { copy_from_id: copyFromId } : {}),
-      ...(willGenerate ? { will_generate: true } : {}),
+      ...(willGenerate ? { will_generate: true, defer_approval: true } : {}),
     }),
   });
   return mapApiQuotation(created);
@@ -848,11 +863,12 @@ export async function createQuotation(
 
 export async function updateQuotation(
   quote: Quotation,
-  options?: { notes?: string },
+  options?: { notes?: string; deferApproval?: boolean },
 ): Promise<Quotation> {
   const payload = {
     ...mapQuotationToCreatePayload(quote),
     ...(options?.notes ? { notes: options.notes } : {}),
+    ...(options?.deferApproval ? { defer_approval: true } : {}),
   };
   const updated = await apiRequest<ApiQuotation>(`/quotations/${quote.id}`, {
     method: 'PUT',
@@ -872,6 +888,7 @@ export async function generateQuotation(
     method: 'POST',
     body: JSON.stringify({
       notes: 'Generated quotation',
+      defer_approval: true,
       numbering_mode: options?.quoteNoMode,
       draft_quote_no: options?.draftQuoteNo,
     }),

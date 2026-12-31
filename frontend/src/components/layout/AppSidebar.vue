@@ -1078,6 +1078,7 @@ const isSharedQuotationRoute = (path) =>
   [
     '/quotation/customers',
     '/quotation/catalog',
+    '/quotation/feishu-approval',
     '/quotation/audit',
     '/quotation/permissions'
   ].some((prefix) => path.startsWith(prefix))

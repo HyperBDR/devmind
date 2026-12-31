@@ -22,7 +22,7 @@ import type { Quotation } from '../types'
 const props = withDefaults(
   defineProps<{
     quotation: Quotation | null
-    displayMode?: 'trigger' | 'panel'
+    displayMode?: 'trigger' | 'panel' | 'header'
     guideUserKey?: string
   }>(),
   { displayMode: 'trigger', guideUserKey: 'default' }
@@ -387,7 +387,7 @@ onMounted(() => {
     Number.isFinite(storedPosition.left) ? storedPosition.left! : defaultLeft,
     Number.isFinite(storedPosition.top) ? storedPosition.top! : defaultTop
   )
-  if (!panelMode.value) {
+  if (props.displayMode === 'trigger') {
     try {
       triggerGuideVisible.value =
         window.localStorage.getItem(triggerGuideStorageKey.value) !== 'seen'
@@ -409,9 +409,9 @@ onBeforeUnmount(() => {
 <template>
   <div
     ref="root"
-    class="fixed inline-flex"
-    :class="panelMode ? 'z-[80] w-[min(340px,calc(100vw-2rem))]' : 'z-[60]'"
-    :style="floatingStyle"
+    class="inline-flex"
+    :class="displayMode === 'header' ? 'relative z-50' : panelMode ? 'fixed z-[80] w-[min(340px,calc(100vw-2rem))]' : 'fixed z-[60]'"
+    :style="displayMode === 'header' ? undefined : floatingStyle"
     @click.capture="handleRootClick"
   >
     <button
@@ -429,7 +429,7 @@ onBeforeUnmount(() => {
           : t('quotation.pages.create.notesSaveFirst')
       "
       :aria-expanded="open"
-      @pointerdown="startDragging"
+      @pointerdown="displayMode !== 'header' && startDragging($event)"
       @click="toggle"
     >
       <MessageSquareText class="h-4 w-4" />
@@ -443,7 +443,7 @@ onBeforeUnmount(() => {
     </button>
 
     <aside
-      v-if="!panelMode && triggerGuideVisible"
+      v-if="displayMode === 'trigger' && triggerGuideVisible"
       class="absolute right-0 top-[calc(100%+12px)] w-[min(300px,calc(100vw-2rem))] rounded-xl border border-blue-200 bg-white p-3.5 text-left shadow-2xl"
       role="status"
       data-testid="quotation-notes-trigger-guide"
@@ -481,8 +481,8 @@ onBeforeUnmount(() => {
           ? 'relative h-[calc(100vh-88px)] w-full'
           : [
               'absolute max-h-[calc(100vh-8rem)] w-[min(430px,calc(100vw-2rem))]',
-              popoverOpensLeft ? 'right-0' : 'left-0',
-              popoverOpensUp
+              displayMode === 'header' ? '-right-10' : popoverOpensLeft ? 'right-0' : 'left-0',
+              displayMode !== 'header' && popoverOpensUp
                 ? 'bottom-[calc(100%+10px)]'
                 : 'top-[calc(100%+10px)]'
             ]

@@ -30,6 +30,7 @@ from quotation.models import (
     SyncJob,
     SyncJobStatus,
 )
+from quotation.services.approval_gate import require_release
 from quotation.services.export_archive import (
     prepare_export_upload_tracking,
     update_export_upload_tracking,
@@ -354,10 +355,11 @@ def render_export_job(job_id: str) -> dict:
         flat=True,
     ).get(pk=job_id)
     with transaction.atomic():
-        Quotation.objects.select_for_update().get(
+        quote = Quotation.objects.select_for_update().get(
             pk=quotation_id,
         )
         job = ExportJob.objects.select_for_update().get(pk=job_id)
+        require_release(quote, job.quotation_version)
         if job.status not in RENDER_CLAIMABLE_STATUSES:
             return {"job_id": job.id, "status": job.status}
         if job.renderer_version not in SUPPORTED_RENDERER_VERSIONS:
@@ -472,8 +474,9 @@ def render_export_job(job_id: str) -> dict:
         finished_at = now
     with transaction.atomic():
         # A redelivered render must not replace bytes already queued to upload.
-        Quotation.objects.select_for_update().get(pk=quotation_id)
+        quote = Quotation.objects.select_for_update().get(pk=quotation_id)
         job = ExportJob.objects.select_for_update().get(pk=job_id)
+        require_release(quote, job.quotation_version)
         if job.status not in RENDER_CLAIMABLE_STATUSES:
             return {"job_id": job.id, "status": job.status}
         assets = _persist_assets(job, outputs)

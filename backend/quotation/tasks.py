@@ -992,3 +992,48 @@ def sync_feishu_folder_task(
     finally:
         if job.status != SyncJobStatus.RETRYING:
             cache.delete(FEISHU_SYNC_LOCK_KEY)
+
+
+@shared_task(acks_late=True, ignore_result=True)
+def process_quote_approval(attempt_id, *, force=False, resend=False):
+    """Drain one submission or instance reconciliation intent."""
+    from quotation.services.approvals import process
+
+    process(attempt_id, force=force, resend=resend)
+
+
+@shared_task(ignore_result=True)
+def refresh_quote_approval_definition(expected_mapping=None):
+    """Check the live definition independently of event delivery."""
+    from quotation.services.approval_form import FormError
+    from quotation.services.approval_settings import config_for_desk, sync_active
+    from quotation.services.feishu_approval import ApprovalRemoteError
+
+    config = config_for_desk()
+    if config.enabled and (not expected_mapping or config.active_id == expected_mapping):
+        try:
+            sync_active(config)
+        except (FormError, ApprovalRemoteError):
+            pass
+
+
+@shared_task(ignore_result=True)
+def dispatch_quote_approvals():
+    """Recover lost messages/worker crashes and stagger periodic provider reads."""
+    from django.db.models import Q
+
+    from quotation.models import QuoteApproval, QuoteApprovalEvent
+    from quotation.services.approvals import archive_released, queue_check
+
+    now = timezone.now()
+    due = QuoteApproval.objects.filter(next_check_at__lte=now).filter(
+        Q(lease_until__isnull=True) | Q(lease_until__lte=now),
+    ).order_by("next_check_at").values_list("pk", flat=True)[:20]
+    for attempt_id in due:
+        queue_check(attempt_id)
+    pending = QuoteApproval.objects.filter(archive_pending=True).order_by(
+        "created_at",
+    ).values_list("pk", flat=True)[:20]
+    for attempt_id in pending:
+        archive_released(attempt_id)
+    QuoteApprovalEvent.objects.filter(received_at__lt=now - timedelta(days=7)).delete()

@@ -32,6 +32,7 @@ from quotation.permissions import (
     user_display_email,
 )
 from quotation.services.quotation_quantities import validate_manual_quantity
+from quotation.services.approval_gate import RELEASED, approval_state, current_version
 from quotation.services.storage_control import remote_document_reference
 
 MAX_QUOTATION_AMOUNT = Decimal("9999999999999999.99")
@@ -498,6 +499,7 @@ class QuotationVersionSerializer(serializers.ModelSerializer):
             "id",
             "version_no",
             "status",
+            "approval_status",
             "notes",
             "operator_email",
             "created_at",
@@ -520,6 +522,7 @@ class QuotationVersionMetaSerializer(serializers.ModelSerializer):
             "id",
             "version_no",
             "status",
+            "approval_status",
             "notes",
             "operator_email",
             "created_at",
@@ -570,6 +573,24 @@ class QuotationListSerializer(serializers.ModelSerializer):
     """Serialize only fields required by the paginated list."""
 
     display_quote_no = serializers.SerializerMethodField()
+    approval_status = serializers.SerializerMethodField()
+    approval_step = serializers.SerializerMethodField()
+    approval_note = serializers.CharField(read_only=True, default="")
+    can_submit = serializers.BooleanField(read_only=True, default=False)
+    can_withdraw = serializers.BooleanField(read_only=True, default=False)
+
+    def get_approval_step(self, obj):
+        """Only expose current node labels, never workflow IDs or comments."""
+        if self.get_approval_status(obj) != "pending":
+            return ""
+        return " · ".join(
+            label
+            for task in getattr(obj, "approval_tasks", None) or []
+            if task.get("status") == "PENDING"
+            for label in (task.get("node_name"), task.get("approver_name"))
+            if label
+        )
+
     feishu_archive = serializers.DictField(allow_null=True, read_only=True)
     item_count = serializers.IntegerField(read_only=True)
     latest_excel_document_id = serializers.CharField(
@@ -596,6 +617,10 @@ class QuotationListSerializer(serializers.ModelSerializer):
     def get_display_quote_no(self, obj: Quotation) -> str:
         return quotation_audit_label(obj)
 
+    def get_approval_status(self, obj):
+        state = approval_state(obj)
+        return obj.current_release if state == "unsubmitted" and obj.current_release else state
+
     class Meta:
         model = Quotation
         fields = [
@@ -612,6 +637,11 @@ class QuotationListSerializer(serializers.ModelSerializer):
             "currency",
             "grand_total",
             "status",
+            "approval_step",
+            "approval_note",
+            "can_submit",
+            "can_withdraw",
+            "approval_status",
             "version_current",
             "source_type",
             "source_document_type",
@@ -678,6 +708,7 @@ class QuotationLineItemHistorySerializer(serializers.Serializer):
 
 class QuotationSerializer(serializers.ModelSerializer):
     display_quote_no = serializers.SerializerMethodField()
+    approval_status = serializers.SerializerMethodField()
     items = QuotationItemSerializer(many=True, read_only=True)
     versions = QuotationVersionSerializer(many=True, read_only=True)
     issuer_signature = serializers.CharField(allow_blank=True, required=False)
@@ -704,6 +735,9 @@ class QuotationSerializer(serializers.ModelSerializer):
 
     def get_display_quote_no(self, obj: Quotation) -> str:
         return quotation_audit_label(obj)
+
+    def get_approval_status(self, obj):
+        return approval_state(obj, current_version(obj))
 
     def get_source_document_type(self, obj: Quotation) -> str | None:
         if obj.source_type != "document_import":
@@ -738,6 +772,8 @@ class QuotationSerializer(serializers.ModelSerializer):
     def _latest_feishu_upload(
         self, obj: Quotation, doc_type: str | None = None
     ) -> DocumentAsset | None:
+        if self.get_approval_status(obj) not in RELEASED:
+            return None
         cache_key = f"_latest_feishu_upload_for_serializer_{doc_type or 'any'}"
         if hasattr(obj, cache_key):
             return getattr(obj, cache_key)
@@ -759,7 +795,6 @@ class QuotationSerializer(serializers.ModelSerializer):
                 if (doc_type is None or document.doc_type == doc_type)
                 and (
                     not scope_pdf
-                    or document.doc_type != DocumentType.PDF
                     or (
                         document.quotation_version_id is not None
                         and document.quotation_version_id == current_version_id
@@ -782,7 +817,7 @@ class QuotationSerializer(serializers.ModelSerializer):
                 version = Q(quotation_version__version_no=obj.version_current)
                 if obj.version_current <= 1:
                     version |= Q(quotation_version__isnull=True)
-                qs = qs.filter(~Q(doc_type=DocumentType.PDF) | version)
+                qs = qs.filter(version)
             remote_reference_filter = (
                 Q(feishu_file_token__isnull=False) & ~Q(feishu_file_token="")
             ) | (
@@ -880,6 +915,7 @@ class QuotationSerializer(serializers.ModelSerializer):
             "numbering_mode",
             "source_quote_no",
             "status",
+            "approval_status",
             "version_current",
             "source_type",
             "source_document_type",
@@ -948,6 +984,7 @@ class QuotationDetailSerializer(QuotationSerializer):
 
 
 class QuotationCreateSerializer(serializers.Serializer):
+    defer_approval = serializers.BooleanField(required=False, default=False, write_only=True)
     copy_from_id = serializers.CharField(
         allow_blank=True,
         required=False,
@@ -1152,6 +1189,7 @@ class QuotationCreateSerializer(serializers.Serializer):
 
 
 class QuotationUpdateSerializer(serializers.Serializer):
+    defer_approval = serializers.BooleanField(required=False, default=False, write_only=True)
     quote_no = serializers.CharField(
         allow_blank=True,
         allow_null=True,
@@ -1319,6 +1357,7 @@ class QuotationUpdateSerializer(serializers.Serializer):
 
 
 class QuotationGenerateSerializer(serializers.Serializer):
+    defer_approval = serializers.BooleanField(required=False, default=False, write_only=True)
     draft_quote_no = serializers.CharField(
         allow_blank=True,
         allow_null=True,

@@ -26,6 +26,7 @@ const props = withDefaults(
     scale?: 'normal' | 'compact'
     adaptiveSpacing?: boolean
     officialVersion?: number
+    internalOnly?: boolean
     waitForOfficialPdf?: boolean
     pendingPriceLineIds?: string[]
     changedLineIds?: string[]
@@ -283,6 +284,12 @@ const moneyTotalCellClass =
       class="absolute h-auto object-contain"
       :class="logoClass"
     />
+    <div
+      v-if="internalOnly"
+      class="pointer-events-none absolute inset-x-0 top-1/2 z-10 -rotate-12 text-center text-3xl font-bold text-rose-600/30"
+    >
+      {{ t('quotation.approval.internalOnly') }}
+    </div>
     <table
       class="quotation-pdf-table w-full table-fixed border-collapse leading-snug"
       :class="textSize"

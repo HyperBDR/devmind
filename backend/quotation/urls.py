@@ -4,6 +4,11 @@ from quotation.views.access_requests import (
     QuotationAccessRequestDecisionView,
     QuotationAccessRequestView,
 )
+from quotation.views.approvals import (
+    QuoteApprovalEventView,
+    QuoteApprovalSettingsView,
+    QuoteApprovalView,
+)
 from quotation.views.audit import AuditEventExportView, AuditEventListView
 from quotation.views.catalog import (
     CatalogBootstrapView,
@@ -93,6 +98,10 @@ from quotation.views.view_permissions import (
 from quotation.views.desk import DeskAuthorizations, DeskMembers
 
 urlpatterns = [
+    path("feishu/approval/settings", QuoteApprovalSettingsView.as_view()),
+    path("feishu/approval/events/<uuid:connection_id>",
+         QuoteApprovalEventView.as_view()),
+    path("quotations/<str:quotation_id>/approval", QuoteApprovalView.as_view()),
     path("desk/members", DeskMembers.as_view()),
     path("desk/members/<int:user_id>", DeskMembers.as_view()),
     path("desk/authorizations", DeskAuthorizations.as_view()),

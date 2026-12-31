@@ -5,6 +5,7 @@ from django.contrib.auth.models import User
 from django.db import DatabaseError
 from django.test import RequestFactory, TestCase
 from django.urls import resolve
+from quotation.test_release_fixtures import allow_fixture_writers
 from quotation.audit import record_audit_event
 from quotation.middleware import (
     QuotationAuditMiddleware,
@@ -48,6 +49,7 @@ class QuotationAuditEventTests(TestCase):
         )
         self.api = APIClient()
         self.api.force_authenticate(user=self.user)
+        allow_fixture_writers(self.user)
 
     def test_catalog_changes_record_clear_item_targets(self):
         QuotationMembership.objects.create(
@@ -302,9 +304,8 @@ class QuotationAuditEventTests(TestCase):
             format="json",
         )
         self.assertEqual(created.status_code, 201)
-        self.assertFalse(
-            AuditEvent.objects.filter(target_id=created.data["id"]).exists()
-        )
+        self.assertEqual(created.data["version_current"], 1)
+        self.assertEqual(created.data["approval_status"], "exempt")
 
         generated = self.api.post(
             f"/api/v1/quotation/quotations/{created.data['id']}/generate",
@@ -319,7 +320,7 @@ class QuotationAuditEventTests(TestCase):
                     target_id=created.data["id"],
                 ).values_list("action", flat=True)
             ),
-            ["generate"],
+            ["create"],
         )
 
     def test_automatic_description_catalog_creates_are_not_audited(self):

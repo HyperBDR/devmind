@@ -26,6 +26,7 @@ from quotation.permissions import (
     user_display_email,
 )
 from quotation.services.quotation_queries import normalize_salesperson_name
+from quotation.services.approval_gate import released_assets
 
 
 class DocumentAction:
@@ -368,6 +369,8 @@ def filter_accessible_documents(
     qs: QuerySet[DocumentAsset],
     action: str = DocumentAction.VIEW,
 ):
+    if action != DocumentAction.DELETE:
+        qs = released_assets(qs)
     policy = getattr(user, "deskpolicy", None)
     if policy is not None:
         from quotation.permissions import desk_role

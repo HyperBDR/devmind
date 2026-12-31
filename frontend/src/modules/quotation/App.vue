@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isApprovalInFlight } from './utils/approval'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '@/store/user'
@@ -28,6 +29,7 @@ import QuotationDetails from './components/QuotationDetails.vue'
 import QuotationDetailsDrawer from './components/QuotationDetailsDrawer.vue'
 import AuditLogPage from './components/AuditLogPage.vue'
 import PermissionCenter from './components/PermissionCenter.vue'
+import FeishuApprovalSettings from './components/FeishuApprovalSettings.vue'
 import ProductServiceManager from './components/ProductServiceManager.vue'
 import CustomerCenter from './components/CustomerCenter.vue'
 import { isFeishuLinkOnlyUpdate, reconcileFeishuQuotationLinks } from './utils/feishuLinkState'
@@ -56,7 +58,6 @@ import {
 import {
   createQuotation as createQuotationApi,
   deleteQuotation as deleteQuotationApi,
-  generateQuotation as generateQuotationApi,
   getQuotation as getQuotationApi,
   getQuotationFormContext,
   listQuotations,
@@ -484,7 +485,12 @@ async function loadEditingQuote(id: string | null) {
     return
   }
   try {
-    editingQuote.value = await getQuotationApi(id)
+    const quote = await getQuotationApi(id)
+    if (isApprovalInFlight(quote.approvalStatus)) {
+      editingQuoteId.value = null
+      throw new Error(t('quotation.approval.issues.quotation_approval_locked'))
+    }
+    editingQuote.value = quote
   } catch (error) {
     editingQuote.value = null
     triggerToast(
@@ -790,9 +796,10 @@ async function handleSaveQuotation(newQuote: Quotation) {
     const wasCreate = !editingQuoteId.value
     const exists = Boolean(editingQuoteId.value)
     const willGenerate = ownedQuote.status === 'Generated'
-    let saved = exists
+    const saved = exists
       ? await updateQuotationApi(ownedQuote, {
           notes: t('quotation.app.versionNotesEditQuote'),
+          deferApproval: willGenerate,
         })
       : await createQuotationApi(
           ownedQuote,
@@ -802,16 +809,6 @@ async function handleSaveQuotation(newQuote: Quotation) {
 
     saveContactTitle(auth.currentUser.email, ownedQuote.issuerContactTitle)
 
-    if (willGenerate && wasCreate) {
-      saved = await generateQuotationApi(
-        saved.id,
-        {
-          quoteNoMode: ownedQuote.quoteNoMode,
-          draftQuoteNo: ownedQuote.quoteNo,
-        },
-      )
-    }
-
     if (wasCreate) {
       clearCreateQuoteDraft(auth.currentUser.email)
     }
@@ -819,7 +816,7 @@ async function handleSaveQuotation(newQuote: Quotation) {
 
     if (willGenerate) {
       activeQuote.value = saved
-      triggerToast(t('quotation.app.quoteGenerated', { quoteNo: saved.quoteNo }), 'success')
+      triggerToast(t('quotation.approval.saved', { quoteNo: saved.quoteNo }), 'success')
       selectedQuotationId.value = saved.id
       if (auth.embeddedAuth) {
         await router.push(`/quotation/details/${saved.id}`)
@@ -1040,6 +1037,7 @@ async function handleEditQuote(id: string) {
   copySourceQuote.value = null
   editingQuoteId.value = id
   await loadEditingQuote(id)
+  if (!editingQuote.value) return
   if (auth.embeddedAuth) {
     router.push({ path: '/quotation/create', query: { edit: id } })
     return
@@ -1051,6 +1049,9 @@ async function handleCopyQuote(id: string) {
   if (!userStore.userHasQuotationWriteAccess()) return
   try {
     const sourceQuote = await getQuotationApi(id)
+    if (isApprovalInFlight(sourceQuote.approvalStatus)) {
+      throw new Error(t('quotation.approval.issues.quotation_approval_locked'))
+    }
     if (sourceQuote.sourceType === 'document_import') {
       throw new Error(t('quotation.app.importCopyUnavailable'))
     }
@@ -1145,7 +1146,8 @@ function reloadPage() {
     <div
       v-if="toastMessage"
       id="toast-notification"
-      :class="`fixed right-4 top-14 z-50 flex items-center gap-2 rounded-dm border px-4 py-3 text-sm shadow-dm transition-all ${
+      :role="toastType === 'error' ? 'alert' : 'status'"
+      :class="`fixed right-4 top-14 z-[110] flex max-w-[min(24rem,calc(100vw-2rem))] items-center gap-2 rounded-dm border px-4 py-3 text-sm shadow-dm transition-all ${
         toastType === 'success'
           ? 'border-[#b7eb8f] bg-dm-success-bg text-[#389e0d]'
           : toastType === 'info'
@@ -1177,6 +1179,7 @@ function reloadPage() {
             <template v-else-if="currentTab === 'details'">{{ t('quotation.pages.details.documentTitle') }}</template>
             <template v-else-if="currentTab === 'catalog'">{{ t('quotation.pages.catalog.title') }}</template>
             <template v-else-if="currentTab === 'audit'">{{ t('quotation.pages.audit.title') }}</template>
+            <template v-else-if="currentTab === 'approval'">{{ t('quotation.approval.settings') }}</template>
             <template v-else-if="currentTab === 'permissions'">{{ t('quotation.pages.permissions.title') }}</template>
             <template v-else-if="currentTab === 'customers'">{{ t('quotation.customerCenter.menuLabel') }}</template>
           </span>
@@ -1252,6 +1255,7 @@ function reloadPage() {
             :current-user="auth.currentUser"
             @view-quote="handleViewQuoteDetails"
             @open-detail-drawer="handleOpenDetailDrawer"
+            @approval-changed="refreshQuotations(quotationListQuery)"
             @delete-quote="handleDeleteQuote"
             @update-quote-status="handleUpdateQuote"
             @feishu-upload-done="handleFeishuUploadDone"
@@ -1293,6 +1297,9 @@ function reloadPage() {
           @archive-checked="handleCheckedArchive"
           @archive-settled="handleFeishuUploadDone"
           :quote="activeQuote"
+          :view-revision="Number(route.query.revision) || undefined"
+          @approval-changed="loadActiveQuote(activeQuote.id)"
+          @toast="triggerToast"
           :current-user="auth.currentUser"
           @back="handleBackToList"
           @update-quote-status="handleUpdateQuote"
@@ -1325,6 +1332,7 @@ function reloadPage() {
         <AuditLogPage v-if="currentTab === 'audit'" />
 
         <PermissionCenter v-if="currentTab === 'permissions'" />
+        <FeishuApprovalSettings v-if="currentTab === 'approval' && userStore.userHasQuotationAdminAccess()" />
 
         <CustomerCenter
           v-if="currentTab === 'customers'"
@@ -1339,6 +1347,8 @@ function reloadPage() {
         :quote-id="drawerQuoteId"
         :current-user="auth.currentUser"
         @close="handleCloseDetailDrawer"
+        @approval-changed="refreshQuotations(quotationListQuery)"
+        @toast="triggerToast"
         @archive-checked="handleCheckedArchive"
         @archive-settled="handleFeishuUploadDone"
         @edit-quote="handleEditQuote"

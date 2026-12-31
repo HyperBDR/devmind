@@ -4,7 +4,7 @@ import logging
 from hashlib import sha256
 
 from celery import current_app, states
-from django.db import IntegrityError, transaction
+from django.db import transaction
 from django.utils import timezone
 from quotation.audit import AUDIT_CONTEXT
 from quotation.models import (
@@ -20,6 +20,11 @@ from quotation.models import (
     QuoteStatus,
 )
 from quotation.permissions import user_display_email
+from quotation.services.approval_gate import (
+    NON_FORMAL,
+    ApprovalBlocked,
+    require_release,
+)
 from quotation.services.export_archive import ARCHIVE_UPLOAD_UNCONFIRMED
 from quotation.services.export_renderer import (
     CURRENT_RENDERER_VERSION,
@@ -27,7 +32,6 @@ from quotation.services.export_renderer import (
 )
 from quotation.services.quotation_service import (
     create_version_snapshot,
-    formalize_quotation,
 )
 
 logger = logging.getLogger(__name__)
@@ -63,22 +67,8 @@ def _resolve_version(
     version_no: int | None,
     actor,
 ) -> QuotationVersion:
-    if quotation.status == QuoteStatus.DRAFT:
-        for attempt in range(5):
-            try:
-                formalize_quotation(
-                    quotation,
-                    operator_email=user_display_email(actor),
-                    notes="Generated quotation for document export",
-                )
-                break
-            except IntegrityError:
-                if attempt == 4:
-                    raise ExportRequestError(
-                        "quote_no already exists"
-                    ) from None
-            except ValueError as exc:
-                raise ExportRequestError(str(exc)) from exc
+    if quotation.status in NON_FORMAL:
+        raise ApprovalBlocked()
     if version_no is not None:
         version = QuotationVersion.objects.filter(
             quotation=quotation,
@@ -97,10 +87,12 @@ def _resolve_version(
         ).first()
         if version is not None:
             return version
+    require_release(quotation)
     return create_version_snapshot(
         quotation,
         operator_email=user_display_email(actor),
         notes="Snapshot created for document export",
+        preserve_legacy=True,
     )
 
 
@@ -208,6 +200,7 @@ def create_export_job(
                 version_no=quotation_version_no,
                 actor=actor,
             )
+        require_release(quotation, version)
         template = _resolve_template(
             template_id=template_id,
             actor=actor,

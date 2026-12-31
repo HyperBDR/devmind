@@ -5,6 +5,7 @@ export const QUOTE_DESK_ROUTES = {
   catalog: '/quotation/catalog',
   audit: '/quotation/audit',
   permissions: '/quotation/permissions',
+  approval: '/quotation/feishu-approval',
   customers: '/quotation/customers',
 } as const
 
@@ -18,6 +19,7 @@ export function quotationTabFromPath(path: string): QuoteDeskTab {
   if (path.startsWith('/quotation/catalog')) return 'catalog'
   if (path.startsWith('/quotation/audit')) return 'audit'
   if (path.startsWith('/quotation/permissions')) return 'permissions'
+  if (path === QUOTE_DESK_ROUTES.approval) return 'approval'
   if (path.startsWith('/quotation/customers')) return 'customers'
   return 'dashboard'
 }

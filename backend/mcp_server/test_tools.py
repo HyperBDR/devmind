@@ -139,6 +139,8 @@ class McpToolIdentityTests(TransactionTestCase):
         return quotation_models.Quotation.objects.create(
             quote_no=quote_no,
             source_type="manual",
+            status="generated",
+            legacy_release=True,
             project_name=quote_no,
             currency="USD",
             payment_terms="CIA",

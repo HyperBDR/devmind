@@ -150,6 +150,10 @@ export async function apiRequest<T>(
   allowRefresh = true,
 ): Promise<T> {
   const headers = new Headers(options.headers || {})
+  if (!headers.has('Accept-Language')) {
+    const language = localStorage.getItem('userLanguage') || 'en'
+    headers.set('Accept-Language', language.startsWith('zh') ? 'zh-CN' : 'en')
+  }
   if (!headers.has('Content-Type') && !(options.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json')
   }

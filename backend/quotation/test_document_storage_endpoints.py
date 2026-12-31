@@ -72,6 +72,8 @@ class DocumentStorageEndpointTests(TestCase):
     def create_quote(self) -> Quotation:
         return Quotation.objects.create(
             quote_no="Q-STORAGE-001",
+            status="generated",
+            legacy_release=True,
             project_name="Storage alignment",
             payment_terms="CIA",
             quote_date="2026-07-15",

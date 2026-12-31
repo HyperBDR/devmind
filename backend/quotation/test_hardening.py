@@ -12,6 +12,7 @@ from django.test import TestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from quotation.test_release_fixtures import allow_fixture_writers
 from quotation.models import (
     DocumentAsset,
     FeishuConnection,
@@ -66,6 +67,7 @@ class QuotationBoundaryTests(TestCase):
             email="admin@example.com",
             password="password",
         )
+        allow_fixture_writers(self.user)
         self.api = APIClient()
         self.api.force_authenticate(user=self.user)
 
@@ -194,6 +196,7 @@ class QuotationBoundaryTests(TestCase):
             email="other@example.com",
             password="password",
         )
+        allow_fixture_writers(other)
         other_api = APIClient()
         other_api.force_authenticate(user=other)
         second_payload = quote_payload("also-ignored-by-auto-numbering")
@@ -366,7 +369,7 @@ class QuotationBoundaryTests(TestCase):
         self.assertEqual(generate.status_code, 400)
         self.assertIn("quote_no", generate.data["detail"])
 
-    def test_status_transition_formalizes_a_draft_before_marking_it_sent(self):
+    def test_sending_requires_formal_release_of_the_draft(self):
         payload = quote_payload("CUSTOM-SENT-DRAFT")
         payload["numbering_mode"] = "custom"
         created = self.api.post(
@@ -385,12 +388,17 @@ class QuotationBoundaryTests(TestCase):
             format="json",
         )
 
+        self.assertEqual(updated.status_code, 409, updated.data)
+        quote_url = f"/api/v1/quotation/quotations/{created.data['id']}"
+        generated = self.api.post(f"{quote_url}/generate", {}, format="json")
+        self.assertEqual(generated.data["approval_status"], "exempt")
+        updated = self.api.put(quote_url, {"status": "sent"}, format="json")
         self.assertEqual(updated.status_code, 200, updated.data)
         self.assertEqual(updated.data["status"], "sent")
         self.assertEqual(updated.data["quote_no"], "CUSTOM-SENT-DRAFT")
         self.assertEqual(updated.data["version_current"], 1)
         self.assertEqual(len(updated.data["versions"]), 1)
-        self.assertEqual(updated.data["versions"][0]["status"], "sent")
+        self.assertEqual(updated.data["versions"][0]["status"], "generated")
 
     def test_first_formal_generation_uses_final_draft_values(self):
         payload = quote_payload("ignored-preview")
@@ -463,7 +471,7 @@ class QuotationBoundaryTests(TestCase):
         formalize_quotation(
             quotation,
             operator_email=self.user.email,
-            notes="Generated quotation",
+            notes="Generated quotation", saver=self.user,
         )
 
         quotation.refresh_from_db()
@@ -780,6 +788,7 @@ class QuotationRollbackTests(TestCase):
             email="admin@example.com",
             password="password",
         )
+        allow_fixture_writers(self.user)
         self.api = APIClient()
         self.api.force_authenticate(user=self.user)
         self.api.raise_request_exception = False
@@ -883,6 +892,9 @@ class QuotationRollbackTests(TestCase):
             b"%PDF-excel bytes",
             content_type="application/pdf",
         )
+        Quotation.objects.filter(pk=self.quote_id).update(
+            status="generated", legacy_release=True,
+        )
         with (
             patch(
                 "quotation.views.feishu.common._client",
@@ -905,7 +917,7 @@ class QuotationRollbackTests(TestCase):
 
         assert response.status_code == 500
         quote = Quotation.objects.get(pk=self.quote_id)
-        assert quote.status == "draft"
+        assert quote.status == "generated"
         assert DocumentAsset.objects.filter(quotation=quote).count() == 0
         assert fake_client.deleted_tokens == ["qa_remote_orphan"]
 
@@ -963,6 +975,7 @@ class QuotationConcurrencyTests(TransactionTestCase):
         )
         api = APIClient()
         api.force_authenticate(user=user)
+        allow_fixture_writers(user, exempt=False)
         draft_ids = []
         for _ in range(2):
             payload = quote_payload("ignored-by-auto-numbering")
@@ -1057,6 +1070,8 @@ class QuotationConcurrencyTests(TransactionTestCase):
     )
     def test_concurrent_formal_revisions_receive_distinct_numbers(self):
         payload = quote_payload("BDR-CONCURRENT-REVISION")
+        actor = User.objects.create_user("concurrent-editor", email="admin@example.com")
+        allow_fixture_writers(actor)
         items = payload.pop("items")
         quote = build_quotation(data=payload, items_data=items)
         quote.status = "generated"
@@ -1074,7 +1089,7 @@ class QuotationConcurrencyTests(TransactionTestCase):
                     quote.id,
                     {"project_name": project_name},
                     operator_email="admin@example.com",
-                    notes="Concurrent formal revision",
+                    notes="Concurrent formal revision", saver=actor,
                 )
                 return updated.quote_no, version.version_no
             finally:

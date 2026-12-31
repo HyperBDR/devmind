@@ -32,7 +32,10 @@ export function useDocumentListLayout(table: Ref<HTMLTableElement | null>) {
         }, minimum)
       availableWidth.value = scroller.clientWidth
       amountWidth.value = required(amounts, 168)
-      actionsWidth.value = required(actions, 156)
+      // Removing Withdraw must not move the badge out from under the pointer.
+      const reviewing = element?.querySelector('[data-approval-trigger="true"]')
+      const minimum = reviewing ? actionsWidth.value : 156
+      actionsWidth.value = required(actions, minimum)
     }
     const sizes = new ResizeObserver(measure)
     function observeContent() {

@@ -1,5 +1,6 @@
 """Settings for quotation documents, PDF rendering, and Feishu Drive."""
 
+import json
 import os
 
 from .accounts import FRONTEND_URL
@@ -182,4 +183,15 @@ QUOTATION_FEISHU_SYNC_INTERVAL_SECONDS = max(
 QUOTATION_FEISHU_LOGIN_SYNC_COOLDOWN_SECONDS = max(
     int(os.getenv("QUOTATION_FEISHU_LOGIN_SYNC_COOLDOWN_SECONDS", "300")),
     0,
+)
+
+# Webhook secrets are keyed by Feishu app ID and stay outside the database.
+QUOTATION_APPROVAL_WEBHOOKS = json.loads(
+    os.getenv("QUOTATION_APPROVAL_WEBHOOKS", "{}")
+)
+QUOTATION_APPROVAL_BOOTSTRAP_ENABLED = (
+    os.getenv("QUOTATION_APPROVAL_BOOTSTRAP_ENABLED", "false").lower() == "true"
+)
+QUOTATION_APPROVAL_TIME_ZONE = os.getenv(
+    "QUOTATION_APPROVAL_TIME_ZONE", "Asia/Shanghai"
 )
