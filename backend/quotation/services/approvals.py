@@ -137,10 +137,23 @@ def submit_version(quote, version, actor, *, defer=False):
     )
 
 
-@transaction.atomic
-def save_submission_note(quote_id, version_no, actor, note, *, submit=False):
-    """Save the note against the exact current, unsent version."""
+def save_submission_note(
+    quote_id, version_no, actor, note, *, submit=False, user_id="",
+):
+    """Resolve the directory member before taking database locks."""
     require_writer(actor)
+    selected = _directory_submitter(user_id) if submit and user_id else None
+    return _save_submission_note(
+        quote_id, version_no, actor, note, submit=submit, selected=selected
+    )
+
+
+@transaction.atomic
+def _save_submission_note(
+    quote_id, version_no, actor, note, *, submit=False, selected=None,
+):
+    """Save the note against the exact current, unsent version."""
+    user_id = (selected or {}).get("user_id", "")
     quote = Quotation.objects.select_for_update().get(pk=quote_id)
     version = current_version(quote)
     if not version or version.version_no != version_no or quote.status in NON_FORMAL:
@@ -149,7 +162,13 @@ def save_submission_note(quote_id, version_no, actor, note, *, submit=False):
     if not attempt or attempt.actor_id != actor.pk:
         raise PermissionDenied("Only the submitter may edit the approval note.")
     if attempt.status != State.UNSUBMITTED:
-        if submit and attempt.approval_note == note and attempt.status in LOCKED | {State.APPROVED}:
+        if (
+            submit and attempt.approval_note == note
+            and attempt.authorization.get("feishu_submitter", {}).get(
+                "user_id", ""
+            ) == user_id
+            and attempt.status in LOCKED | {State.APPROVED}
+        ):
             return attempt
         raise ApprovalBlocked("approval_not_editable")
     attempt.approval_note = note
@@ -159,6 +178,12 @@ def save_submission_note(quote_id, version_no, actor, note, *, submit=False):
         attempt.submitter_email = actor.email
         attempt.next_check_at = timezone.now()
         fields += ["status", "submitter_email", "next_check_at"]
+        if selected:
+            attempt.authorization = {
+                **attempt.authorization,
+                "feishu_submitter": selected,
+            }
+            fields.append("authorization")
         version.approval_status = State.QUEUED
         version.save(update_fields=["approval_status"])
     attempt.save(update_fields=fields)
@@ -198,6 +223,10 @@ def request_retry(quote_id, version_no, actor, *, admin=False):
             quote,
             version.snapshot_json["items"],
         )
+        if previous.actor_id == actor.pk:
+            selected = previous.authorization.get("feishu_submitter")
+            if selected:
+                decision = {**decision, "feishu_submitter": selected}
         return _new_attempt(version, actor, decision, previous)
     if not previous.actor:
         raise ApprovalBlocked("approval_submitter_unavailable")
@@ -324,13 +353,41 @@ def _has_submitter_email(actor):
     )
 
 
+def _directory_submitter(user_id, mapping=None):
+    from cloud_billing.services.recharge_approval import (
+        _get_feishu_config,
+        list_feishu_users,
+    )
+
+    mapping = mapping or config_for_desk().active
+    if not mapping or mapping.app_id != _get_feishu_config()["app_id"]:
+        raise FormError("identity_missing")
+    users = [
+        row for row in list_feishu_users()
+        if row.get("user_id") == user_id
+    ]
+    if len(users) != 1:
+        raise FormError("identity_missing")
+    user = users[0]
+    return {
+        "user_id": user_id,
+        "app_id": mapping.app_id,
+        "tenant_key": mapping.tenant_key,
+        "name": user.get("display_name") or user.get("name") or user_id,
+        "email": user.get("email") or "",
+    }
+
+
 def _identifiable_actor(attempt):
     actor = attempt.actor
     if (
         not actor
         or not actor.is_active
         or (actor.email.casefold() != attempt.submitter_email.casefold())
-        or not _has_submitter_email(actor)
+        or (
+            not attempt.authorization.get("feishu_submitter")
+            and not _has_submitter_email(actor)
+        )
     ):
         raise FormError("identity_missing")
     try:
@@ -351,7 +408,11 @@ def _values(attempt):
     return {
         **snapshot,
         "payment_terms": payment,
-        "submitter_email": attempt.submitter_email,
+        "submitter_email": (
+            attempt.authorization.get("feishu_submitter", {}).get("email")
+            if attempt.authorization.get("feishu_submitter")
+            else attempt.submitter_email
+        ),
         "approval_note": attempt.approval_note,
         "preview_url": preview_url,
         "approval_language": attempt.authorization.get("language", "zh"),
@@ -421,14 +482,25 @@ def _prepare(attempt):
             raise FormError("integration_disabled")
         api = ApprovalAPI(config.active.connection)
         mapping = sync_active(config, api)
-        open_id = api.submitter(attempt.submitter_email)
+        selected = attempt.authorization.get("feishu_submitter")
+        if selected:
+            resolved = _directory_submitter(selected["user_id"], mapping)
+            if any(
+                selected[key] != resolved[key]
+                for key in ("app_id", "tenant_key", "email")
+            ):
+                raise FormError("identity_missing")
+            identity = {"user_id": resolved["user_id"]}
+        else:
+            identity = {"open_id": api.submitter(attempt.submitter_email)}
         form = build_form(
-            mapping.definition, mapping.mapping, _values(attempt), open_id
+            mapping.definition, mapping.mapping, _values(attempt),
+            identity.get("open_id"),
         )
         payload = {
             "uuid": str(attempt.pk),
             "approval_code": mapping.approval_code,
-            "open_id": open_id,
+            **identity,
             "form": json.dumps(
                 form, ensure_ascii=False, separators=(",", ":")
             ),
@@ -617,7 +689,11 @@ def _instance_matches(attempt, data, mapping):
         and (not attempt.instance_code or instance == attempt.instance_code)
         and data.get("approval_code") == mapping.approval_code
         and str(data.get("uuid") or "").lower() == str(attempt.pk)
-        and data.get("open_id") == attempt.payload.get("open_id")
+        and (
+            data.get("user_id") == attempt.payload["user_id"]
+            if "user_id" in attempt.payload
+            else data.get("open_id") == attempt.payload.get("open_id")
+        )
     )
 
 
@@ -697,11 +773,17 @@ def withdraw(quote_id, version_no, actor):
         queue_check(attempt.pk, force=True)
         raise FormError("withdraw_unconfirmed") from exc
     try:
-        api.cancel(
-            mapping.approval_code,
-            attempt.instance_code,
-            attempt.payload["open_id"],
-        )
+        user_id = attempt.payload.get("user_id")
+        if user_id:
+            api.cancel(
+                mapping.approval_code, attempt.instance_code, user_id,
+                user_id_type="user_id",
+            )
+        else:
+            api.cancel(
+                mapping.approval_code, attempt.instance_code,
+                attempt.payload["open_id"],
+            )
     except ApprovalRemoteError:
         # A rejection or approval can race the cancel request. Reconcile
         # immediately rather than reporting a generic failure from its HTTP code.
@@ -752,7 +834,9 @@ def approval_details(quote, *, actor, admin=False):
         "status": attempt.status,
         "round": attempt.round,
         "submitter": (
-            attempt.progress.get("submitter_name") or attempt.submitter_email
+            attempt.progress.get("submitter_name")
+            or attempt.authorization.get("feishu_submitter", {}).get("name")
+            or attempt.submitter_email
         ),
         "approval_note": attempt.approval_note,
         "can_submit": attempt.actor_id == actor.pk and attempt.status == State.UNSUBMITTED,

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { Dialog, DialogPanel, DialogTitle } from '@headlessui/vue'
 import { CircleAlert, X } from 'lucide-vue-next'
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { cloudBillingApi } from '@/api/cloudBilling'
+import BaseSearchableSelect from '@/components/ui/BaseSearchableSelect.vue'
 import { useQuotationI18n } from '../composables/useQuotationI18n'
 import type { Quotation } from '../types'
 
@@ -14,10 +16,32 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   close: []
-  save: [note: string, submit: boolean]
+  save: [note: string, submit: boolean, userId?: string]
 }>()
 const { t, locale } = useQuotationI18n()
 const note = ref(props.initial || '')
+const userId = ref('')
+const loadingUsers = ref(true)
+const userOptions = ref<{ value: string; label: string }[]>([])
+const failedUsers = ref(false)
+
+onMounted(async () => {
+  try {
+    const response = await cloudBillingApi.getFeishuUsers()
+    for (const user of response.data?.users || []) {
+      if (!user.user_id) continue
+      const name = user.display_name || user.name || user.user_id
+      userOptions.value.push({
+        value: user.user_id,
+        label: user.email ? `${name} · ${user.email}` : name
+      })
+    }
+  } catch {
+    failedUsers.value = true
+  } finally {
+    loadingUsers.value = false
+  }
+})
 const total = computed(() => new Intl.NumberFormat(locale.value, {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2
@@ -29,7 +53,7 @@ function close() {
 }
 
 function save(submit: boolean) {
-  if (!props.busy) emit('save', note.value.trim(), submit)
+  if (!props.busy) emit('save', note.value.trim(), submit, submit ? userId.value : undefined)
 }
 </script>
 
@@ -69,6 +93,21 @@ function save(submit: boolean) {
               <CircleAlert :size="16" class="mt-0.5 shrink-0" />
               {{ reason }}
             </p>
+            <div class="mt-5 space-y-2">
+              <p class="font-semibold">{{ t('quotation.approval.note.submitter') }}</p>
+              <BaseSearchableSelect
+                v-model="userId"
+                :options="userOptions"
+                :loading="loadingUsers"
+                :disabled="busy || loadingUsers"
+                :placeholder="t('quotation.approval.note.chooseSubmitter')"
+                :loading-text="t('cloudBilling.providers.loadingUsers')"
+                :empty-text="t('cloudBilling.providers.noMatchingUsers')"
+              />
+              <p v-if="failedUsers" role="alert" class="text-rose-700">
+                {{ t('quotation.approval.note.submitterLoadError') }}
+              </p>
+            </div>
             <label class="mt-6 block font-semibold" for="approval-note">
               {{ t('quotation.approval.note.label') }}
             </label>

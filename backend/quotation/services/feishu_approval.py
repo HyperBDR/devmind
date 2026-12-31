@@ -152,15 +152,17 @@ class ApprovalAPI:
             f"/approval/v4/instances/{quote(identifier, safe='')}",
         )
 
-    def cancel(self, approval_code, instance_code, open_id):
+    def cancel(
+        self, approval_code, instance_code, identifier, *, user_id_type="open_id"
+    ):
         return self.request(
             "POST",
             "/approval/v4/instances/cancel",
-            params={"user_id_type": "open_id"},
+            params={"user_id_type": user_id_type},
             body={
                 "approval_code": approval_code,
                 "instance_code": instance_code,
-                "user_id": open_id,
+                "user_id": identifier,
             },
         )
 

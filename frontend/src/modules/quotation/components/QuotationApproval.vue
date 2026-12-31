@@ -61,13 +61,13 @@ async function load() {
     if (generation === request) errorCode.value = approvalError(error).code
   }
 }
-async function saveNote(note: string, submit: boolean) {
+async function saveNote(note: string, submit: boolean, userId?: string) {
   if (!detail.value?.can_submit || busy.value) return
   const request = ++generation
   busy.value = true
   noteFailed.value = false
   try {
-    const data = await actOnQuoteApproval(props.quote.id, detail.value.version, submit ? 'submit' : 'save_note', note)
+    const data = await actOnQuoteApproval(props.quote.id, detail.value.version, submit ? 'submit' : 'save_note', note, userId)
     if (generation === request) { accept(data); noteOpened.value = false }
   } catch {
     if (generation === request) noteFailed.value = true

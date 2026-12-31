@@ -92,7 +92,7 @@
         "confirmed": "Confirmed",
         "computed": "Set by Feishu"
       },
-      "note": {"title": "Approval note", "heading": "Submit for approval", "intro": "Your quote is ready. Feishu will notify the approvers when you submit it.", "label": "Note to approvers (optional)", "placeholder": "Add context or explain the discount", "hint": "For internal review only. This note won’t appear in PDF or Excel files.", "later": "Submit later", "submit": "Submit", "error": "We couldn’t confirm this action. Refresh to check the approval status."},
+      "note": {"submitter": "Feishu submitter", "chooseSubmitter": "Select a member", "submitterLoadError": "Couldn’t load Feishu members.", "title": "Approval note", "heading": "Submit for approval", "intro": "Your quote is ready. Feishu will notify the approvers when you submit it.", "label": "Note to approvers (optional)", "placeholder": "Add context or explain the discount", "hint": "For internal review only. This note won’t appear in PDF or Excel files.", "later": "Submit later", "submit": "Submit", "error": "We couldn’t confirm this action. Refresh to check the approval status."},
       "genericNode": "Approval",
       "withdrawFeedback": {"withdrawn": "Approval withdrawn.", "approved": "This quote has already been approved and cannot be withdrawn.", "rejected": "This quote has already been rejected. No withdrawal needed.", "deleted": "This approval was removed in Feishu.", "unconfirmed": "Withdrawal not confirmed. Refresh before trying again."},
       "loadingProgress": "Loading approval progress…",

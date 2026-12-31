@@ -269,6 +269,9 @@ class ApprovalActionSerializer(serializers.Serializer):
     action = serializers.ChoiceField(choices=["refresh", "withdraw", "retry", "save_note", "submit"])
     approval_note = serializers.CharField(max_length=1000, allow_blank=True, required=False, default="")
     revision = serializers.IntegerField(min_value=1)
+    submitter_user_id = serializers.CharField(
+        max_length=128, required=False, default="", allow_blank=True
+    )
 
 
 class QuoteApprovalView(APIView):
@@ -309,6 +312,8 @@ class QuoteApprovalView(APIView):
                     quotation.pk, revision, request.user,
                     serializer.validated_data["approval_note"],
                     submit=action == "submit",
+                    user_id=serializer.validated_data["submitter_user_id"]
+                    if action == "submit" else "",
                 )
             elif action == "withdraw":
                 withdraw(quotation.pk, revision, request.user)

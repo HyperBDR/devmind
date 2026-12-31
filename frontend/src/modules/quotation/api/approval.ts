@@ -155,13 +155,14 @@ export function actOnQuoteApproval(
   id: string,
   revision: number,
   action: string,
-  approvalNote?: string
+  approvalNote?: string,
+  submitterUserId?: string
 ) {
   return apiRequest<QuoteApprovalDetail>(
     `/quotations/${encodeURIComponent(id)}/approval`,
     {
       method: 'POST',
-      body: JSON.stringify({ revision, action, ...(approvalNote !== undefined ? { approval_note: approvalNote } : {}) })
+      body: JSON.stringify({ revision, action, ...(approvalNote !== undefined ? { approval_note: approvalNote } : {}), ...(submitterUserId ? { submitter_user_id: submitterUserId } : {}) })
     }
   )
 }

@@ -92,7 +92,7 @@
         "confirmed": "已确认",
         "computed": "飞书生成"
       },
-      "note": {"title": "审批备注", "heading": "提交审批", "intro": "报价已创建。提交后，审批人将在飞书收到通知。", "label": "审批备注（选填）", "placeholder": "请补充项目背景、折扣原因或其他需要说明的事项", "hint": "仅供内部审批使用，不会出现在报价单 PDF 或 Excel 中。", "later": "稍后提交", "submit": "提交审批", "error": "操作未确认，请刷新查看审批状态。"},
+      "note": {"submitter": "飞书发起人", "chooseSubmitter": "选择成员", "submitterLoadError": "无法加载飞书成员。", "title": "审批备注", "heading": "提交审批", "intro": "报价已创建。提交后，审批人将在飞书收到通知。", "label": "审批备注（选填）", "placeholder": "请补充项目背景、折扣原因或其他需要说明的事项", "hint": "仅供内部审批使用，不会出现在报价单 PDF 或 Excel 中。", "later": "稍后提交", "submit": "提交审批", "error": "操作未确认，请刷新查看审批状态。"},
       "genericNode": "审批",
       "withdrawFeedback": {"withdrawn": "审批已撤回。", "approved": "该报价已审批通过，无法撤回。", "rejected": "该报价已被拒绝，无需撤回。", "deleted": "飞书中的审批已删除。", "unconfirmed": "暂未确认撤回结果，请刷新状态后重试。"},
       "loadingProgress": "正在加载审批进度…",

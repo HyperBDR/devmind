@@ -92,8 +92,10 @@ class FeishuTransport:
                 "user_list": [{"email": body["emails"][0], "user_id": "ou_qa"}]
             }
         elif path == "/approval/v4/instances/cancel":
-            assert request.url.params["user_id_type"] == "open_id"
-            assert body["user_id"] == "ou_qa"
+            identity_type = request.url.params["user_id_type"]
+            assert body["user_id"] == {"open_id": "ou_qa", "user_id": "qa"}[
+                identity_type
+            ]
             for instance in self.instances.values():
                 if instance["instance_code"] == body["instance_code"]:
                     instance["status"] = "CANCELED"
@@ -222,6 +224,41 @@ class ApprovalWorkflowTests(TestCase):
             },
             format="json",
         )
+
+    @patch.dict("os.environ", {"FEISHU_APP_ID": "cli_qa"})
+    @patch(
+        "cloud_billing.services.recharge_approval.list_feishu_users",
+        return_value=[{"user_id": "qa", "name": "QA", "email": "qa@example.test"}],
+    )
+    def test_selected_directory_member_can_submit_and_withdraw(self, _users):
+        self.enable()
+        quote = self.submit()
+        attempt = QuoteApproval.objects.get()
+        attempt.status = "unsubmitted"
+        attempt.save(update_fields=["status"])
+        path = f"{QUOTES}/{quote.pk}/approval"
+        data = {"revision": quote.version_current, "action": "submit"}
+        denied = self.client.post(
+            path, {**data, "submitter_user_id": "unknown"}, format="json"
+        )
+        self.assertEqual(denied.status_code, 409, denied.data)
+        response = self.client.post(
+            path, {**data, "submitter_user_id": "qa"}, format="json"
+        )
+        self.assertEqual(response.status_code, 202, response.data)
+        process(attempt.pk)
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.status, "pending", attempt.issue)
+        self.assertEqual(attempt.actor_id, self.admin.pk)
+        self.assertEqual(self.feishu.creates[0]["user_id"], "qa")
+        self.assertNotIn("open_id", self.feishu.creates[0])
+        self.assertNotIn(
+            ("POST", "/contact/v3/users/batch_get_id"), self.feishu.requests
+        )
+        withdrawn = self.act(quote, "withdraw")
+        self.assertEqual(withdrawn.status_code, 202, withdrawn.data)
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.status, "canceled", attempt.issue)
 
     def test_legacy_admin_uses_own_feishu_identity(self):
         self.enable()

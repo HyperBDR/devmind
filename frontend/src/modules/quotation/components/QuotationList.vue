@@ -576,13 +576,13 @@ function openSubmissionNote(quote: Quotation) {
   noteFailed.value = false
   noteTarget.value = quote
 }
-async function saveSubmissionNote(note: string, submit: boolean) {
+async function saveSubmissionNote(note: string, submit: boolean, userId?: string) {
   const quote = noteTarget.value
   if (!quote?.versionCurrent || noteBusy.value) return
   noteBusy.value = true
   noteFailed.value = false
   try {
-    await actOnQuoteApproval(quote.id, quote.versionCurrent, submit ? 'submit' : 'save_note', note)
+    await actOnQuoteApproval(quote.id, quote.versionCurrent, submit ? 'submit' : 'save_note', note, userId)
     noteTarget.value = null
     emit('approvalChanged')
   } catch {
