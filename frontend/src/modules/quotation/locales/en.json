@@ -155,7 +155,7 @@
         "stale_configuration": "The definition or active configuration changed. Reload and review it.",
         "approval_not_editable": "This approval has already been submitted.",
         "identity_permission_missing": "The Feishu app lacks permission to find your employee account.",
-        "identity_missing": "Submitter not found. Verify your DevMind email and confirm that the Feishu app can see that account.",
+        "identity_missing": "Couldn't match your Feishu account. Check your DevMind email and the app’s access to your Feishu profile.",
         "feishu_unavailable": "The Feishu API is unavailable.",
         "create_rejected": "Feishu rejected the request. Check the template and application permissions.",
         "create_uncertain": "The create result is uncertain. The system will reconcile it using the original request ID.",

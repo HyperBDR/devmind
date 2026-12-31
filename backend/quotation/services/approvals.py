@@ -8,7 +8,10 @@ from urllib.parse import urlencode
 
 from allauth.account.models import EmailAddress
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
@@ -302,17 +305,32 @@ def _update(attempt, status, *, issue=None, instance=None, progress=None):
     return True
 
 
+def _has_submitter_email(actor):
+    """Accept verified emails or unique DevMind-managed account emails."""
+    addresses = EmailAddress.objects.filter(user=actor)
+    if addresses.filter(email__iexact=actor.email, verified=True).exists():
+        return True
+    if addresses.exists():
+        return False
+    try:
+        validate_email(actor.email)
+    except ValidationError:
+        return False
+    # DevMind account management writes User.email without allauth.
+    users = get_user_model().objects.exclude(pk=actor.pk)
+    return not (
+        users.filter(email__iexact=actor.email).exists()
+        or EmailAddress.objects.filter(email__iexact=actor.email).exists()
+    )
+
+
 def _identifiable_actor(attempt):
     actor = attempt.actor
     if (
         not actor
         or not actor.is_active
         or (actor.email.casefold() != attempt.submitter_email.casefold())
-        or not EmailAddress.objects.filter(
-            user=actor,
-            email__iexact=attempt.submitter_email,
-            verified=True,
-        ).exists()
+        or not _has_submitter_email(actor)
     ):
         raise FormError("identity_missing")
     try:
