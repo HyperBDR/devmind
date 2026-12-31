@@ -155,7 +155,7 @@
         "stale_configuration": "定义或生效配置已变化，请重新识别并核对。",
         "approval_not_editable": "此审批已提交，无法修改备注。",
         "identity_permission_missing": "飞书应用尚未开通查询员工账号的权限。",
-        "identity_missing": "无法解析提交人。请验证 DevMind 邮箱并确认该邮箱在飞书应用可见范围内。",
+        "identity_missing": "无法匹配提交人。请核对 DevMind 账号邮箱，并确认飞书应用可访问该账号。",
         "feishu_unavailable": "飞书接口暂不可用。",
         "create_rejected": "飞书拒绝创建实例，请核对模板及应用权限。",
         "create_uncertain": "提交结果不明，系统将按原提交标识核查。",

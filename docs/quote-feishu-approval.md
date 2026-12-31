@@ -9,7 +9,7 @@ DevMind 保存报价修订、执行现有报价授权规则、填写当前飞书
 ## 其他环境的管理员首次配置
 
 1. 请飞书管理员准备企业自建应用和审批模板。在 Django Admin 的 `StorageConnection` 录入或复用该应用，选择企业应用模式，填写飞书真实企业标识（`tenant_key`）；不用创建供审批代发的个人账号。服务端用企业信息接口验证实际租户。请勿把其他应用的 Open ID、个人 Drive 令牌或归档用的占位租户标识复制进来。
-2. 至少开通 `approval:definition`（定义/订阅）、`approval:instance`（实例）、`approval:approval:readonly`（事件）、`tenant:tenant:readonly`（核对企业身份）、`contact:user.id:readonly`（按邮箱查提交人），或飞书文档列出的等效权限。提交人须有已验证的 DevMind 邮箱，且飞书能在该应用可见通讯录内用同一邮箱唯一查到 Open ID；飞书接口不支持部分企业邮箱类型。没有匹配时请先修复身份，不会用管理员代替。
+2. 至少开通 `approval:definition`（定义/订阅）、`approval:instance`（实例）、`approval:approval:readonly`（事件）、`tenant:tenant:readonly`（核对企业身份）、`contact:user.id:readonly`（按邮箱查提交人），或飞书文档列出的等效权限。提交人有 allauth 邮箱记录时，账号邮箱须已验证。当账号没有任何 allauth 邮箱记录时，允许使用格式有效、未与其他账号或邮箱记录冲突的账号邮箱。两种情况均要求提交时邮箱与当前账号一致，且飞书能在该应用可见通讯录内用同一邮箱唯一查到 Open ID；飞书接口不支持部分企业邮箱类型。没有匹配时请先修复身份，不会用管理员代替。
 3. 在报价工作台打开 **飞书审批设置**（`/quotation/feishu-approval`），选择应用，输入从飞书审批管理后台得到的 `Approval Code`。选 **连接并识别字段**。验收时请使用独立测试应用、测试模板和授权测试审批人。不要拿生产配置联调。
 4. 检查推荐和异常项。自定义 ID 精确匹配可默认选中；没有 ID 的旧模板也可以手动选择。不需要发给飞书的可选字段选择「不填充」。选择 **预览填充**，用模拟报价检查币种、折扣和明细，确认后一次性启用。保存草稿不替换正在使用的映射；预览不会提交审批。
 5. 订阅从管理后台配置飞书开发者平台事件 **审批定义更新**（`approval.approval.updated_v4`）和 **审批实例状态变更**（`approval_instance`）。选择使用 HTTP 请求地址，应为 `https://<DevMind>/api/v1/quotation/feishu/approval/events/<StorageConnection ID>`。配置 Encrypt Key 和 Verification Token，并将其通过服务端机密配置 `QUOTATION_APPROVAL_WEBHOOKS` 注入，格式为 `{"<App ID>": {"encrypt_key": "…", "verification_token": "…"}}`。在设置页点「订阅审批事件」绑定到指定定义；同一应用/定义不需重复订阅。没有事件时仍会轮询。回调只触发读取，不以事件中的状态放行。

@@ -54,6 +54,7 @@ class FeishuTransport:
         self.reject_create = False
         self.requests = []
         self.fail_definition = False
+        self.missing_user = False
 
     def handle(self, request):
         path = request.url.path.removeprefix("/open-apis")
@@ -83,6 +84,10 @@ class FeishuTransport:
             return httpx.Response(403, json={"code": 99991672})
         elif path == "/contact/v3/users/batch_get_id":
             assert request.url.params["user_id_type"] == "open_id"
+            if self.missing_user:
+                return httpx.Response(
+                    200, json={"code": 0, "data": {"user_list": []}}
+                )
             data = {
                 "user_list": [{"email": body["emails"][0], "user_id": "ou_qa"}]
             }
@@ -217,6 +222,72 @@ class ApprovalWorkflowTests(TestCase):
             },
             format="json",
         )
+
+    def test_legacy_admin_uses_own_feishu_identity(self):
+        self.enable()
+        EmailAddress.objects.filter(user=self.admin).delete()
+        self.submit()
+        attempt = QuoteApproval.objects.get()
+        process(attempt.pk)
+        self.assertEqual(attempt.submitter_email, self.admin.email)
+        self.assertEqual(self.feishu.creates[0]["open_id"], "ou_qa")
+        self.assertFalse(EmailAddress.objects.filter(user=self.admin).exists())
+
+    def test_managed_writer_uses_own_feishu_identity(self):
+        self.enable()
+        writer = User.objects.create_user("sales", "writer@example.test")
+        role = Role.objects.create(
+            name="Sales", visible_features=["quotation_management"]
+        )
+        role.users.add(writer)
+        self.client.force_authenticate(writer)
+        self.submit()
+        attempt = QuoteApproval.objects.get()
+        self.assertEqual(attempt.submitter_email, writer.email)
+        process(attempt.pk)
+        self.assertEqual(self.feishu.creates[0]["open_id"], "ou_qa")
+
+    def test_legacy_email_boundaries(self):
+        from quotation.services.approvals import _has_submitter_email
+
+        addresses = EmailAddress.objects.filter(user=self.admin)
+        addresses.update(verified=False)
+        self.assertFalse(_has_submitter_email(self.admin))
+        addresses.delete()
+        other = User.objects.create_user("other", "other@example.test")
+        self.assertTrue(_has_submitter_email(other))
+        self.assertTrue(_has_submitter_email(self.admin))
+        for value in ("", "invalid", other.email.upper()):
+            self.admin.email = value
+            self.assertFalse(_has_submitter_email(self.admin))
+        self.admin.refresh_from_db()
+        EmailAddress.objects.create(
+            user=other, email=self.admin.email.upper(), verified=True
+        )
+        self.assertFalse(_has_submitter_email(self.admin))
+
+    def test_missing_feishu_user_blocks_managed_account(self):
+        self.enable()
+        EmailAddress.objects.filter(user=self.admin).delete()
+        self.submit()
+        attempt = QuoteApproval.objects.get()
+        self.feishu.missing_user = True
+        process(attempt.pk)
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.issue["code"], "identity_missing")
+        self.assertFalse(self.feishu.creates)
+
+    def test_legacy_admin_email_change_blocks_submission(self):
+        self.enable()
+        EmailAddress.objects.filter(user=self.admin).delete()
+        self.submit()
+        attempt = QuoteApproval.objects.get()
+        self.admin.email = "changed@example.test"
+        self.admin.save(update_fields=["email"])
+        process(attempt.pk)
+        attempt.refresh_from_db()
+        self.assertEqual(attempt.issue["code"], "identity_missing")
+        self.assertFalse(self.feishu.creates)
 
     @override_settings(QUOTATION_APPROVAL_INSPECTION_ONLY=True)
     def test_inspection_allows_other_definitions_without_writes(self):
