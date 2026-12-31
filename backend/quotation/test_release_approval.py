@@ -161,9 +161,9 @@ FORM = [
                 "required": False,
             },
             {
-                "id": "widget17985274068120001",
+                "id": "widget17986980020260001",
                 "name": "Description",
-                "type": "input",
+                "type": "textarea",
                 "required": False,
             },
             {
@@ -217,9 +217,9 @@ FORM = [
                 "required": False,
             },
             {
-                "id": "widget17985278803230001",
+                "id": "widget17986980213360001",
                 "name": "Description",
-                "type": "input",
+                "type": "textarea",
                 "required": False,
             },
             {
@@ -303,9 +303,9 @@ FORM = [
         "required": True,
     },
     {
-        "id": "widget17376218296960001",
+        "id": "widget17986979693120001",
         "name": "Quotation Notes",
-        "type": "input",
+        "type": "textarea",
         "required": False,
     },
 ]
@@ -505,54 +505,51 @@ class ReleaseApprovalTests(TestCase):
         self.assertFalse(QuoteApprovalConfig.objects.exists())
         self.assertEqual(StorageConnection.objects.count(), 1)
 
-    def test_multiline_notes_and_description_survive_compatible_type_upgrade(self):
-        # The real template currently has input controls. Multiline data must
-        # not be silently truncated. An in-place textarea upgrade is compatible.
-        from quotation.services.approval_form import normalize_definition
-        from quotation.services.release_approval import _release_mapping
-
+    def test_reviewed_template_preserves_multiline_notes_and_both_descriptions(self):
         from importlib import import_module
 
         standard_notes = import_module(
             "quotation.migrations.0046_quote_remarks_template"
         ).STANDARD_BODY
-        definition = normalize_definition(
-            {"status": "ACTIVE", "form": json.dumps(self.form)}
-        )
-        mapping = _release_mapping(definition)["mapping"]
-        for field in ("Quotation Notes", "Description"):
-            values = preview_values()
-            if field == "Quotation Notes":
-                values["remarks_disclaimer"] = standard_notes
-            else:
-                values["items"][0]["description"] = "First line\nSecond line"
-            with self.subTest(field=field), self.assertRaises(FormError) as exc:
-                build_form(definition, mapping, values, "ou_demo")
-            self.assertEqual(exc.exception.issue["code"], "invalid_value")
-            self.assertEqual(exc.exception.issue["field"], field)
-
         values = preview_values()
         values["remarks_disclaimer"] = standard_notes
-        values["items"][0]["description"] = "First line\nSecond line"
+        values["items"][0]["description"] = "Software line 1\nSoftware line 2"
+        values["items"][1]["description"] = "Other line 1\nOther line 2"
 
-        for field in self.form:
-            if field["name"] == "Quotation Notes":
-                field["type"] = "textarea"
-            for child in field.get("children", []):
-                if child["name"] == "Description":
-                    child["type"] = "textarea"
         self.assertEqual(self.run_bootstrap(), "activated")
         active = QuoteApprovalConfig.objects.get(pk=1).active
         result = {
             row["id"]: row["value"]
             for row in build_form(active.definition, active.mapping, values, "ou_demo")
         }
-        self.assertEqual(
-            result["widget17376218296960001"], values["remarks_disclaimer"]
-        )
+        self.assertEqual(result["widget17986979693120001"], standard_notes)
         software = {
             row["id"]: row["value"] for row in result["widget17376192619340001"][0]
         }
+        others = {
+            row["id"]: row["value"] for row in result["widget17985278802980001"][0]
+        }
         self.assertEqual(
-            software["widget17985274068120001"], values["items"][0]["description"]
+            software["widget17986980020260001"], values["items"][0]["description"]
         )
+        self.assertEqual(
+            others["widget17986980213360001"], values["items"][1]["description"]
+        )
+
+    def test_stale_single_line_id_or_type_prevents_bootstrap(self):
+        notes = next(row for row in self.form if row["name"] == "Quotation Notes")
+        for change in (
+            {"id": "widget17376218296960001"},
+            {"type": "input"},
+        ):
+            with self.subTest(change=change):
+                original = notes.copy()
+                notes.update(change)
+                with self.assertRaises(FormError) as exc:
+                    self.run_bootstrap()
+                self.assertEqual(
+                    exc.exception.issue["code"], "release_template_changed"
+                )
+                self.assertFalse(QuoteApprovalConfig.objects.exists())
+                self.assertEqual(StorageConnection.objects.count(), 1)
+                notes.update(original)

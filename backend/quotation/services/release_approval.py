@@ -97,9 +97,9 @@ RELEASE_FIELDS = (
     ("widget17376192619340001", "Software", "fieldList", "software_items", ""),
     ("widget17985273978180001", "Item", "input", "line_no", "widget17376192619340001"),
     (
-        "widget17985274068120001",
+        "widget17986980020260001",
         "Description",
-        "input",
+        "textarea",
         "description",
         "widget17376192619340001",
     ),
@@ -142,9 +142,9 @@ RELEASE_FIELDS = (
     ("widget17985278802980001", "Others", "fieldList", "other_items", ""),
     ("widget17985278802980002", "Item", "input", "line_no", "widget17985278802980001"),
     (
-        "widget17985278803230001",
+        "widget17986980213360001",
         "Description",
-        "input",
+        "textarea",
         "description",
         "widget17985278802980001",
     ),
@@ -183,7 +183,7 @@ RELEASE_FIELDS = (
     ("widget17986879452240001", "Tax Amount", "input", "tax_amount", ""),
     ("widget17986879534810001", "Deduction", "input", "deduction_amount", ""),
     ("widget17986879663850001", "Grand Total (incl. tax)", "input", "grand_total", ""),
-    ("widget17376218296960001", "Quotation Notes", "input", "additional_notes", ""),
+    ("widget17986979693120001", "Quotation Notes", "textarea", "additional_notes", ""),
 )
 
 
@@ -236,12 +236,7 @@ def _release_mapping(definition):
     for widget, name, kind, key, parent in RELEASE_FIELDS:
         path = f"/{parent}/{widget}" if parent else f"/{widget}"
         row = fields.get(path)
-        allowed_types = {kind}
-        # The approved single-line controls may be upgraded in place to the
-        # compatible multiline control, preserving data and the scoped widget ID.
-        if kind == "input" and key in {"description", "additional_notes"}:
-            allowed_types.add("textarea")
-        if not row or row["name"] != name or row["type"] not in allowed_types:
+        if not row or row["name"] != name or row["type"] != kind:
             raise FormError("release_template_changed", name)
         selections[path] = key
     mapping, issues = map_form(definition, selections=selections)
