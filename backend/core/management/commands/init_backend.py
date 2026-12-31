@@ -19,6 +19,8 @@ from core.management.commands.register_periodic_tasks import (
 )
 from core.periodic_registry import TASK_REGISTRY
 from invoice.tasks import dispatch_invoice_feishu_sync
+from quotation.services.approval_form import FormError
+from quotation.services.release_approval import initialize_release_approval
 from quotation.services.release_archive import initialize_release_archive
 
 
@@ -148,6 +150,21 @@ class Command(BaseCommand):
             with self._timed_step("Provisioning Feishu release archive"):
                 for issue in initialize_release_archive():
                     self.stderr.write(self.style.WARNING(issue))
+
+        if settings.QUOTATION_APPROVAL_BOOTSTRAP_ENABLED:
+            with self._timed_step("Provisioning Feishu quote approval"):
+                try:
+                    outcome = initialize_release_approval()
+                except FormError as exc:
+                    detail = exc.issue.get("mapping_code", "")
+                    provider_code = exc.issue.get("provider_code")
+                    if isinstance(provider_code, int):
+                        detail = f"Feishu code {provider_code}"
+                    reason = exc.issue["code"]
+                    raise CommandError(
+                        f"Quote approval bootstrap failed: {reason} {detail}".strip()
+                    ) from None
+                self.stdout.write(f"[init_backend] Quote approval: {outcome}")
 
         with self._timed_step("Queuing initial Invoice synchronization"):
             dispatch_invoice_feishu_sync.apply_async(

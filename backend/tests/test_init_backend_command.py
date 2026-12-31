@@ -123,3 +123,46 @@ def test_init_backend_respects_collectstatic_env(monkeypatch):
     assert call("collectstatic", interactive=False, verbosity=1) not in (
         call_command.call_args_list
     )
+
+
+@pytest.mark.parametrize("phase, expected", [("schema", 0), ("runtime", 1)])
+def test_release_approval_bootstrap_only_runs_in_runtime(phase, expected, settings):
+    settings.QUOTATION_APPROVAL_BOOTSTRAP_ENABLED = True
+    settings.FEISHU_RELEASE_ARCHIVE_ENABLED = False
+    with (
+        patch("core.management.commands.init_backend.call_command"),
+        patch("core.management.commands.init_backend.discover_and_register"),
+        patch(
+            "core.management.commands.init_backend."
+            "dispatch_invoice_feishu_sync.apply_async"
+        ),
+        patch(
+            "core.management.commands.init_backend.initialize_release_approval",
+            return_value="activated",
+        ) as bootstrap,
+    ):
+        _run_command(phase=phase, skip_collectstatic=True)
+    assert bootstrap.call_count == expected
+
+def test_release_approval_bootstrap_failure_stops_runtime(settings):
+    from django.core.management.base import CommandError
+
+    from quotation.services.approval_form import FormError
+
+    settings.QUOTATION_APPROVAL_BOOTSTRAP_ENABLED = True
+    settings.FEISHU_RELEASE_ARCHIVE_ENABLED = False
+    with (
+        patch("core.management.commands.init_backend.call_command"),
+        patch("core.management.commands.init_backend.discover_and_register"),
+        patch(
+            "core.management.commands.init_backend."
+            "dispatch_invoice_feishu_sync.apply_async"
+        ) as dispatch_sync,
+        patch(
+            "core.management.commands.init_backend.initialize_release_approval",
+            side_effect=FormError("feishu_unavailable", provider_code=99991672),
+        ),
+    ):
+        with pytest.raises(CommandError, match="Feishu code 99991672"):
+            _run_command(phase="runtime")
+    dispatch_sync.assert_not_called()

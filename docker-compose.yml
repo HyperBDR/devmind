@@ -4,7 +4,7 @@ x-backend-service-common: &backend-service-common
   image: registry.cn-beijing.aliyuncs.com/hypermotion_dockers/devmind-backend:${APP_VERSION:?APP_VERSION is required}
   env_file:
     - ./.env
-  environment:
+  environment: &backend-common-environment
     AGIONE_OPS_AUTO_KEY_PATH: /opt/agione-keys/credentials.key
     FEISHU_RELEASE_ARCHIVE_ENABLED: "${FEISHU_RELEASE_ARCHIVE_ENABLED:-true}"
   volumes:
@@ -76,6 +76,9 @@ services:
   backend-runtime-init:
     <<: *backend-service-common
     container_name: backend-runtime-init
+    environment:
+      <<: *backend-common-environment
+      QUOTATION_APPROVAL_BOOTSTRAP_ENABLED: "${QUOTATION_APPROVAL_BOOTSTRAP_ENABLED:-true}"
     restart: "no"
     depends_on:
       backend-init:
